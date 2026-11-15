@@ -914,8 +914,12 @@ static void fms_tracker_ack(FmsEngine *e, FmsOutputView *out, const FmsTracker *
 
 static uint8_t fms_return_control_is_bound(const FmsEngine *e, const FmsInputs *in)
 {
-  const uint32_t required = NAV_VALID_HORIZONTAL_VELOCITY | NAV_VALID_VERTICAL_VELOCITY |
-                            NAV_VALID_ACCELERATION;
+  /* spec 02/05: NAV_VALID_ACCELERATION is optional; the control-binding check
+   * needs a usable velocity/attitude solution, not the acceleration reference.
+   * Requiring it here would cancel RETURN whenever M3 withholds the optional
+   * CG acceleration even though the velocity solution is healthy. */
+  const uint32_t required = NAV_VALID_HORIZONTAL_VELOCITY |
+                            NAV_VALID_VERTICAL_VELOCITY;
   if (!in->nav_ok || !in->cap_ok || !in->control_ok || !in->act_ok ||
       (in->nav->core.valid_mask & in->cap->capability_mask & required) != required ||
       in->act_status->fault_mask != 0u || !e->permit.active ||

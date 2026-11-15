@@ -1,5 +1,6 @@
 /* Synthetic covariance/noise, for Host/SIL only; not sensor identification. */
 #include "ins_model.h"
+#include "quad_x4_estimator_geometry.h"
 #include <cstring>
 extern "C" void ins_model_sim_config(ProductEstimatorConfig *out) {
   if (!out)
@@ -10,6 +11,13 @@ extern "C" void ins_model_sim_config(ProductEstimatorConfig *out) {
   out->parameter_hash = 0x53494d31;
   out->config_version = 1;
   auto &p = out->payload;
+  /* spec/05 §9: the single IMU-to-CG lever arm source is vehicle_model.yaml,
+   * emitted as quad_x4_estimator_geometry.h. The FMT-SIM plant's IMU is at the
+   * CG, so this fixture currently yields a zero lever arm; a nonzero fixture
+   * must also generate the IMU-point specific force in the host plant model. */
+  p.imu_to_vehicle_reference_frd_m[0] = QUAD_X4_IMU_TO_CG_FRD_M_X;
+  p.imu_to_vehicle_reference_frd_m[1] = QUAD_X4_IMU_TO_CG_FRD_M_Y;
+  p.imu_to_vehicle_reference_frd_m[2] = QUAD_X4_IMU_TO_CG_FRD_M_Z;
   unsigned k = 0;
   for (int i = 0; i < 22; ++i)
     for (int j = i; j < 22; ++j) {

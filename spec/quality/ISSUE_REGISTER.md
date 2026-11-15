@@ -304,3 +304,16 @@ CI：Host #43667830819（7/7）、M6/M7 #43667830805（5/5）、M7 #43667830814�
 - FLIGHT-26 近地水平振荡机制再次复现。#17/#18/#19/#21/#23/#24/#25 继续 OPEN；#26、#29 继续 OPEN。
 - 手工副本 `work/validation/archives/eng07-r46-20261115-7d847340/` 不是正式归档。归档脚本 main-only 守卫、manual evidence import、参数目录规范 LF 哈希和只读检查已修复；工具提交 `62bea0420357c7da901b9ab6acce386e2448d09f`，Host/M6-M7/M7 CI 在 `0e38ddebfdb645e329918217ea10434f02d95e7f` 全部 PASS。下一步先用新的正式 RunId 将手工目录导入归档，使用 `-ValidatedCodeCommit 7d8473401bad88bd9c9238c29b5d575976e55278` 绑定真实测试代码，执行 `--check archive`，再依据原始日志决定 Return 垂向加速度专项定位。不得放宽任何安全阈值。
 - 本轮没有运行 CI；H723、HIL、WCET/RTA、栈水位和飞行仍 NOT_RUN。
+
+## 2026-11-15 FLIGHT-36 M3 CG 加速度参考点与 M4 消费契约
+
+| 项目 | 状态 | 证据 / 后续 |
+|---|---|---|
+| M3 CG 加速度重建 | FIXED / HOST VERIFIED | cg_acceleration.hpp 纯函数 + kf_gins_ins.cpp 用上一帧 IMU 陀螺求 alpha；缺 alpha、dt/杆臂/数值越界时清零并清除 NAV_VALID_ACCELERATION |
+| 杆臂唯一来源 | IMPLEMENTED | config/vehicle_model.yaml 新增 imu_position_frd_m，生成 quad_x4_estimator_geometry.h；l_c = -imu_position，当前 FMT 机体为 0 |
+| M4 消费契约 | FIXED / HOST VERIFIED | Host/SIL 速度微分路径与 LANDED 不再要求可选位；生产策略仍要求并 fail-closed；RETURN 绑定仅要求速度能力 |
+| 阈值 | UNCHANGED | 0.20 m/s、0.15 m/s、0.5 m/s²、2 s dwell、0.45/0.50 m、terminal ACK、DISARM、350 ms 全部保持 |
+| 回归 | PASS | algorithms host 5,718/0 + 131/0；arm PASS；M4 host 1,023/0；integration 1,096/0；ASan/UBSan 1,023/0 与 1,096/0；M4/M5 Cortex-M7 COMPILE_OK |
+| 独立审查 | OPEN | 不得关闭本 Issue；H723、HIL、WCET、飞行仍 NOT_RUN；M5 仍要求 NAV_VALID_ACCELERATION，非零杆臂实机化前必须复核 |
+
+GitHub Issue: [#36](https://github.com/hujunjie-hub/Flight/issues/36)（S1 / kind:safety / area:INS / area:M4，保持 OPEN）。

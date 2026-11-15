@@ -4,7 +4,7 @@
   "generator": "tools/generate_ground_config.py",
   "sha256": "63547de6956d277f6557300c93e0ff6673542e619515ca5f26983f38fc1e3e8e",
   "sources": {
-    "vehicle_model": "72e0fc56dcde59207442314b9d91265ef6f61fc8e8bf0b0316f9c13e60398edb",
+    "vehicle_model": "ac3098746f6b59648880c62a49413eacea0c53618cf8ad81fd5c8c5c7a39551e",
     "sensor_alignment": "b72c9640bbbed1f527b7fcce911e9adadd7b0ca52a4bc7735e87437e5061a2d2",
     "estimator_tuning": "7a7814a8c8ab95b8e3d0a3d95862cec89ed5a695b78201eec08c6697b368055c",
     "controller_tuning": "9574b0a407877724ad1e6248a403341515ea7fee7adaa3869315459143cd0edc",
@@ -2407,6 +2407,33 @@
         8
       ],
       "value": 0.04,
+      "mavlink_id": null
+    },
+    {
+      "file": "vehicle_model.yaml",
+      "path": [
+        "imu_position_frd_m",
+        0
+      ],
+      "value": 0,
+      "mavlink_id": null
+    },
+    {
+      "file": "vehicle_model.yaml",
+      "path": [
+        "imu_position_frd_m",
+        1
+      ],
+      "value": 0,
+      "mavlink_id": null
+    },
+    {
+      "file": "vehicle_model.yaml",
+      "path": [
+        "imu_position_frd_m",
+        2
+      ],
+      "value": 0,
       "mavlink_id": null
     },
     {

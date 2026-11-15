@@ -3,6 +3,7 @@
  * operation WCET and server RTA still need target evidence. */
 #include "contract_checks/algorithm_checks.h"
 #include "observation_replay/ins_replay.hpp"
+#include "cg_acceleration.hpp"
 #include "nis_health.hpp"
 #include "backend_adapter/kf_gins_adapter.hpp"
 #include "ins_model.h"
@@ -65,6 +66,12 @@ struct Estimator {
   ins::NisCapabilityLatch nis_health;
   StateResetEvent reset_event{};
   ImuSample last_imu{};
+  /* Previous accepted IMU gyro sample: the CG acceleration needs a time aligned
+   * angular acceleration alpha = d(omega)/dt (spec 05 section 9). */
+  double prev_gyro_frd_radps[3]{};
+  uint64_t prev_gyro_time_us = 0;
+  bool prev_gyro_valid = false;
+  bool imu_pair_armed = false;
   GnssSample initial_gnss{};
   MagSample initial_mag{};
   double sum[6]{}, sum_sq[6]{};
@@ -301,6 +308,12 @@ Status initialize_core(const NavStateCore &state, bool provided) {
   nav.ready = true;
   nav.lost = false;
   nav.nis_health.reset();
+  /* A new filter state has no previous IMU pair; the CG acceleration stays
+   * unavailable until two aligned gyro samples exist. */
+  nav.prev_gyro_valid = false;
+  nav.prev_gyro_time_us = 0;
+  nav.prev_gyro_frd_radps[0] = nav.prev_gyro_frd_radps[1] = nav.prev_gyro_frd_radps[2] = 0;
+  nav.imu_pair_armed = false;
   nav.history.reset();
   nav.builder.reset();
   nav.cursor.cancel();
@@ -352,13 +365,33 @@ void publish(uint64_t now) {
     }
     const auto lever_velocity =
         kfg::matvec(n.cbn, kfg::matvec(kfg::skew(omega), lever));
-    const auto acceleration = kfg::matvec(n.cbn, force);
+    /* spec 02 §1.4 and spec 05 §9: the public acceleration is the CG
+     * acceleration. The IMU-centre specific force needs the lever-arm terms
+     * and a time aligned angular acceleration; when that is not provable the
+     * vector is published as zero and NAV_VALID_ACCELERATION is withheld
+     * instead of mislabelling the IMU centre as the CG. */
+    ins::CgAccelerationInput cg_input{};
+    cg_input.cbn = n.cbn;
+    cg_input.omega_body = omega;
+    cg_input.specific_force_body = force;
+    cg_input.lever_body = lever;
+    cg_input.latitude_rad = n.pos(0, 0);
+    cg_input.gravity_mps2 = kfg::gravity(n.pos);
+    if (nav.prev_gyro_valid) {
+      kfg::Vec3 omega_prev;
+      for (int i = 0; i < 3; ++i)
+        omega_prev(i, 0) = (nav.prev_gyro_frd_radps[i] - n.gyrbias(i, 0)) /
+                           (1 + n.gyrscale(i, 0));
+      cg_input.alpha_valid = ins::angularAccelerationAvailable(
+          omega, omega_prev, nav.state_time, nav.prev_gyro_time_us,
+          cg_input.alpha_body);
+    }
+    const ins::CgAccelerationResult cg = ins::computeCgAcceleration(cg_input);
     for (int i = 0; i < 3; ++i) {
       out.position_ned_m[i] = static_cast<float>(dp(i, 0) + offset(i, 0));
       out.velocity_ned_mps[i] =
           static_cast<float>(n.vel(i, 0) + lever_velocity(i, 0));
-      out.acceleration_ned_mps2[i] = static_cast<float>(
-          acceleration(i, 0) + (i == 2 ? kfg::gravity(n.pos) : 0));
+      out.acceleration_ned_mps2[i] = static_cast<float>(cg.ned(i, 0));
       out.body_rate_frd_radps[i] = static_cast<float>(omega(i, 0));
       /* Transform the full error covariance to the published CG reference.
          Keep position/attitude and velocity/bias/scale cross terms. */
@@ -395,8 +428,9 @@ void publish(uint64_t now) {
     if (!nav.lost && fresh && finite_array(out.position_ned_m, 25) &&
         std::hypot(out.position_ned_m[0], out.position_ned_m[1]) <=
             nav.origin.local_radius_limit_m) {
-      out.valid_mask =
-          NAV_VALID_ATTITUDE | NAV_VALID_BODY_RATE | NAV_VALID_ACCELERATION;
+      out.valid_mask = NAV_VALID_ATTITUDE | NAV_VALID_BODY_RATE;
+      if (cg.valid)
+        out.valid_mask |= NAV_VALID_ACCELERATION;
       if (nav.heading_observed && out.attitude_std_rad[2] < .5f)
         out.valid_mask |= NAV_VALID_HEADING;
       if (nav.position_observed && nav.nis_health.positionUsable())
@@ -623,6 +657,16 @@ extern "C" Status ins_model_init(const ProductEstimatorConfig *config) {
   for (int i = 0; i < 2; ++i)
     if (p.bias_correlation_time_s[i] <= 0 || p.scale_correlation_time_s[i] <= 0)
       return STATUS_INVALID_ARGUMENT;
+  /* The IMU-to-CG lever arm defines the public acceleration reference point;
+   * an unphysical value is a configuration error, not data to be compensated. */
+  {
+    const double lever_norm =
+        std::sqrt(p.imu_to_vehicle_reference_frd_m[0] * p.imu_to_vehicle_reference_frd_m[0] +
+                  p.imu_to_vehicle_reference_frd_m[1] * p.imu_to_vehicle_reference_frd_m[1] +
+                  p.imu_to_vehicle_reference_frd_m[2] * p.imu_to_vehicle_reference_frd_m[2]);
+    if (!(lever_norm <= ins::kMaxImuToCgLeverM))
+      return STATUS_INVALID_ARGUMENT;
+  }
   if (!nav.shadow.validateInitialCovariance(p.initial_covariance_upper))
     return STATUS_INVALID_ARGUMENT;
   ClockInstant clock{};
@@ -649,6 +693,10 @@ extern "C" Status ins_model_init(const ProductEstimatorConfig *config) {
   nav.capability = {};
   nav.health = {};
   nav.nis_health.reset();
+  nav.prev_gyro_valid = false;
+  nav.prev_gyro_time_us = 0;
+  nav.prev_gyro_frd_radps[0] = nav.prev_gyro_frd_radps[1] = nav.prev_gyro_frd_radps[2] = 0;
+  nav.imu_pair_armed = false;
   nav.initial_gnss = {};
   nav.initial_mag = {};
   nav.last_imu = {};
@@ -744,7 +792,21 @@ extern "C" Status ins_model_push_imu(const ImuSample *sample) {
     publish(now.monotonic_us);
     return STATUS_STALE_DATA;
   }
+  /* Keep the previous accepted gyro sample for the CG angular acceleration.
+   * Only a strictly newer sample forms a valid IMU pair. */
+  if (nav.imu_pair_armed && nav.last_imu.header.timestamp_sample_us != 0u &&
+      sample->header.timestamp_sample_us > nav.last_imu.header.timestamp_sample_us) {
+    for (int i = 0; i < 3; ++i)
+      nav.prev_gyro_frd_radps[i] = nav.last_imu.gyro_frd_radps[i];
+    nav.prev_gyro_time_us = nav.last_imu.header.timestamp_sample_us;
+    nav.prev_gyro_valid = true;
+  } else {
+    /* First sample after a reset or a non-increasing timestamp: no IMU pair,
+     * so the CG acceleration stays unavailable for this publish. */
+    nav.prev_gyro_valid = false;
+  }
   nav.last_imu = *sample;
+  nav.imu_pair_armed = true;
   find_source(sample->sensor_instance_id)->logical_source =
       sample->header.source_id;
   nav.state_time = in.sample_time_us;
@@ -1402,6 +1464,10 @@ extern "C" Status ins_model_reset(const EstimatorResetRequest *request) {
   reset_alignment();
   nav.position_observed = nav.velocity_observed = nav.heading_observed = false;
   nav.nis_health.reset();
+  nav.prev_gyro_valid = false;
+  nav.prev_gyro_time_us = 0;
+  nav.prev_gyro_frd_radps[0] = nav.prev_gyro_frd_radps[1] = nav.prev_gyro_frd_radps[2] = 0;
+  nav.imu_pair_armed = false;
   nav.initial_gnss = {};
   if(gnss_assisted) nav.initial_gnss=seed_gnss;
   nav.initial_mag = {};

@@ -5,6 +5,7 @@
   "source": "Synthetic X4 fixture; motor numbering and yaw signs have no hardware evidence",
   "mass_kg": 1.5,
   "inertia_frd_kgm2": [0.025, 0, 0, 0, 0.025, 0, 0, 0, 0.04],
+  "imu_position_frd_m": [0, 0, 0],
   "motor_position_frd_m": [[0.18, -0.18, 0], [0.18, 0.18, 0], [-0.18, 0.18, 0], [-0.18, -0.18, 0]],
   "motor_yaw_torque_ratio_m": [-0.02, 0.02, -0.02, 0.02],
   "motor_min_thrust_n": [0, 0, 0, 0],

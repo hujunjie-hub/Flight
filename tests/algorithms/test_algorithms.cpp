@@ -1,5 +1,6 @@
 #include "observation_replay/ins_replay.hpp"
 #include "kfgins/quad_core.hpp"
+#include "navigation_estimator/cg_acceleration.hpp"
 #include "ins_interface.h"
 #include "control_interface.h"
 #include "quad_workspace.h"
@@ -875,6 +876,156 @@ static void test_shadow_probation() {
   CHECK(estimator_push_measurement(&b)==STATUS_NOT_PERMITTED);
   CHECK(estimator_stop()==STATUS_OK);
 }
+/* spec 02 §1.4 / spec 05 §9: the public acceleration is the CG acceleration.
+ * These two fixtures pin the kinematics (alpha x l, omega x (omega x l)) and the
+ * fail-closed gate that withholds NAV_VALID_ACCELERATION when the angular
+ * acceleration is not trustworthy. */
+static void test_cg_acceleration_contract() {
+  kfg::Mat3 identity;
+  for (int r = 0; r < 3; ++r)
+    for (int c = 0; c < 3; ++c)
+      identity(r, c) = (r == c) ? 1.0 : 0.0;
+  const kfg::Vec3 lever = kfg::vec3(0.2, -0.1, 0.05);
+  const double omega_z = 1.5;
+  const double alpha_z = 2.0;
+  const kfg::Vec3 omega = kfg::vec3(0.0, 0.0, omega_z);
+  const kfg::Vec3 alpha = kfg::vec3(0.0, 0.0, alpha_z);
+  const kfg::Vec3 lever_term =
+      kfg::cross(alpha, lever) +
+      kfg::cross(omega, kfg::cross(omega, lever));
+  /* The body rotates about the CG, so the CG stays still and the IMU centre
+   * (at -l from the CG) accelerates by -lever_term. */
+  const kfg::Vec3 imu_acceleration = kfg::vec3(-lever_term(0, 0), -lever_term(1, 0),
+                                               -lever_term(2, 0));
+  const double gravity = kfg::gravity(kfg::vec3(30 * kfg::kD2R, 114 * kfg::kD2R, 30));
+  const kfg::Vec3 specific_force =
+      kfg::vec3(imu_acceleration(0, 0), imu_acceleration(1, 0),
+                imu_acceleration(2, 0) - gravity);
+
+  /* The pair gate rejects unusable dt and unphysical angular acceleration. */
+  kfg::Vec3 measured_alpha{};
+  CHECK(ins::angularAccelerationAvailable(kfg::vec3(0, 0, omega_z + alpha_z * 0.001),
+                                          omega, 1000u, 0u, measured_alpha));
+  NEAR(measured_alpha(2, 0), alpha_z, 1e-9);
+  CHECK(!ins::angularAccelerationAvailable(omega, omega, 1000u, 1000u, measured_alpha));
+  CHECK(!ins::angularAccelerationAvailable(kfg::vec3(0, 0, 1.6), omega, 200000u, 0u,
+                                           measured_alpha));
+  CHECK(!ins::angularAccelerationAvailable(kfg::vec3(0, 0, 50.0), omega, 1000u, 0u,
+                                           measured_alpha));
+
+  ins::CgAccelerationInput input{};
+  input.cbn = identity;
+  input.omega_body = omega;
+  input.alpha_body = alpha;
+  input.specific_force_body = specific_force;
+  input.lever_body = lever;
+  input.latitude_rad = 30 * kfg::kD2R;
+  input.gravity_mps2 = gravity;
+  input.alpha_valid = true;
+  ins::CgAccelerationResult result = ins::computeCgAcceleration(input);
+  CHECK(result.valid);
+  CHECK(result.lever_compensated);
+  NEAR(kfg::norm(result.ned), 0.0, 2e-3);
+  /* Test power: publishing the IMU-centre value would have been ~0.5 m/s^2,
+   * an order of magnitude above the M4 0.5 m/s^2 median and 100x this bound. */
+  CHECK(kfg::norm(imu_acceleration) > 0.3);
+
+  /* No angular acceleration: the compensated value cannot be proven. */
+  input.alpha_valid = false;
+  result = ins::computeCgAcceleration(input);
+  CHECK(!result.valid);
+  CHECK(kfg::norm(result.ned) == 0.0);
+
+  /* Unphysical lever arm and non-finite input are configuration errors. */
+  input.alpha_valid = true;
+  input.lever_body = kfg::vec3(2.0, 0.0, 0.0);
+  CHECK(!ins::computeCgAcceleration(input).valid);
+  input.lever_body = lever;
+  input.specific_force_body = kfg::vec3(std::numeric_limits<double>::quiet_NaN(), 0, 0);
+  CHECK(!ins::computeCgAcceleration(input).valid);
+
+  /* A zero lever arm needs no angular acceleration: the IMU centre is the CG
+   * and the acceleration is the plain gravity-removed specific force. */
+  ins::CgAccelerationInput no_lever = input;
+  no_lever.specific_force_body = kfg::vec3(0, 0, -gravity);
+  no_lever.lever_body = kfg::vec3(0, 0, 0);
+  no_lever.alpha_valid = false;
+  result = ins::computeCgAcceleration(no_lever);
+  CHECK(result.valid);
+  CHECK(!result.lever_compensated);
+  NEAR(kfg::norm(result.ned), 0.0, 1e-9);
+}
+
+static void test_navigation_cg_acceleration() {
+  clock_value.monotonic_us += 500000;
+  ProductEstimatorConfig config{};
+  ins_sim_config(&config);
+  const double lever_body[3] = {0.2, -0.1, 0.05};
+  for (int i = 0; i < 3; ++i)
+    config.payload.imu_to_vehicle_reference_frd_m[i] = lever_body[i];
+  CHECK(estimator_init(&config) == STATUS_OK);
+  policy(10);
+  policy(11);
+  policy(12);
+  policy(13);
+  for (unsigned i = 1; i <= 1000; ++i) {
+    clock_value.monotonic_us += 1000;
+    auto sample = imu(i);
+    CHECK(estimator_push_imu(&sample) == (i < 1000 ? STATUS_NOT_READY : STATUS_OK));
+    if (i == 990) {
+      auto g = gnss(i), b = baro(i), m = mag(i);
+      CHECK(estimator_push_measurement(&g) == STATUS_OK);
+      CHECK(estimator_push_measurement(&b) == STATUS_OK);
+      CHECK(estimator_push_measurement(&m) == STATUS_OK);
+    }
+  }
+  NavigationSnapshot snapshot{};
+  CHECK(estimator_get_snapshot(&snapshot) == STATUS_OK);
+  /* A freshly initialized filter has no IMU pair yet: the CG acceleration is
+   * withheld instead of being reconstructed from a stale angular acceleration.
+   * Two accepted samples are needed to arm the pair. */
+  CHECK((snapshot.core.valid_mask & NAV_VALID_ACCELERATION) == 0);
+  for (unsigned k = 1; k <= 2; ++k) {
+    clock_value.monotonic_us += 1000;
+    auto settle = imu(1000u + k);
+    CHECK(estimator_push_imu(&settle) == STATUS_OK);
+  }
+  CHECK(estimator_get_snapshot(&snapshot) == STATUS_OK);
+  CHECK((snapshot.core.valid_mask & NAV_VALID_ACCELERATION) != 0);
+  NEAR(snapshot.core.acceleration_ned_mps2[2], 0.0f, 0.02f);
+
+  /* Constant yaw rate with constant yaw acceleration while the CG is still.
+   * The published acceleration must stay at the CG (zero), not at the IMU. */
+  const kfg::Vec3 lever = kfg::vec3(lever_body[0], lever_body[1], lever_body[2]);
+  const double gravity = kfg::gravity(kfg::vec3(30 * kfg::kD2R, 114 * kfg::kD2R, 30));
+  const double alpha_z = 2.0;
+  double lever_acceleration_norm = 0.0;
+  for (unsigned k = 1; k <= 60; ++k) {
+    clock_value.monotonic_us += 1000;
+    const double seconds = static_cast<double>(k) * 0.001;
+    const double omega_z = 1.0 + alpha_z * seconds;
+    const kfg::Vec3 omega = kfg::vec3(0.0, 0.0, omega_z);
+    const kfg::Vec3 alpha = kfg::vec3(0.0, 0.0, alpha_z);
+    const kfg::Vec3 lever_term =
+        kfg::cross(alpha, lever) + kfg::cross(omega, kfg::cross(omega, lever));
+    lever_acceleration_norm = kfg::norm(lever_term);
+    auto sample = imu(1002u + k);
+    sample.gyro_frd_radps[2] = static_cast<float>(omega_z);
+    sample.accel_frd_mps2[0] = static_cast<float>(-lever_term(0, 0));
+    sample.accel_frd_mps2[1] = static_cast<float>(-lever_term(1, 0));
+    sample.accel_frd_mps2[2] = static_cast<float>(-lever_term(2, 0) - gravity);
+    CHECK(estimator_push_imu(&sample) == STATUS_OK);
+  }
+  CHECK(estimator_get_snapshot(&snapshot) == STATUS_OK);
+  CHECK((snapshot.core.valid_mask & NAV_VALID_ACCELERATION) != 0);
+  /* Uncompensated, this would be |lever_term| ~ 0.5 m/s^2. */
+  CHECK(lever_acceleration_norm > 0.3);
+  CHECK(std::fabs(snapshot.core.acceleration_ned_mps2[0]) < 0.05f);
+  CHECK(std::fabs(snapshot.core.acceleration_ned_mps2[1]) < 0.05f);
+  CHECK(std::fabs(snapshot.core.acceleration_ned_mps2[2]) < 0.05f);
+  CHECK(estimator_stop() == STATUS_OK);
+}
+
 int main() {
   test_math_allocator();
   test_control_guards();
@@ -885,6 +1036,8 @@ int main() {
   test_mpc_repeated_workspace_update();
   test_navigation();
   test_navigation_gap_event_dedup();
+  test_cg_acceleration_contract();
+  test_navigation_cg_acceleration();
   test_shadow_probation();
   std::printf("controller_navigation: %u checks, %u failures\n", checks,
               failures);

@@ -22,7 +22,11 @@ void fms_motion_tick(FmsEngine *e, const FmsInputs *in)
     return;
 
   FmsMotion *motion = &e->motion;
-  const uint32_t required = NAV_VALID_ACCELERATION | NAV_VALID_HORIZONTAL_VELOCITY |
+  /* spec 02/05: NAV_VALID_ACCELERATION is an optional navigation bit. In the
+   * Host/SIL output policy the motion acceleration is differentiated from the
+   * navigation velocity, so requiring the optional accel bit here would stop
+   * the landing detector on a perfectly usable velocity stream. */
+  const uint32_t required = NAV_VALID_HORIZONTAL_VELOCITY |
                             NAV_VALID_VERTICAL_VELOCITY;
   if (!in->nav_ok || !in->cap_ok ||
       (in->nav->core.valid_mask & in->cap->capability_mask & required) != required) {
@@ -96,7 +100,9 @@ void fms_land_tick(FmsEngine *e, const FmsInputs *in)
     vz_valid = (uint8_t)((in->nav->core.valid_mask & NAV_VALID_VERTICAL_VELOCITY) != 0u &&
                          fms_finite(vz));
     const uint32_t needed = NAV_VALID_HORIZONTAL_VELOCITY | NAV_VALID_VERTICAL_VELOCITY |
-                            NAV_VALID_ACCELERATION;
+                            (e->config.payload.output_policy_id == 2u
+                                 ? 0u
+                                 : NAV_VALID_ACCELERATION);
     const float *v = in->nav->core.velocity_ned_mps;
     ground_stable = (uint8_t)(vz_valid != 0u && in->cap_ok != 0u && acceleration != NULL &&
         ((in->nav->core.valid_mask & in->cap->capability_mask) & needed) == needed &&

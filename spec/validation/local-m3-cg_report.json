@@ -1,0 +1,347 @@
+{
+  "baseline": "V1.9.1-GLOBAL-AUDIT-R3",
+  "round": 3,
+  "label": "local-m3-cg",
+  "status": "PASS",
+  "scope": "DOCUMENT_STATIC_AND_SPEC_ARM_ABI_COMPILE",
+  "independent_human_review": "NOT_RUN",
+  "production_and_physical_validation": "NOT_RUN",
+  "checks": [
+    {
+      "name": "all_markdown_fences_and_local_links",
+      "status": "PASS",
+      "files": 14,
+      "links": 64
+    },
+    {
+      "name": "dialect_schema_and_private_ids",
+      "status": "PASS",
+      "messages": 13,
+      "common_merge_and_production_generation": "NOT_RUN"
+    },
+    {
+      "name": "explicit_message_registry",
+      "status": "PASS",
+      "messages": 56
+    },
+    {
+      "name": "ICD_slot_and_arena_reference",
+      "status": "PASS",
+      "checked": [
+        {
+          "type": "ImuSample",
+          "count": 8,
+          "slot": 136,
+          "sizeof": 136
+        },
+        {
+          "type": "GnssSample",
+          "count": 8,
+          "slot": 168,
+          "sizeof": 168
+        },
+        {
+          "type": "BaroSample",
+          "count": 8,
+          "slot": 112,
+          "sizeof": 112
+        },
+        {
+          "type": "MagSample",
+          "count": 8,
+          "slot": 128,
+          "sizeof": 128
+        },
+        {
+          "type": "RangeSample",
+          "count": 8,
+          "slot": 112,
+          "sizeof": 112
+        },
+        {
+          "type": "FlowSample",
+          "count": 8,
+          "slot": 120,
+          "sizeof": 120
+        },
+        {
+          "type": "ExternalOdometry",
+          "count": 8,
+          "slot": 184,
+          "sizeof": 184
+        },
+        {
+          "type": "SensorMeasurement",
+          "count": 16,
+          "slot": 264,
+          "sizeof": 264
+        },
+        {
+          "type": "OperatorInput",
+          "count": 2,
+          "slot": 120,
+          "sizeof": 120
+        },
+        {
+          "type": "AuthorizedOperatorInput",
+          "count": 2,
+          "slot": 128,
+          "sizeof": 128
+        },
+        {
+          "type": "NavigationSnapshot",
+          "count": 2,
+          "slot": 224,
+          "sizeof": 224
+        },
+        {
+          "type": "MotionReference",
+          "count": 2,
+          "slot": 1536,
+          "sizeof": 1536
+        },
+        {
+          "type": "VehicleDirective",
+          "count": 2,
+          "slot": 232,
+          "sizeof": 232
+        },
+        {
+          "type": "ActuationPermit",
+          "count": 2,
+          "slot": 128,
+          "sizeof": 128
+        },
+        {
+          "type": "GroundStopCertificate",
+          "count": 2,
+          "slot": 112,
+          "sizeof": 112
+        },
+        {
+          "type": "ActuatorDemand",
+          "count": 2,
+          "slot": 152,
+          "sizeof": 152
+        },
+        {
+          "type": "ActuatorCommitReceipt",
+          "count": 2,
+          "slot": 168,
+          "sizeof": 168
+        },
+        {
+          "type": "AuthorizedMissionSnapshot",
+          "count": 2,
+          "slot": 1184,
+          "sizeof": 1184
+        },
+        {
+          "type": "MissionUploadCandidate",
+          "count": 1,
+          "slot": 1152,
+          "sizeof": 1152
+        },
+        {
+          "type": "ProductGeofenceSnapshot",
+          "count": 8,
+          "slot": 392,
+          "sizeof": 392
+        },
+        {
+          "type": "LandedStateSnapshot",
+          "count": 2,
+          "slot": 112,
+          "sizeof": 112
+        },
+        {
+          "type": "MissionStatus",
+          "count": 2,
+          "slot": 120,
+          "sizeof": 120
+        },
+        {
+          "type": "GuidanceStatus",
+          "count": 2,
+          "slot": 144,
+          "sizeof": 144
+        },
+        {
+          "type": "PilotControlReference",
+          "count": 2,
+          "slot": 168,
+          "sizeof": 168
+        },
+        {
+          "type": "NavigationCapability",
+          "count": 2,
+          "slot": 136,
+          "sizeof": 136
+        },
+        {
+          "type": "NavigationOriginSnapshot",
+          "count": 2,
+          "slot": 136,
+          "sizeof": 136
+        },
+        {
+          "type": "GuidanceFeasibility",
+          "count": 2,
+          "slot": 112,
+          "sizeof": 112
+        },
+        {
+          "type": "OperationRequest",
+          "count": 4,
+          "slot": 160,
+          "sizeof": 160
+        },
+        {
+          "type": "CommandAck",
+          "count": 4,
+          "slot": 112,
+          "sizeof": 112
+        },
+        {
+          "type": "ProductObstacleObservation",
+          "count": 64,
+          "slot": 208,
+          "sizeof": 208
+        }
+      ],
+      "arena_bytes": 42696,
+      "arena_limit": 49152,
+      "scope": "SPEC_LAYOUT_REFERENCE_NOT_PRODUCTION_MAP"
+    },
+    {
+      "name": "independent_arithmetic_and_reference_cases",
+      "status": "PASS",
+      "cases": [
+        "CRC32C official vector",
+        "Baro error-retraction Jacobian",
+        "60 primitive count",
+        "time-key wait separation",
+        "CPU 54.5705%",
+        "per-profile memory admission",
+        "900us critical chain",
+        "5ms sample age",
+        "replay admission arithmetic",
+        "settings six power-cut boundaries"
+      ],
+      "scope": "DOCUMENT_REFERENCE_ONLY",
+      "SIL_HIL_or_target_validation": "NOT_RUN"
+    },
+    {
+      "name": "independent_geometric_and_observation_math",
+      "status": "PASS",
+      "report": "spec/validation/mathematical_reference_report.json",
+      "groups": 7
+    },
+    {
+      "name": "protected_sources_report",
+      "status": "NOT_ENFORCED",
+      "reason": "pass --outside-baseline <report> to assert a frozen tree; implementation work necessarily changes it"
+    },
+    {
+      "name": "dialect_report",
+      "status": "PASS",
+      "sha256": "882145b1782eeb45dd064be462c63f88b4d37d7e4876f9353f39333ad0ba545b"
+    }
+  ],
+  "inputs_sha256": {
+    "spec/00_工程基线与唯一权威规范.md": "a020610c8e7a4e8f639b48ad6a5d33955ca691d9b7768baf1c2bd1b3974d8dd9",
+    "spec/01_系统总体架构与设计决议.md": "8344ff9497e3b7ce7a98d286ee5c35bc5036498fe9dbbfda00f8e543bb19f0a8",
+    "spec/02_接口契约与公共数据规范.md": "bd76fa776c2620f6bbf6496d4551bae9fc14d8a370b4a4b6817489aac7ce59fc",
+    "spec/03_平台软件架构与驱动设计.md": "07ea0bbf1ee3856d40d79e15ab49d939b60100c554ba089665cce92bb4657fdd",
+    "spec/04_飞控核心模块与控制系统设计.md": "e6fde4fcbfdd26385e37af414ddad6d4724f95fef1e0e6fc96b7bf3467ad73c7",
+    "spec/05_传感器采集时间基准与GNSS独立运行.md": "8fa3b398e4006a85bc44ff5366b39740523e08a81919010d2fef30411e07095c",
+    "spec/06_FMS通信与系统安全设计.md": "ab98d34c9c95bb4eecf81bc7be1e894f2e90586a1483c567e245877e5ac71f76",
+    "spec/07_实时调度与板级硬件资源设计.md": "daa963e43052ca98fb532441974597805923b75970d629420762a505f12ce33d",
+    "spec/08_产品配置插件与参数管理.md": "990787de51c9bdb96260a54781c1233db9116695fb93d40114218758bd876fad",
+    "spec/09_需求验证实施与发布管理.md": "09ad7ebe0e57d9f40cdbc133b1509c755e999a3d7a2bf9f8c5ce93176355b658",
+    "spec/AGENT-操作指南.md": "99ae0c42d08e75d4f1144a32d2a63ed25ba0acbcab822071568579341c60d66e",
+    "spec/Flight-验收与结果提交.md": "3ce4313280b1262ad6168c3bf4ae857350aea90bccd2f66ba0492358833133e4",
+    "spec/qgc遗留问题.md": "0b501abcfa956253251412ac7c0412578297d0dbe69f12609b1c231b2c3d1bba",
+    "spec/README.md": "28dc26039875cc39a4673028adaa0d5659a15aa891099a325aafa252c76793a9",
+    "spec/contracts/FCU.xml": "17d6e980731244852e415eb7cb7a124033160ccd7119f751c0dbe52078ce4321",
+    "spec/contracts/message_registry.json": "27738a85e59d7232256158fe9ce70563e41c35fb074c2f2c0871eea1b678c148",
+    "spec/history/board_template.md": "d091e87ad3cb9e4a4e21c7cf559d6a920ace3b0862a8ece29d1e3c387ba7d9b4",
+    "spec/quality/AGENT_SESSION_HANDOVER.md": "14d0fd573403b638124d023fb99a4f4b379c8efc434f77ccee897b8baa112690",
+    "spec/quality/ARCHIVE_METADATA_PROTOCOL.md": "03660ff12e2e3a7823f9935676712028d9318e522a9dded6a56a8cf74869491d",
+    "spec/quality/BLOCKER_BOARD.md": "751bf92f1ad05261bf8b786ed52689f3380c833096895824715a205a3a593c24",
+    "spec/quality/issue-workflow.json": "7667acff3a8f0f3bbbf50f22e38e11efbb86e719f45de961ef64c69c7bcf56f5",
+    "spec/quality/ISSUE_CLOSURE_CHECKLIST.md": "e269ed31dd645d633ec5d7ef8685057ce6b0bfe9d832e689012c5ac7ab0404e2",
+    "spec/quality/ISSUE_REGISTER.md": "e53dd6bb8a1a41438d79eb2e7fdf781ee0365cd691a3ad594573030129fe8ea1",
+    "spec/quality/ISSUE_WORKFLOW.md": "9d66d0ecd1affb3e23ae54980b27bc165f47b96a5701dacf73dea882c0256580",
+    "spec/quality/R24_ISSUE_DETAILS.md": "edbba6f1586e06a50d85a928b312f97d4fa0221827092171466583eeaf119c86",
+    "spec/quality/R25_ISSUE_DETAILS.md": "8e0214c4c5c50ea3735a842a12dc42d2c17620202a5de70b595339bc220211cb",
+    "spec/quality/R27_ISSUE_DETAILS.md": "94e88df092109eca4f636eafa001596ebd85a1590bfbc7bc0c5058fee79ca4c9",
+    "spec/quality/R28_ISSUE_DETAILS.md": "af8ba6fb5af82683072a4c161e0b11759e35c5c71798c4ada5299f2d18332a1a",
+    "spec/quality/R29_ISSUE_DETAILS.md": "be391399dee61061b4d106dc49f66ef142ca3a24e0700d27991543e4ce5ec790",
+    "spec/quality/README.md": "bfb4f90e977fbf8bbc91d78bb897575584fca7544e80381ef7a42dbca0d50d5e",
+    "spec/tools/audit_spec.py": "39908b96306f9d76d925ce08ed570549c97e4d584ab86f64fa6a8fe50cf81306",
+    "spec/tools/check_dialect.py": "4e7b88f161be3d47628c42fe5cd719040b78005b78b0aa3e63f84e0424671342",
+    "spec/tools/check_reference_models.py": "2729e07b37fb9a5831d6b8cabc360b07cae0cb210fb79410c9283574f96a2123",
+    "spec/quality/owner_approval/FLIGHT-14/CR_ENUM_ABI.md": "629269146e51f353b00301f6df6c95e4b3724b5d5a3597b62f1adf6b66e259d4",
+    "spec/quality/owner_approval/FLIGHT-26/CR_CONTROLLER_DAMPING.md": "1b84b588ea9e6eea04805f1dcb48a168c531129854b176cb5147a150b2e47fcc",
+    "spec/quality/owner_approval/FLIGHT-29/CR_NAV_HEALTH.md": "967b0d9812f22fb04b7184ef06ee0f4cba7690b58e11db404dc5c9d9f88c6790",
+    "spec/quality/owner_approval/R29/01_SPEC_EOL_REBASELINE_APPROVAL.md": "26683e7905e2e3b60561fc23dd8187f85d286b88aa9b1a9d93fc3d1db7f5434f",
+    "spec/quality/owner_approval/R29/02_ABI_REGISTRY_EOL_REBASELINE_APPROVAL.md": "d3891188b826588aaf69d6c06a84bc8f2ecd40d095de5c88cf7f64211e554c61",
+    "spec/quality/owner_approval/R29/03_RTTHREAD_PACKAGE_LOCK_APPROVAL.md": "62762daeb9b727afba56c34bbbdd374cfae6b6950b9ecda4dbd9582a89e85c11",
+    "spec/quality/owner_approval/R29/04_B06_STACK_REMEDIATION_DESIGN.md": "6a75871354fbef9349ce83d680d1a1c0cb8deeff302c094406397fc92924049d",
+    "spec/quality/owner_approval/R29/05_MR009_INDEPENDENT_REVIEW_MATRIX.md": "39c97fd2988bb9f1662ba99dcbb58785755293373e998b5168b1ec6bd321c99b",
+    "spec/quality/owner_approval/R30/05_MR009_INDEPENDENT_REVIEW_MATRIX.md": "d3ca6b194e0c691cae297470148179d2bd1197a3e63c7e77a4734cb39e68ab43",
+    "spec/history/implementation/abi/CR_V191_C01_C02_REPORT.md": "61c19a82c6c5c8783c500c164f3158c0436f0c5f3bc046dcc8c3df3df86d0fbf",
+    "spec/history/implementation/abi/status_request_T191-A-ABI.json": "2c8b2c7319ad9ebae559d353f91fec187fe2488b71da39f9ad1f1e39f8e6103a",
+    "spec/history/implementation/abi/T191-A-ABI_DELIVERY.md": "656cc9ffd259cc1cbbaf3e061dea835b65acfe8b1bc05080a97744571c3d8780",
+    "spec/history/implementation/actuation/status_request_T191-C-M7.json": "6f4313c50e06b2f3352f1d1d1b034157ddd3d840668d6670db4ab2aea3832380",
+    "spec/history/implementation/control/status_request_T191-C-M6.json": "a851cba0f71505dc39d0097f143dc7710df2aa25ad503dcc690c53c978da4ccd",
+    "spec/history/implementation/flight_management/status_request_T191-C-FMS.json": "5b69204e77d32354f99029c54d2b4a5a4e768ba60d38fc683ea85c05b5eacdcc",
+    "spec/history/implementation/flight_management/T191-C-FMS_DELIVERY.md": "6bb0f781ce85c1f33b8c5f26044e0c8d2f40dda182992ff156d71ea0463258de",
+    "spec/history/implementation/guidance/M4_M5_IMPLEMENTATION.md": "740f99570b17fce5ea2a9f4fa5f28a05c8c530872a7063c4327c5bec7349004e",
+    "spec/history/implementation/guidance/M5_04_M5_05_HOST_MATH.md": "1733f79d52519f2179ff7a3fd4b0681be419e507b56a95f1b10dbc9b8b955944",
+    "spec/history/implementation/guidance/M5_06_2_VALIDATION_MATRIX.md": "89ab18bb0b718b99b91e5029194a498116aaa8e52ef8bee442ef76afb184d293",
+    "spec/history/implementation/guidance/M5_06_4_ADVERSARIAL_TESTS.md": "769e626eacab41743d033705c4b68b6b57e87d51834f329893d4de5f4ef743a7",
+    "spec/history/implementation/guidance/M5_06_5_INDEPENDENT_MATH_REVIEW.md": "ae609df5244c8de24ad255cf5b4a6eace97ed02982595c4d9b03e0fd9151065e",
+    "spec/history/implementation/guidance/M5_06_6_MR009_PROOF.md": "74454cbd25e34280d4b14a0b1c711431f303e23d72935db6d5a5b6710662febe",
+    "spec/history/implementation/guidance/M5_06_7_JERK_INTERVAL_PROOF.md": "cf6e0df676539a6f34929fe4c3aa5c08e0e1a864c048c0cc3108fc9d8a09ff4c",
+    "spec/history/implementation/guidance/M5_06_SAFETY_VALIDATOR.md": "42f97988a054aca34e08a0d905ce60c5050686a6e9750f69ec6e74fb0d4cf019",
+    "spec/history/implementation/guidance/M5_07_CANDIDATE_RELEASE_GATE.md": "e708756ace8d438ebba6be52e79c24d2813386321f7c3339d2f35a9afc1d3e9f",
+    "spec/history/implementation/guidance/MR009_R17_REVIEW_MATERIAL.md": "2b8386c42bc8091998faf982d0754b993d7b8e5505e93177268e2505ae7d010e",
+    "spec/history/implementation/guidance/status_request_T191-C-M5.json": "f1fcdefbe7fe6ee8709fb2c27f22edd4e51a2754a14870d1715ac14027d67588",
+    "spec/history/implementation/guidance/T191-C-M5_DELIVERY.md": "00313119d3f6cdde3b982c4dda2336a3468cc0965cd00703598412cdc29bcf53",
+    "spec/history/implementation/health/status_request_T191-B-FDIR.json": "bc29bcf262ccaee6101de2ecd3b229b81209b507cde3ea36b08f875d0e41acc6",
+    "spec/history/implementation/navigation/status_request_T191-B-REPLAY.json": "7fb7a4e11bf8b92340dd0f08493cd59c9a911062d937924817636deacea65fab",
+    "spec/history/implementation/sensor_processing/status_request_T191-B-ADAPTER.json": "724c4f23471f4968cd2090f319d7cbdf8f1a9981a5ecc1819f811459552a88c6",
+    "spec/history/implementation/submissions/build_submissions.py": "2d069b17181b8e3e7bfb3e42567cff9d0a83c233c5efb1a439e94ed0c85f302a",
+    "spec/history/implementation/submissions/finalize_cr_submission.py": "ab3b34b27cccf24e0f40ef344cbf9fa7385ab12b23204200c6addc7dde15bbb2",
+    "spec/history/implementation/submissions/index.json": "227ac14d61fb93a46ac7b2cf0a423cab99c77850e4c0116faf90fa77dfe1ddcd",
+    "spec/history/implementation/submissions/README.md": "ce48dddc934e17d3ab93acba80a3503aa1f8fdf4bbcdf560b1e7f388af8d31f3",
+    "spec/history/implementation/submissions/status_update_20261105_C.json": "e5404ccd8552fb4a8052748712a7f5f5cbb10d1e86d88d28f46c02e48ac3e2bb",
+    "spec/history/implementation/submissions/sync_review.py": "753332b02d631bc267822bdda088c648520af86f38a26b2b3e7dd7d3c7158016",
+    "spec/history/implementation/submissions/sync_state.py": "54251a6d6c50c67e7ef5b67833bdd5ef812fb5873afd9add47a4f4979c7f8b5e",
+    "spec/history/implementation/platform/rtthread/B_REVIEW_ACTIONS_A.md": "425ccbf91942ba904be2e0213f82d7579e102b346360b7b66142a68204aba2de",
+    "spec/history/implementation/platform/rtthread/status_request_T191-A-PLATFORM.json": "8c2a5334e508491cda69761cdeb29d4c13673f0dfdf912e5974a6524c66e5a84",
+    "spec/history/implementation/platform/rtthread/T191-A-PLATFORM_DELIVERY.md": "1afc881e5c1681bd0d6f8db4cd5dc3273214c955b8f89b4400dbd47cd51a40b1",
+    "spec/history/implementation/platform/tools/gate_b_check.py": "1f21b0b2328c2601165ee1dd4837640ccb08494b1b3998b4f30513ebd5f6e74b",
+    "spec/history/implementation/platform/tools/gate_b_package.py": "7c9cb54237a31712e00ab1177fd3f3534caef7ca119576b2d87e39fed8ad1589",
+    "spec/history/implementation/platform/tools/platform_inventory.py": "d3ea61ef2d1a88907b5dcacb48304a6e53130920a046b3148d2130cb8dada8a8",
+    "spec/history/implementation/navigation/kf_gins/status_request_T191-B-UPSTREAM.json": "458cfc6046ba4ad209136e69c2b444e796c25044891a9b1ed34268c3660f518d",
+    "spec/history/implementation/navigation/kf_gins/reviews/b_review_checks.json": "182773d4354942ddde2d2f7c56171f0cb33033d30a645522449053d0745778bd",
+    "spec/history/implementation/navigation/kf_gins/reviews/b_review_checks.py": "94a06eb698d93b925cb49484ee877c9dc0197ec7da1205d814c71eaf8d2bc2a2",
+    "spec/history/implementation/navigation/kf_gins/reviews/B_REVIEW_T191-D-REVIEW.md": "01eb555103783e11cd2e469417b9f43656a1947963f0170b7e206ee22745d968",
+    "spec/history/implementation/navigation/kf_gins/tools/gen_b_status_requests.py": "03d92576fb61d3cfdf2a648ca30b431ea6b81ddb1327b6d1cf8d85bc7d2c3ba0",
+    "spec/history/implementation/flight_management/reviews/c_review_checks.json": "c49bfc5143f4a36a33f06f12c207e5c1c2c7fb380bc3b5f587888a0e05a443ac",
+    "spec/history/implementation/flight_management/reviews/c_review_checks.py": "6210f25aab7f63550bb73bc4742005c042ec20e8692a977114c2cb45928230e2",
+    "spec/history/implementation/flight_management/reviews/C_REVIEW_SUBMISSION.json": "5e41603d0f68dd4745d47f9261f40eb571e65fd03fc4c10e38181c8420bf8229",
+    "spec/history/implementation/flight_management/reviews/C_REVIEW_T191-D-REVIEW.md": "3b4360b26812618e46e562b5433270dfdac054fbf1f27720f7cc6c8244b458ee",
+    "spec/history/implementation/abi/reviews/a_review_checks.json": "694f20167d138a02c991c9c480d81122e5051bd2b7c9beef1239e3f8ee8d6787",
+    "spec/history/implementation/abi/reviews/a_review_checks.py": "8bb31f9c98f16f4cce2a0e3302759b94a926e8d026d02156136f262aa63400c1",
+    "spec/history/implementation/abi/reviews/A_REVIEW_T191-D-REVIEW.md": "64c44acf6969bbed5afe1cc309d51fdb0853c8077b72cbd225a282488240610a",
+    "spec/history/implementation/abi/reviews/C_CONTRACT_DIFF_A_REVIEW.md": "cd57c6fc0a87fc6c634a191387d0709b45bf43656ab7e99c6f40f4c6905bae5d",
+    "spec/history/implementation/abi/reviews/c_contract_diff_check.json": "102018eeb25c5b58a56b7ef1625b80ce9bee4c265da25545d83856ae7bdf7991",
+    "spec/history/implementation/abi/reviews/c_contract_diff_check.py": "43ab39cffc2605184347e13b93fe41348b1d4c9c65e2621b658046f2666dba0e"
+  },
+  "abi_layout_sha256": "20a1ece56e85913c30870b21bea051973ce8d9b55b6ea9880c9abaa96fa652b9",
+  "abi_artifact": "spec/validation/local-m3-cg_abi_layout.json"
+}

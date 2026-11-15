@@ -68,6 +68,9 @@ typedef struct {
 } Fx;
 
 static uint32_t g_seq;
+/* M4 must keep the production output policy (1) fail-closed when the optional
+ * navigation acceleration is unavailable; the Host/SIL policy is 2. */
+static uint32_t g_policy_override;
 
 static void fill_header(ContractHeader *h, uint16_t type, uint16_t source, uint64_t now,
                         uint64_t ttl, uint64_t sample)
@@ -416,6 +419,9 @@ static int fx_init(Fx *fx)
 
   fx_defaults(fx);
   fms_default_config(&cfg);
+  if (g_policy_override != 0u) {
+    cfg.payload.output_policy_id = g_policy_override;
+  }
   memset(&profile, 0, sizeof(profile));
   profile.product_profile_id = PRODUCT_PROFILE_ID;
   profile.nav_layout_id = PRODUCT_NAV_LAYOUT_ID;
@@ -1701,6 +1707,95 @@ static void test_permit_rebind_keeps_revoked_watermark(void)
   CHECK(fms_policy_stop() == STATUS_OK);
 }
 
+/* spec 02 §1.4 / spec 05 §9: NAV_VALID_ACCELERATION is an optional navigation
+ * capability. The Host/SIL output policy derives the motion acceleration from
+ * the navigation velocity, so withholding the optional bit must not stop the
+ * LANDED chain that owns the 2 s dwell, terminal ACK and DISARM. */
+static void test_sim_policy_lands_without_optional_acceleration(void)
+{
+  Fx fx;
+
+  CHECK(fx_init(&fx));
+  fx_arm(&fx);
+  fx_airborne(&fx);
+
+  fx.nav.core.valid_mask &= ~NAV_VALID_ACCELERATION;
+  fx.cap.capability_mask &= ~NAV_VALID_ACCELERATION;
+  memset(fx.nav.core.position_ned_m, 0, sizeof(fx.nav.core.position_ned_m));
+  memset(fx.nav.core.velocity_ned_mps, 0, sizeof(fx.nav.core.velocity_ned_mps));
+  fx.ext.ground_contact_state = GROUND_CONTACT_CONTACT;
+  fx_run(&fx, 2600000u);
+
+  CHECK(fx.out.landed_state.state == LANDED_STATE_LANDED);
+  CHECK((fx.out.landed_state.evidence_mask & LANDED_EVIDENCE_VERTICAL_STABLE) != 0u);
+  CHECK(fms_policy_stop() == STATUS_OK);
+}
+
+/* The target output policy has no independent acceleration source: without the
+ * optional navigation bit the changed LANDED gate must stay closed, and it must
+ * open again as soon as the bit returns (the gate was not widened). */
+static void test_target_policy_fails_closed_without_acceleration(void)
+{
+  Fx fx;
+  uint32_t arm_id;
+
+  g_policy_override = 1u;
+  CHECK(fx_init(&fx));
+  g_policy_override = 0u;
+  fx_run(&fx, 4300000u);
+  CHECK(fx.out.landed_state.state == LANDED_STATE_LANDED);
+  CHECK(fx.out.prearm_result.state == PREARM_READY);
+  arm_id = fx.next_request_id++;
+  CHECK(fx_send(&fx, PRODUCT_CMD_ARM, arm_id, PRODUCT_OPERATION_VALID_PREARM_EPOCH, 0u, 0u, 0u,
+                fx.out.prearm_result.check_epoch, 0.0f) == COMMAND_ACK_COMPLETED);
+  CHECK(fx.out.state_snapshot.arm_state == ARM_STATE_ARMED);
+
+  fx.ext.ground_contact_state = GROUND_CONTACT_NO_CONTACT;
+  fx.nav.core.position_ned_m[2] = -5.0f;
+  fx_run(&fx, 400000u);
+  CHECK(fx.out.landed_state.state == LANDED_STATE_IN_AIR);
+
+  fx.nav.core.valid_mask &= ~NAV_VALID_ACCELERATION;
+  fx.cap.capability_mask &= ~NAV_VALID_ACCELERATION;
+  memset(fx.nav.core.position_ned_m, 0, sizeof(fx.nav.core.position_ned_m));
+  memset(fx.nav.core.velocity_ned_mps, 0, sizeof(fx.nav.core.velocity_ned_mps));
+  memset(fx.nav.core.acceleration_ned_mps2, 0, sizeof(fx.nav.core.acceleration_ned_mps2));
+  fx.ext.ground_contact_state = GROUND_CONTACT_CONTACT;
+  fx_run(&fx, 2600000u);
+  CHECK(fx.out.landed_state.state != LANDED_STATE_LANDED);
+  CHECK(fx.out.state_snapshot.arm_state == ARM_STATE_ARMED);
+
+  fx.nav.core.valid_mask |= NAV_VALID_ACCELERATION;
+  fx.cap.capability_mask |= NAV_VALID_ACCELERATION;
+  fx_run(&fx, 2600000u);
+  CHECK(fx.out.landed_state.state == LANDED_STATE_LANDED);
+  CHECK(fms_policy_stop() == STATUS_OK);
+}
+
+/* The RETURN control-binding contract needs a usable velocity solution, not the
+ * optional acceleration reference; a missing optional bit must not cancel a
+ * valid return handoff. */
+static void test_return_binding_without_optional_acceleration(void)
+{
+  Fx fx;
+  const uint32_t request_id = 3300u;
+
+  fx_complete_single_waypoint_mission(&fx);
+  fx.control_sample_lag_us = 20000u;
+  fx_control_active(&fx, 81u);
+  fx_run(&fx, 100000u);
+
+  fx.nav.core.valid_mask &= ~NAV_VALID_ACCELERATION;
+  fx.cap.capability_mask &= ~NAV_VALID_ACCELERATION;
+  fx.nav.core.velocity_ned_mps[0] = 0.3f;
+  CHECK(fx_send(&fx, PRODUCT_CMD_RETURN, request_id, 0, 0, 0, 0, 0, 0.0f) ==
+        COMMAND_ACK_ACCEPTED);
+  fx_control_active(&fx, 82u);
+  fx_run(&fx, 1200000u);
+  CHECK(fx.out.state_snapshot.flight_mode == FLIGHT_MODE_AUTO_RETURN);
+  CHECK(fms_policy_stop() == STATUS_OK);
+}
+
 int main(void)
 {
   struct {
@@ -1750,6 +1845,9 @@ int main(void)
     {"established_link_loss_keeps_terminal", test_established_control_link_loss_keeps_terminal},
     {"expired_reference_cannot_sign_in_window", test_expired_reference_cannot_sign_in_window},
     {"permit_rebind_keeps_revoked_watermark", test_permit_rebind_keeps_revoked_watermark},
+    {"sim_policy_lands_without_optional_acceleration", test_sim_policy_lands_without_optional_acceleration},
+    {"target_policy_fails_closed_without_acceleration", test_target_policy_fails_closed_without_acceleration},
+    {"return_binding_without_optional_acceleration", test_return_binding_without_optional_acceleration},
 #ifdef M4_M5_INTEGRATION
     {"real_m4_m5_handshake_takeoff", test_real_m4_m5_ready_permit_active_takeoff},
     {"real_mission_vertical_fallback", test_real_mission_and_vertical_only_fallback},
