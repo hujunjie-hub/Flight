@@ -536,4 +536,14 @@ Status actuator_get_commit_receipt(ActuatorCommitReceipt *r) {
   *r=a.receipt;
   return a.receipt.header.sequence ? STATUS_OK : STATUS_NOT_READY;
 }
+Status actuator_guard_get_applied_thrust(float out_n[4]) {
+  unsigned m;
+  if(!out_n) return STATUS_INVALID_ARGUMENT;
+  if(!a.initialized) return STATUS_NOT_READY;
+  lock();
+  if(!a.has_commit) { unlock(); return STATUS_NOT_READY; }
+  for(m=0;m<4;++m) out_n[m]=a.last_thrust[m];
+  unlock();
+  return STATUS_OK;
+}
 uint32_t actuator_guard_state(void) { return a.state; }

@@ -35,5 +35,12 @@ uint64_t actuator_guard_ground_stop_predicted_us(void);
 /* HIL adapter support: configured per-motor thrust range in newtons. Read-only;
  * it grants no output capability and never stages or commits a demand. */
 Status actuator_guard_get_thrust_limits(float min_n[4], float max_n[4]);
+/* HIL adapter support: the thrust actually committed to the driver on the last
+ * completed frame, in newtons, ordered like ProductActuatorConfig.max_thrust_n.
+ * This is the value a Plant model must consume while a ground stop owns the
+ * output: the bounded ramp is a physical quantity that the permit-gated demand
+ * path no longer carries. Read-only, grants no output capability, and returns
+ * STATUS_NOT_READY until the first frame has been committed. */
+Status actuator_guard_get_applied_thrust(float out_n[4]);
 EXTERN_C_END
 #endif
