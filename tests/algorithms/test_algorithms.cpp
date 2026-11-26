@@ -2,6 +2,8 @@
 #include "kfgins/quad_core.hpp"
 #include "navigation_estimator/cg_acceleration.hpp"
 #include "ins_interface.h"
+#include "fms_contract/fms_model.h"
+#include "fms_contract/fms_contract.h"
 #include "control_interface.h"
 #include "quad_workspace.h"
 #include "attitude_rate_control/controller_internal.h"
@@ -713,23 +715,96 @@ static void test_navigation() {
   NEAR(snapshot.core.position_ned_m[0], 0, .01f);
   EstimatorResetRequest provided{};
   provided.header = header(SOURCE_M4);
+  provided.header.message_type = MSG_ESTIMATOR_RESET_REQUEST;
   provided.reset_type = RESET_TYPE_INITIALIZE;
   provided.initial_source = RESET_SOURCE_PROVIDED_STATE;
   provided.valid_initial_state_mask = snapshot.core.valid_mask;
   provided.initial_state = snapshot.core;
   provided.initial_state.position_ned_m[0] = 1;
-  CHECK(estimator_reset(&provided) == STATUS_OK);
+  EstimatorResetRequest wrong_type = provided;
+  wrong_type.header.message_type = MSG_VEHICLE_DIRECTIVE;
+  CHECK(estimator_reset(&wrong_type) == STATUS_INVALID_ARGUMENT);
+  EstimatorResetRequest wrong_frame = provided;
+  wrong_frame.header.frame_id = FRAME_BODY_FRD;
+  CHECK(estimator_reset(&wrong_frame) == STATUS_INVALID_ARGUMENT);
   CHECK(estimator_get_snapshot(&snapshot) == STATUS_OK);
+  NEAR(snapshot.core.position_ned_m[0], 0, .01f);
+  CHECK(ins_model_recover_host_gnss_disagreement(&provided, snapshot.state_epoch,
+                                                snapshot.origin_id) == STATUS_NOT_PERMITTED);
+  for (unsigned i = 1261; i <= 1380; ++i) {
+    clock_value.monotonic_us += 1000;
+    auto sample = imu(i);
+    CHECK(estimator_push_imu(&sample) == STATUS_OK);
+    if (i % 20 == 0) {
+      auto disputed = gnss(i + 1000, clock_value.monotonic_us - 5000);
+      disputed.payload.gnss.latitude_deg += .0005;
+      CHECK(estimator_push_measurement(&disputed) == STATUS_OK);
+      CHECK(estimator_update(clock_value.monotonic_us) == STATUS_OK);
+    }
+  }
+  CHECK(estimator_get_snapshot(&snapshot) == STATUS_OK);
+  CHECK(!(snapshot.core.valid_mask & NAV_VALID_HORIZONTAL_POSITION));
+  ProductFmsConfig fms_config{};
+  FmsInputView fms_input{};
+  FmsOutputView fms_output{};
+  fms_model_default_config(&fms_config);
+  CHECK(fms_model_init(&fms_config) == STATUS_OK);
+  fms_input.navigation = &snapshot;
+  fms_input.presence_mask = FMS_INPUT_HAS_NAV | FMS_INPUT_HAS_PRODUCT_EXTENSION;
+  fms_input.product_extension.valid_mask = PRODUCT_FMS_EXT_GROUND_CONTACT;
+  fms_input.product_extension.ground_contact_state = GROUND_CONTACT_CONTACT;
+  const uint64_t stationary_since = clock_value.monotonic_us;
+  for (unsigned i = 1381; i <= 3420; ++i) {
+    clock_value.monotonic_us += 1000;
+    auto sample = imu(i);
+    CHECK(estimator_push_imu(&sample) == STATUS_OK);
+    if (i % 20 == 0) {
+      CHECK(estimator_get_snapshot(&snapshot) == STATUS_OK);
+      fms_input.product_extension.header = header(SOURCE_PLATFORM);
+      fms_input.product_extension.header.message_type = MSG_PRODUCT_FMS_INPUT_EXTENSION;
+      fms_input.evaluation_time_us = clock_value.monotonic_us;
+      CHECK(fms_model_update(&fms_input, &fms_output) == STATUS_OK);
+    }
+  }
+  CHECK(fms_output.state_snapshot.arm_state == ARM_STATE_DISARMED);
+  CHECK(fms_output.actuation_permit.permit_flags == 0);
+  CHECK(!(snapshot.core.valid_mask & NAV_VALID_HORIZONTAL_POSITION));
+  const auto before_recovery = snapshot;
+  HostGroundRecoveryEvidence ground{};
+  ground.stationary_since_us = stationary_since;
+  ground.reference.header = header(SOURCE_PLATFORM);
+  ground.reference.header.message_type = MSG_EXTERNAL_ODOMETRY;
+  ground.reference.header.timestamp_quality = TIMESTAMP_QUALITY_EXTERNAL_MAPPED;
+  ground.reference.state_epoch = snapshot.state_epoch;
+  ground.reference.origin_id = snapshot.origin_id;
+  ground.reference.core.valid_mask = NAV_VALID_ATTITUDE | NAV_VALID_BODY_RATE |
+      NAV_VALID_HORIZONTAL_POSITION | NAV_VALID_VERTICAL_POSITION |
+      NAV_VALID_HORIZONTAL_VELOCITY | NAV_VALID_VERTICAL_VELOCITY;
+  ground.reference.core.position_ned_m[0] = 1.0f;
+  ground.reference.core.q_nb_wxyz[0] = 1.0f;
+  CHECK(fms_model_authorize_host_ground_recovery(&snapshot, &ground, &provided) == STATUS_OK);
+  CHECK(ins_model_recover_host_gnss_disagreement(&provided, snapshot.state_epoch + 1u,
+                                                snapshot.origin_id) == STATUS_NOT_PERMITTED);
+  CHECK(ins_model_recover_host_gnss_disagreement(&provided, snapshot.state_epoch,
+                                                snapshot.origin_id) == STATUS_OK);
+  CHECK(estimator_get_snapshot(&snapshot) == STATUS_OK);
+  CHECK(snapshot.state_epoch == before_recovery.state_epoch + 1u);
+  CHECK(snapshot.origin_id == before_recovery.origin_id);
+  CHECK(snapshot.core.valid_mask & NAV_VALID_HORIZONTAL_POSITION);
   NEAR(snapshot.core.position_ned_m[0], 1, 1e-5f);
+  CHECK(ins_model_recover_host_gnss_disagreement(&provided, snapshot.state_epoch,
+                                                snapshot.origin_id) == STATUS_NOT_PERMITTED);
+  CHECK(fms_model_stop() == STATUS_OK);
   const auto last = snapshot;
   clock_value.monotonic_us += 10000;
   CHECK(estimator_get_snapshot(&snapshot) == STATUS_STALE_DATA);
   CHECK(snapshot.core.valid_mask == 0);
   NEAR(snapshot.core.position_ned_m[0], last.core.position_ned_m[0], 1e-7f);
-  auto gap = imu(1270);
+  auto gap = imu(3430);
   CHECK(estimator_push_imu(&gap) == STATUS_STALE_DATA);
   EstimatorResetRequest reset{};
   reset.header = header(SOURCE_M4);
+  reset.header.message_type = MSG_ESTIMATOR_RESET_REQUEST;
   reset.reset_type = RESET_TYPE_RECOVER_AFTER_GAP;
   reset.initial_source = RESET_SOURCE_STATIC_IMU_LOCAL;
   CHECK(estimator_reset(&reset) == STATUS_OK);

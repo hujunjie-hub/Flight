@@ -1155,6 +1155,92 @@ uint8_t fms_capable_for_mode(const FmsEngine *e, const FmsInputs *in, uint8_t mo
 /* publication                                                        */
 /* ------------------------------------------------------------------ */
 
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+static void fms_route_rebind(FmsEngine *e)
+{
+  if (++e->flight.directive_epoch == 0u) e->flight.directive_epoch = 1u;
+  fms_permit_revoke(e, 12u);
+}
+
+/* A SIM route segment is an explicit M4 target, with its own directive epoch.
+ * The mission snapshot and token still describe the commissioned waypoint.
+ * The bounded step leaves margin against the 6.2 s M5 planning horizon and
+ * M5 still verifies the actual interpolated path and its complete envelope. */
+static void fms_route_segment_tick(FmsEngine *e, const FmsInputs *in)
+{
+  FmsRouteSegment *route = &e->route;
+  const uint8_t mode = e->flight.flight_mode;
+  const uint8_t mission = mode == FLIGHT_MODE_AUTO_MISSION &&
+                         e->mission.state == MISSION_STATE_RUNNING &&
+                         e->mission.current_index < e->mission.wp_count;
+  const uint8_t returning = mode == FLIGHT_MODE_AUTO_RETURN && e->home.valid;
+  const uint32_t needed = NAV_VALID_HORIZONTAL_POSITION | NAV_VALID_VERTICAL_POSITION |
+                          NAV_VALID_HORIZONTAL_VELOCITY | NAV_VALID_VERTICAL_VELOCITY;
+  if (e->config.payload.output_policy_id != 2u || e->flight.arm_state != ARM_STATE_ARMED ||
+      e->flight.failsafe_level == FAILSAFE_TERMINAL || !(mission || returning) ||
+      !in->nav_ok || (in->nav->core.valid_mask & needed) != needed ||
+      !fms_finite3(in->nav->core.position_ned_m) || !fms_finite3(in->nav->core.velocity_ned_mps)) {
+    if (route->active && route->directive_epoch == e->flight.directive_epoch)
+      fms_route_rebind(e);
+    route->active = 0u;
+    return;
+  }
+
+  const NavStateCore *nav = &in->nav->core;
+  const uint64_t token = mission ? e->mission.token : 0u;
+  const uint8_t same_route = route->active && route->mode == mode &&
+      route->mission_token == token && route->authority_epoch == e->authority.epoch &&
+      route->directive_epoch == e->flight.directive_epoch &&
+      route->state_epoch == in->nav->state_epoch && route->origin_id == in->nav->origin_id;
+  if (same_route) {
+    const float dx = nav->position_ned_m[0] - route->position_ned_m[0];
+    const float dy = nav->position_ned_m[1] - route->position_ned_m[1];
+    const float dz = nav->position_ned_m[2] - route->position_ned_m[2];
+    const float speed = hypotf(hypotf(nav->velocity_ned_mps[0], nav->velocity_ned_mps[1]),
+                               nav->velocity_ned_mps[2]);
+    if (!e->permit.active || e->permit.scope != PERMIT_SCOPE_CONTROL_ACTIVE ||
+        e->permit.directive_epoch != e->flight.directive_epoch ||
+        hypotf(hypotf(dx, dy), dz) > route->arrival_radius_m || speed > 0.15f) {
+      route->settled_since_us = 0u;
+      return;
+    }
+    if (!route->settled_since_us) route->settled_since_us = in->now_us;
+    if (in->now_us - route->settled_since_us < e->policy->arrival_dwell_us)
+      return;
+  }
+
+  const ProductMissionWaypoint *wp = mission ? &e->mission.active.waypoints[e->mission.current_index] : NULL;
+  const float *goal = wp ? wp->position_ned_m : e->home.snap.position_ned_m;
+  const float dx = goal[0] - nav->position_ned_m[0];
+  const float dy = goal[1] - nav->position_ned_m[1];
+  const float dz = mission ? goal[2] - nav->position_ned_m[2] : 0.0f;
+  const float distance = hypotf(hypotf(dx, dy), dz);
+  const float step = wp ? fminf(4.0f, 2.2f * wp->speed_limit_mps) : 4.0f;
+  /* Keep the remainder comparable to the preceding segments. A tiny final
+   * leg would still force an extra stop and a reference/Permit handshake. */
+  const float pieces = fmaxf(ceilf(distance / step), ceilf(fabsf(dz) / 1.25f));
+  const uint8_t replacing_target = route->active && route->directive_epoch == e->flight.directive_epoch;
+  route->active = fms_finite(pieces) && pieces > 1.0f &&
+      (mission || goal[2] - nav->position_ned_m[2] >= 0.6f);
+  route->settled_since_us = 0u;
+  if (route->active) {
+    const float fraction = 1.0f / pieces;
+    route->position_ned_m[0] = nav->position_ned_m[0] + fraction * dx;
+    route->position_ned_m[1] = nav->position_ned_m[1] + fraction * dy;
+    route->position_ned_m[2] = nav->position_ned_m[2] + fraction * dz;
+    route->yaw_rad = wp ? wp->yaw_rad : 0.0f;
+    route->arrival_radius_m = fminf(0.15f, fraction * distance * 0.25f);
+    route->mission_token = token;
+    route->authority_epoch = e->authority.epoch;
+    route->state_epoch = in->nav->state_epoch;
+    route->origin_id = in->nav->origin_id;
+    route->mode = mode;
+  }
+  if (replacing_target || route->active) fms_route_rebind(e);
+  route->directive_epoch = e->flight.directive_epoch;
+}
+#endif
+
 static uint16_t fms_directive_operation(uint8_t mode, uint8_t failsafe)
 {
   if (failsafe == FAILSAFE_TERMINAL) {
@@ -1240,6 +1326,17 @@ static void fms_publish(FmsEngine *e, const FmsInputs *in, FmsOutputView *out)
   dir->payload.min_height_above_home_m = e->policy->default_min_height_above_home_m;
   dir->payload.max_height_above_home_m = e->policy->default_max_height_above_home_m;
   dir->payload.home = e->home.snap;
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+  if (e->route.active) {
+    dir->payload.target_valid_mask = PRODUCT_DIRECTIVE_TARGET_POSITION;
+    memcpy(dir->payload.target_position_ned_m, e->route.position_ned_m,
+           sizeof(dir->payload.target_position_ned_m));
+    if (dir->operation_code == PRODUCT_OP_MISSION) {
+      dir->payload.target_valid_mask |= PRODUCT_DIRECTIVE_TARGET_YAW;
+      dir->payload.target_yaw_rad = e->route.yaw_rad;
+    }
+  }
+#endif
   {
     uint8_t i;
     for (i = 0; i < FMS_MAX_TRACKERS; ++i) {
@@ -1556,6 +1653,19 @@ Status fms_engine_update(FmsEngine *e, const FmsInputView *iv, FmsOutputView *ou
 
   fms_motion_tick(e, &in);
   fms_land_tick(e, &in);
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+  if (in.ground_contact != GROUND_CONTACT_CONTACT || e->flight.arm_state != ARM_STATE_DISARMED) {
+    e->host_contact_since_us = 0u;
+    e->host_contact_sample_us = 0u;
+  } else {
+    const uint64_t sample = in.ext->header.timestamp_sample_us;
+    if (!e->host_contact_since_us || sample < e->host_contact_sample_us ||
+        sample - e->host_contact_sample_us > e->policy->status_ttl_us) {
+      e->host_contact_since_us = sample;
+    }
+    e->host_contact_sample_us = sample;
+  }
+#endif
   fms_home_tick(e, &in);
   fms_mode_capability_tick(e, &in);
   if (e->flight.arm_state == ARM_STATE_DISARMED) {
@@ -1567,8 +1677,15 @@ Status fms_engine_update(FmsEngine *e, const FmsInputView *iv, FmsOutputView *ou
   fms_process_requests(e, &in, iv, out);
   fms_failsafe_update(e, &in);
   fms_mission_tick(e, &in);
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+  fms_route_segment_tick(e, &in);
+  const uint8_t prepared_mode = e->flight.flight_mode;
+#endif
   fms_permit_tick(e, &in);
   fms_tracker_tick(e, &in, out);
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+  if (prepared_mode != e->flight.flight_mode) fms_route_segment_tick(e, &in);
+#endif
   /* PreArm is evaluated after this cycle's state changes and published with a
    * new check_epoch; an ARM request must carry the epoch of the last published
    * result, and a result older than one second is rejected. */

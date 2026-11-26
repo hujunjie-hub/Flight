@@ -14,6 +14,16 @@ uint32_t fms_model_policy_id(void);
 void fms_model_default_config(ProductFmsConfig *config);
 Status fms_model_authorize_origin_reset(const ContractHeader *candidate, uint32_t next_origin_id, EstimatorResetRequest *request);
 Status fms_model_configure_product_geofence(const ProductGeofenceConfig *config);
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+/* Supplied only by a local Host fixture with an independently surveyed pose
+ * and verified stationary interval. No transport or M3 output provides this. */
+typedef struct {
+  NavigationSnapshot reference;
+  uint64_t stationary_since_us;
+} HostGroundRecoveryEvidence;
+Status fms_model_authorize_host_ground_recovery(const NavigationSnapshot *current,
+    const HostGroundRecoveryEvidence *evidence, EstimatorResetRequest *request);
+#endif
 EXTERN_C_END
 
 #endif

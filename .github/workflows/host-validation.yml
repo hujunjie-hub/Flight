@@ -56,6 +56,9 @@ jobs:
       - name: Check shell script line endings
         run: python tools/check_line_endings.py
 
+      - name: Verify Host MAVLink signing and key lifecycle
+        run: python tests/tools/test_mavlink_signing.py
+
       - name: Install ARM embedded toolchain for audit controls
         run: |
           sudo apt-get update

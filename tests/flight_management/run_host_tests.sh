@@ -16,7 +16,7 @@ mkdir -p "${out}"
 
 # Regenerate nothing: the production contract comes from middleware/.
 cflags=(
-  -std=c11 -Wall -Wextra -Werror
+  -std=c11 -Wall -Wextra -Werror -DFLIGHT_HOST_TEST
   -Imiddleware/model/fms
   -Imiddleware/model/fms/quad_x4
   -Imiddleware/contracts

@@ -17,6 +17,17 @@
 #endif
 
 namespace {
+bool finite_nav_state(const NavStateCore &state) {
+  return finite_array(state.position_ned_m, 3) &&
+         finite_array(state.velocity_ned_mps, 3) &&
+         finite_array(state.acceleration_ned_mps2, 3) &&
+         finite_array(state.q_nb_wxyz, 4) &&
+         finite_array(state.body_rate_frd_radps, 3) &&
+         finite_array(state.position_std_m, 3) &&
+         finite_array(state.velocity_std_mps, 3) &&
+         finite_array(state.attitude_std_rad, 3);
+}
+
 struct Source {
   bool present = false;
   uint16_t logical_source = 0;
@@ -1395,7 +1406,9 @@ extern "C" Status ins_model_reset(const EstimatorResetRequest *request) {
   if (!request || !clock_now(now) ||
       !header_valid(&request->header, now.monotonic_us) ||
       !same_clock(&request->header, &nav.snapshot.header) ||
+      request->header.message_type != MSG_ESTIMATOR_RESET_REQUEST ||
       request->header.source_id != SOURCE_M4 ||
+      request->header.frame_id != FRAME_LOCAL_NED ||
       request->reset_type < RESET_TYPE_INITIALIZE ||
       request->reset_type > RESET_TYPE_RECOVER_AFTER_GAP)
     return STATUS_INVALID_ARGUMENT;
@@ -1421,7 +1434,7 @@ extern "C" Status ins_model_reset(const EstimatorResetRequest *request) {
     for (float q : s.q_nb_wxyz)
       norm += q * q;
     if ((request->valid_initial_state_mask & needed) != needed ||
-        !finite_array(s.position_ned_m, 25) || std::fabs(norm - 1) > 1e-3 ||
+        !finite_nav_state(s) || std::fabs(norm - 1) > 1e-3 ||
         nav.last_imu.header.timestamp_sample_us !=
             request->header.timestamp_sample_us ||
         now.monotonic_us - nav.last_imu.header.timestamp_sample_us > 5000 ||
@@ -1495,6 +1508,22 @@ extern "C" Status ins_model_reset(const EstimatorResetRequest *request) {
   publish(now.monotonic_us);
   return STATUS_OK;
 }
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+extern "C" Status ins_model_recover_host_gnss_disagreement(
+    const EstimatorResetRequest *request, uint32_t state_epoch, uint32_t origin_id) {
+  if (!request) return STATUS_INVALID_ARGUMENT;
+  if (!nav_ptr || !nav.initialized || !nav.ready || nav.lost) return STATUS_NOT_READY;
+  if (state_epoch != nav.state_epoch || state_epoch == UINT32_MAX ||
+      origin_id != nav.origin_id || !origin_id || !(nav.origin.valid_mask & 2u) ||
+      request->reset_type != RESET_TYPE_INITIALIZE || request->requested_origin_id ||
+      request->initial_source != RESET_SOURCE_PROVIDED_STATE ||
+      (nav.nis_health.positionUsable() && nav.nis_health.velocityUsable())) {
+    return STATUS_NOT_PERMITTED;
+  }
+  return ins_model_reset(request);
+}
+#endif
+
 extern "C" Status ins_model_get_pending_origin(ContractHeader *candidate,uint32_t *next_origin) {
   if(!candidate || !next_origin) return STATUS_INVALID_ARGUMENT;
   *candidate={}; *next_origin=0;

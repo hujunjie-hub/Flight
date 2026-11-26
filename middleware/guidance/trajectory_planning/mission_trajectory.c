@@ -31,7 +31,12 @@ static uint8_t target(const GuidanceInput *in, GuidanceState *s, float p[3], flo
 {
     const ProductDirectivePayload *d = &in->directive->payload;
     memcpy(p, s->ctx.target_ned, sizeof(s->ctx.target_ned)); *yaw = s->ctx.target_yaw_rad;
-    if (in->directive->operation_code == PRODUCT_OP_MISSION) {
+    uint8_t use_waypoint = in->directive->operation_code == PRODUCT_OP_MISSION;
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+    if (in->directive->policy_id == 2u && (d->target_valid_mask & PRODUCT_DIRECTIVE_TARGET_POSITION))
+        use_waypoint = 0u;
+#endif
+    if (use_waypoint) {
         const ProductMissionWaypoint *w = &in->authorized_mission->mission.waypoints[
             in->authorized_mission->current_item_index];
         memcpy(p, w->position_ned_m, sizeof(w->position_ned_m)); *yaw = w->yaw_rad;
@@ -301,6 +306,12 @@ static uint8_t plan(GuidanceState *s, const GuidanceInput *in, const float goal[
        M4 must split longer mission and return legs into authorized waypoints;
        M5 never silently stretches a local planning horizon. */
     const float max_duration = GUIDANCE_MAX_DURATION_S;
+    /* The SIL landing schedule can use every candidate on the bounded lattice.
+     * The H723 policy retains its existing geometric search budget. */
+    const uint8_t search_each_bin = in->directive->policy_id == 2u &&
+        guidance_has_landing_plane(in);
+    const unsigned max_attempts = search_each_bin ? GUIDANCE_MAX_TIME_BINS :
+        GUIDANCE_MAX_DURATION_ATTEMPTS;
     float duration = 0.2f;
     unsigned axis, attempt;
     memset(&start, 0, sizeof(start));
@@ -327,7 +338,7 @@ static uint8_t plan(GuidanceState *s, const GuidanceInput *in, const float goal[
         goal[2] > start.position_ned_m[2] + 1e-3f)
         duration = fmaxf(duration, GUIDANCE_LANDING_PROBE_DURATION_S);
     duration = quantize_duration_up(duration);
-    for (attempt = 0; attempt < GUIDANCE_MAX_DURATION_ATTEMPTS && duration <= max_duration + 1e-5f; ++attempt) {
+    for (attempt = 0; attempt < max_attempts && duration <= max_duration + 1e-5f; ++attempt) {
         uint8_t feasible = 1;
         unsigned interval;
         for (axis = 0; axis < 3; ++axis)
@@ -341,6 +352,23 @@ static uint8_t plan(GuidanceState *s, const GuidanceInput *in, const float goal[
             const float t1 = duration * (interval + 1u) / 16;
             if (!guidance_curve_dynamics(q, t0, t1, in->safety_envelope, planning_config, constraint)) {
                 feasible = 0; break;
+            }
+            if (search_each_bin && s->landing_stage != LANDING_APPROACH) {
+                /* Leave a margin between the source polynomial and the
+                 * consumer's rounded Hermite reconstruction at the join to
+                 * the terminal hold. The published guard keeps its limits. */
+                for (axis = 0; axis < 3; ++axis) {
+                    const float limit = GUIDANCE_PREVIEW_JERK_MARGIN *
+                        fminf(cfg->max_jerk_ned_mps3[axis], e->max_jerk_ned_mps3[axis]);
+                    float lo, hi;
+                    if (!guidance_quintic_bounds(&q[axis], t0, t1, 3, &lo, &hi) ||
+                        fmaxf(fabsf(lo), fabsf(hi)) > limit) {
+                        *constraint = GUIDANCE_PLAN_CONSTRAINT_JERK;
+                        feasible = 0;
+                        break;
+                    }
+                }
+                if (!feasible) break;
             }
             if (!guidance_landing_speed_ok(in, &q[2], t0, t1)) {
                 *constraint = GUIDANCE_PLAN_CONSTRAINT_SPEED;
@@ -358,7 +386,10 @@ static uint8_t plan(GuidanceState *s, const GuidanceInput *in, const float goal[
         }
         if (duration >= max_duration) break;
         {
-            const float next_duration = quantize_duration_up(duration * 1.25f);
+            const double bin_s = (double)GUIDANCE_TIME_BIN_US * 1e-6;
+            const float next_duration = search_each_bin ?
+                (float)((lround(duration / bin_s) + 1) * bin_s) :
+                quantize_duration_up(duration * 1.25f);
             /* Do not skip the final 6.2 s bin when geometric growth overshoots it. */
             duration = (!isfinite(next_duration) || next_duration > max_duration)
                 ? max_duration : next_duration;
@@ -381,18 +412,39 @@ Status guidance_build_trajectory(GuidanceState *s, const GuidanceInput *in, Guid
     ProductGuidanceConfig planning_config = s->config;
     const uint8_t has_landing_plane = guidance_has_landing_plane(in);
     uint8_t landing_approach = 0u;
+    uint8_t reserve_route_jerk = 0u;
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+    reserve_route_jerk = in->directive->policy_id == 2u && route_operation(in) && !has_landing_plane;
+#endif
     *reason = GUIDANCE_PLAN_REASON_NONE; *constraint = GUIDANCE_PLAN_CONSTRAINT_NONE; s->violation_offset_us = 0;
     if (in->directive->operation_code == PRODUCT_OP_MISSION &&
         (in->authorized_mission->mission.flags & PRODUCT_MISSION_REQUIRES_OBSTACLE_AVOIDANCE)) {
         *reason = GUIDANCE_PLAN_REASON_OBSTACLE_UNKNOWN; *constraint = GUIDANCE_PLAN_CONSTRAINT_COLLISION; return STATUS_UNSUPPORTED;
     }
-    if (in->directive->operation_code == PRODUCT_OP_MISSION) {
-        float limit = in->authorized_mission->mission.waypoints[
+    float route_speed = 0.0f;
+    uint8_t limit_route_speed = in->directive->operation_code == PRODUCT_OP_MISSION;
+    if (limit_route_speed) {
+        route_speed = in->authorized_mission->mission.waypoints[
             in->authorized_mission->current_item_index].speed_limit_mps;
+    }
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+    if (in->directive->policy_id == 2u && in->directive->operation_code == PRODUCT_OP_RETURN &&
+        (in->directive->payload.target_valid_mask & PRODUCT_DIRECTIVE_TARGET_POSITION)) {
+        if (!guidance_home_ok(in)) {
+            *reason = GUIDANCE_PLAN_REASON_GEOFENCE_INVALID;
+            *constraint = GUIDANCE_PLAN_CONSTRAINT_GEOFENCE;
+            return STATUS_INVALID_ARGUMENT;
+        }
+        /* Short same-height return legs must settle before M4 advances. */
+        route_speed = 1.5f;
+        limit_route_speed = 1u;
+    }
+#endif
+    if (limit_route_speed) {
         envelope = *in->safety_envelope; limited = *in;
-        envelope.max_linear_speed_mps = fminf(envelope.max_linear_speed_mps, limit);
+        envelope.max_linear_speed_mps = fminf(envelope.max_linear_speed_mps, route_speed);
         for (i = 0; i < 3; ++i) envelope.vehicle_extension.max_velocity_ned_mps[i] =
-            fminf(envelope.vehicle_extension.max_velocity_ned_mps[i], limit);
+            fminf(envelope.vehicle_extension.max_velocity_ned_mps[i], route_speed);
         limited.safety_envelope = &envelope; in = &limited;
     }
     if ((in->geofence_count && !guidance_home_ok(in)) || !target(in, s, goal, &yaw)) {
@@ -415,14 +467,14 @@ Status guidance_build_trajectory(GuidanceState *s, const GuidanceInput *in, Guid
             (s->landing_stage == LANDING_BRAKE || s->landing_stage == LANDING_FINAL ||
              s->landing_stage == LANDING_PROBE || s->landing_stage == LANDING_CONTACT_HOLD)) {
             for (i = 0; i < 3; ++i)
-                planning_config.payload.max_jerk_ned_mps3[i] *= GUIDANCE_LANDING_JERK_MARGIN;
+                planning_config.payload.max_jerk_ned_mps3[i] *= GUIDANCE_PREVIEW_JERK_MARGIN;
         }
-        if (landing_approach) {
-            /* A rolling preview interval can straddle the end of the horizontal
-             * brake. Reserve jerk headroom in the source curve so that the
-             * consumer's reconstruction across the transition to rest fits. */
+        if (landing_approach || reserve_route_jerk) {
+            /* A rolling preview interval can straddle the transition to
+             * rest. Reserve jerk in the source curve for the reconstruction
+             * from rounded position, velocity and acceleration. */
             for (i = 0; i < 3; ++i)
-                planning_config.payload.max_jerk_ned_mps3[i] = GUIDANCE_LANDING_JERK_MARGIN *
+                planning_config.payload.max_jerk_ned_mps3[i] = GUIDANCE_PREVIEW_JERK_MARGIN *
                     fminf(planning_config.payload.max_jerk_ned_mps3[i],
                           in->safety_envelope->vehicle_extension.max_jerk_ned_mps3[i]);
         }
@@ -448,7 +500,7 @@ Status guidance_build_trajectory(GuidanceState *s, const GuidanceInput *in, Guid
         p->offset_us = i * step_us; p->valid_mask = 0x1Fu;
         sample(s, in->control_time_us+p->offset_us, &p->point);
     }
-    if (!guidance_validate_reference(in, landing_approach ? &s->config : &planning_config,
+    if (!guidance_validate_reference(in, (landing_approach || reserve_route_jerk) ? &s->config : &planning_config,
                                      r, reason, constraint, &s->violation_offset_us))
         return STATUS_OUT_OF_RANGE;
     guidance_publish_header(in, s, &r->header, MSG_MOTION_REFERENCE, GUIDANCE_REFERENCE_TRAJECTORY);

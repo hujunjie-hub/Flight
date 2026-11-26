@@ -51,7 +51,11 @@ uint8_t guidance_has_landing_plane(const GuidanceInput *in)
 {
     const uint16_t operation = in->directive->operation_code;
     /* The provisional simulation policy uses a flat Home reference plane. */
-    return in->directive->policy_id == 2u && (operation == PRODUCT_OP_LAND || operation == PRODUCT_OP_RETURN) &&
+    uint8_t return_to_home = operation == PRODUCT_OP_RETURN;
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+    return_to_home &= !(in->directive->payload.target_valid_mask & PRODUCT_DIRECTIVE_TARGET_POSITION);
+#endif
+    return in->directive->policy_id == 2u && (operation == PRODUCT_OP_LAND || return_to_home) &&
            guidance_home_ok(in);
 }
 

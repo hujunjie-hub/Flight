@@ -7,7 +7,7 @@ while [[ ! -f "$root/SConstruct" ]]; do
 done
 cd "${root}"
 mkdir -p build/m4_m5_host
-gcc -std=c11 -Wall -Wextra -Werror ${EXTRA_CFLAGS:-} -DM4_M5_INTEGRATION \
+gcc -std=c11 -Wall -Wextra -Werror ${EXTRA_CFLAGS:-} -DM4_M5_INTEGRATION -DFLIGHT_HOST_TEST \
   -Imiddleware/contracts \
   -Imiddleware/model/fms \
   -Imiddleware/model/fms/quad_x4 \

@@ -46,6 +46,7 @@ def tool_path(target, name):
 includes = [
     'middleware/contracts',
     'middleware/model/fms',
+    'middleware/model/fms/quad_x4',
     'middleware/model/ins',
     'middleware/model/control',
     'middleware/model/control/inner_loop/quad_x4',
@@ -151,7 +152,11 @@ for target in targets:
     objdir = OUT / target
     objdir.mkdir(exist_ok=True)
     objects = []
-    for source in sources:
+    target_sources = sources
+    if target == 'host':
+        target_sources = sources + sorted((ROOT / 'middleware/model/fms/quad_x4').glob('*/*.c'))
+        target_sources += [ROOT / 'middleware/model/fms/geofence_geometry/geofence_geometry.c']
+    for source in target_sources:
         obj = objdir / (
             str(source.relative_to(ROOT)).replace('\\', '_').replace('/', '_') + '.o'
         )
@@ -171,6 +176,8 @@ for target in targets:
                 '-mcpu=cortex-m7', '-mthumb', '-mfpu=fpv5-d16',
                 '-mfloat-abi=hard', '-fstack-usage',
             ]
+        else:
+            flags += ['-DFLIGHT_HOST_TEST']
         run([
             compiler, *flags, *[f'-I{ROOT / include}' for include in includes],
             '-c', source, '-o', obj,
@@ -183,7 +190,7 @@ for target in targets:
         exe = objdir / f'test_algorithms{EXE_EXT}'
         run([
             linker, '-std=c++14', '-O2', '-static', '-static-libgcc',
-            '-static-libstdc++',
+            '-static-libstdc++', '-DFLIGHT_HOST_TEST',
             *[f'-I{ROOT / include}' for include in includes],
             test, *objects, '-o', exe,
         ])

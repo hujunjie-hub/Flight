@@ -349,6 +349,58 @@ static void test_landing_aligns_and_limits_final_descent(void)
   CHECK(guidance_stop() == STATUS_OK);
 }
 
+static void test_sim_return_segment_requires_current_home(void)
+{
+  Fx fx;
+  CHECK(fx_init(&fx));
+  fx.dir.operation_code = PRODUCT_OP_RETURN;
+  fx.dir.guidance_mode_code = PRODUCT_GUIDANCE_MODE_TRAJECTORY;
+  fx.dir.payload.target_valid_mask = PRODUCT_DIRECTIVE_TARGET_POSITION;
+  fx.dir.payload.target_position_ned_m[0] = 3.0f;
+  fx.dir.payload.target_position_ned_m[2] = -2.0f;
+  fx.nav.core.position_ned_m[0] = 5.0f;
+  fx.nav.core.position_ned_m[2] = -2.0f;
+  ++fx.dir.payload.home.origin_id;
+  CHECK(fx_step(&fx) == STATUS_OK);
+  CHECK(fx.out.guidance_status.guidance_state == GUIDANCE_STATE_REJECTED);
+  CHECK(!fx.out.feasibility.feasible);
+  CHECK(!fx.out.reference.header.validity_flags);
+  fx.dir.payload.home.origin_id = T_ORIGIN;
+  CHECK(fx_step(&fx) == STATUS_OK);
+  CHECK(fx.out.feasibility.feasible);
+  CHECK(fx.out.reference.points[0].offset_us == PRODUCT_ROUTE_PREVIEW_STEP_US);
+  CHECK(guidance_stop() == STATUS_OK);
+}
+
+static void test_sim_route_ref_preview_stays_inside_jerk_budget(void)
+{
+  Fx fx;
+  CHECK(fx_init(&fx));
+  fx_mission(&fx, 1u, 13u, 0u);
+  fx.dir.operation_code = PRODUCT_OP_MISSION;
+  fx.dir.guidance_mode_code = PRODUCT_GUIDANCE_MODE_TRAJECTORY;
+  fx.dir.payload.target_valid_mask = PRODUCT_DIRECTIVE_TARGET_POSITION;
+  const float target[3] = {5.1706f, 0.0054f, -2.0556f};
+  const float position[3] = {2.3437f, 0.0100f, -2.1112f};
+  const float velocity[3] = {0.1201f, -0.0466f, -0.0171f};
+  memcpy(fx.dir.payload.target_position_ned_m, target, sizeof(target));
+  memcpy(fx.nav.core.position_ned_m, position, sizeof(position));
+  memcpy(fx.nav.core.velocity_ned_mps, velocity, sizeof(velocity));
+  fx.nav.core.valid_mask &= ~NAV_VALID_ACCELERATION;
+  for (unsigned i = 0u; i < 400u; ++i) {
+    CHECK(fx_step(&fx) == STATUS_OK);
+    CHECK(fx.out.feasibility.feasible);
+    if (!fx.out.feasibility.feasible) {
+      printf("SIM_ROUTE_PREVIEW_FAILURE t_us=%u reason=%u constraint=%u\n",
+             i * 10000u, (unsigned)fx.out.feasibility.reason_code,
+             (unsigned)fx.out.feasibility.violated_constraint_id);
+      break;
+    }
+  }
+  CHECK(fabsf(fx.out.reference.points[23].point.position_ned_m[0] - target[0]) < 0.001f);
+  CHECK(guidance_stop() == STATUS_OK);
+}
+
 static void test_landing_speed_only_requires_horizontal_brake(void)
 {
   Fx fx;
@@ -364,6 +416,23 @@ static void test_landing_speed_only_requires_horizontal_brake(void)
     CHECK(fabsf(fx.out.reference.points[i].point.position_ned_m[2] + 2.4f) <= 0.05f);
     CHECK(fabsf(fx.out.reference.points[i].point.velocity_ned_mps[2]) <= 1e-4f);
   }
+  CHECK(guidance_stop() == STATUS_OK);
+}
+
+static void test_sil_landing_uses_first_feasible_braking_bin(void)
+{
+  Fx fx;
+  CHECK(fx_init(&fx));
+  fx.dir.operation_code = PRODUCT_OP_LAND;
+  fx.dir.guidance_mode_code = PRODUCT_GUIDANCE_MODE_TRAJECTORY;
+  fx.nav.core.position_ned_m[2] = -0.57f;
+  CHECK(fx_step(&fx) == STATUS_OK);
+  for (unsigned step = 0; step < 200u; ++step)
+    CHECK(fx_step(&fx) == STATUS_OK);
+  /* 0.37 m in 2.0 s has a quintic peak speed of 0.347 m/s. The
+     vehicle remains above the next stage's measured-altitude gate. */
+  CHECK(fabsf(fx.out.reference.anchor.point.position_ned_m[2] + 0.20f) < 1e-4f);
+  CHECK(fabsf(fx.out.reference.anchor.point.velocity_ned_mps[2]) < 1e-4f);
   CHECK(guidance_stop() == STATUS_OK);
 }
 
@@ -6870,7 +6939,10 @@ int main(void)
   } tests[] = {
     {"hold_reference_shape", test_hold_reference_shape},
     {"landing_alignment_and_speed", test_landing_aligns_and_limits_final_descent},
+    {"sim_return_segment_requires_current_home", test_sim_return_segment_requires_current_home},
+    {"sim_route_rolling_jerk", test_sim_route_ref_preview_stays_inside_jerk_budget},
     {"landing_speed_only_requires_horizontal_brake", test_landing_speed_only_requires_horizontal_brake},
+    {"sil_landing_braking_bin", test_sil_landing_uses_first_feasible_braking_bin},
     {"return_handoff_r37", test_return_handoff_r37},
     {"landing_contact_latches_xy", test_landing_contact_latches_horizontal_hold},
     {"landing_contact_hold_is_ground_gated", test_landing_contact_hold_is_ground_gated},

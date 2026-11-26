@@ -104,6 +104,22 @@ typedef struct {
   ProductMissionPayload active;
 } FmsMission;
 
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+typedef struct {
+  float position_ned_m[3];
+  float yaw_rad;
+  float arrival_radius_m;
+  uint64_t mission_token;
+  uint64_t settled_since_us;
+  uint32_t authority_epoch;
+  uint32_t state_epoch;
+  uint32_t origin_id;
+  uint32_t directive_epoch;
+  uint8_t mode;
+  uint8_t active;
+} FmsRouteSegment;
+#endif
+
 typedef struct {
   uint8_t active;              /* permit currently published/valid */
   uint8_t revoked_pending;     /* publish REVOKED once, then invalid */
@@ -244,6 +260,11 @@ typedef struct {
   FmsFlight flight;
   FmsAuthority authority;
   FmsMission mission;
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+  FmsRouteSegment route;
+  uint64_t host_contact_since_us;
+  uint64_t host_contact_sample_us;
+#endif
   FmsPermit permit;
   FmsLand land;
   FmsMotion motion;

@@ -268,6 +268,7 @@ void fms_failsafe_update(FmsEngine *e, const FmsInputs *in)
   if (level == FAILSAFE_TERMINAL) {
     e->flight.terminal_latched = 1u;
     e->flight.failsafe_level = FAILSAFE_TERMINAL;
+    fms_mission_suspend(e, 18u);
     fms_permit_revoke(e, 18u);
     fms_record_decision(e, DECISION_FORCE_SAFE_ACTION, 18u, 0u);
     return;

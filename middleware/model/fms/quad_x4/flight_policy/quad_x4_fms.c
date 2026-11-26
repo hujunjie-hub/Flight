@@ -257,6 +257,73 @@ Status fms_model_authorize_origin_reset(const ContractHeader *candidate,
   return STATUS_OK;
 }
 
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+Status fms_model_authorize_host_ground_recovery(const NavigationSnapshot *current,
+    const HostGroundRecoveryEvidence *evidence, EstimatorResetRequest *out)
+{
+  if (!out) return STATUS_INVALID_ARGUMENT;
+  memset(out, 0, sizeof(*out));
+  if (!current || !evidence) return STATUS_INVALID_ARGUMENT;
+  if (!g_initialized || !g_fms.clock.bound) return STATUS_NOT_READY;
+  const uint64_t now = g_fms.clock.now_us;
+  const uint64_t sample = current->header.timestamp_sample_us;
+  const NavigationSnapshot *reference = &evidence->reference;
+  const uint32_t position_velocity = NAV_VALID_HORIZONTAL_POSITION | NAV_VALID_VERTICAL_POSITION |
+      NAV_VALID_HORIZONTAL_VELOCITY | NAV_VALID_VERTICAL_VELOCITY;
+  const uint32_t needed = position_velocity | NAV_VALID_ATTITUDE | NAV_VALID_BODY_RATE;
+  const uint64_t dwell_us = g_fms.config.payload.landed_dwell_us;
+  if (g_fms.config.payload.output_policy_id != 2u || g_fms.flight.arm_state != ARM_STATE_DISARMED ||
+      g_fms.permit.active || !g_fms.host_contact_since_us ||
+      now - g_fms.host_contact_sample_us > g_fms.policy->status_ttl_us ||
+      now - g_fms.host_contact_since_us < dwell_us ||
+      !current->origin_id || current->origin_id != g_fms.flight.origin_id ||
+      !current->state_epoch || current->state_epoch == UINT32_MAX ||
+      current->state_epoch != g_fms.flight.state_epoch ||
+      reference->origin_id != current->origin_id || reference->state_epoch != current->state_epoch ||
+      current->header.source_id != SOURCE_M3 || current->header.message_type != MSG_NAVIGATION_SNAPSHOT ||
+      reference->header.source_id != SOURCE_PLATFORM || reference->header.message_type != MSG_EXTERNAL_ODOMETRY ||
+      current->header.frame_id != FRAME_LOCAL_NED || reference->header.frame_id != FRAME_LOCAL_NED ||
+      (current->core.valid_mask & position_velocity) == position_velocity) {
+    return STATUS_NOT_PERMITTED;
+  }
+  if (!header_valid(&current->header, now) || !header_valid(&reference->header, now) ||
+      current->header.boot_id != g_fms.clock.boot_id || current->header.time_epoch != g_fms.clock.time_epoch ||
+      !same_clock(&current->header, &reference->header) ||
+      reference->header.timestamp_sample_us != sample || now - sample > 5000u ||
+      !evidence->stationary_since_us || evidence->stationary_since_us > sample ||
+      sample - evidence->stationary_since_us < dwell_us) {
+    return STATUS_STALE_DATA;
+  }
+  const NavStateCore *state = &reference->core;
+  float norm = 0.0f;
+  for (unsigned axis = 0u; axis < 4u; ++axis) norm += state->q_nb_wxyz[axis] * state->q_nb_wxyz[axis];
+  if ((state->valid_mask & needed) != needed || !fms_finite(norm) || fabsf(norm - 1.0f) > 1e-3f ||
+      !fms_finite3(state->position_ned_m) || !fms_finite3(state->velocity_ned_mps) ||
+      !fms_finite3(state->body_rate_frd_radps) ||
+      hypotf(state->velocity_ned_mps[0], state->velocity_ned_mps[1]) > 0.20f ||
+      fabsf(state->velocity_ned_mps[2]) > 0.15f ||
+      hypotf(hypotf(state->body_rate_frd_radps[0], state->body_rate_frd_radps[1]),
+             state->body_rate_frd_radps[2]) > 0.05f) {
+    return STATUS_INVALID_ARGUMENT;
+  }
+  fms_fill_header(&g_fms, &out->header, MSG_ESTIMATOR_RESET_REQUEST, FRAME_LOCAL_NED, sample, 5000u);
+  if (out->header.valid_until_us > current->header.valid_until_us)
+    out->header.valid_until_us = current->header.valid_until_us;
+  if (out->header.valid_until_us > reference->header.valid_until_us)
+    out->header.valid_until_us = reference->header.valid_until_us;
+  out->reset_type = RESET_TYPE_INITIALIZE;
+  out->initial_source = RESET_SOURCE_PROVIDED_STATE;
+  out->valid_initial_state_mask = needed;
+  out->initial_state.valid_mask = needed;
+  memcpy(out->initial_state.position_ned_m, state->position_ned_m, sizeof(state->position_ned_m));
+  memcpy(out->initial_state.velocity_ned_mps, state->velocity_ned_mps, sizeof(state->velocity_ned_mps));
+  memcpy(out->initial_state.q_nb_wxyz, state->q_nb_wxyz, sizeof(state->q_nb_wxyz));
+  memcpy(out->initial_state.body_rate_frd_radps, state->body_rate_frd_radps, sizeof(state->body_rate_frd_radps));
+  fms_record_decision(&g_fms, DECISION_ACCEPT, 13u, 0u);
+  return STATUS_OK;
+}
+#endif
+
 Status fms_model_stop(void)
 {
   fms_engine_stop(&g_fms);

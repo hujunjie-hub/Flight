@@ -288,7 +288,7 @@ static void feed_gnss(unsigned sequence) {
  * ==================================================================== */
 
 static unsigned sil_requests;
-static const float mission_waypoints[2][3] = {{1.3f, 0.0f, -2.0f}, {1.3f, 1.3f, -2.0f}};
+static float mission_waypoints[2][3] = {{1.3f, 0.0f, -2.0f}, {1.3f, 1.3f, -2.0f}};
 enum { SIL_MISSION_ID = 17, SIL_MISSION_TRANSACTION = 1, SIL_COMMAND_SESSION = 0x5151 };
 static uint32_t sil_mission_transaction = SIL_MISSION_TRANSACTION;
 
@@ -1310,6 +1310,9 @@ static void run_mission_staging_smoke(void)
 
 int main(int argc, char **argv)
 {
+  unsigned mission_segments = 0u, return_segments = 0u;
+  uint32_t last_segment_epoch = 0u;
+  const int long_mission = argc >= 4 && !strcmp(argv[3], "LongMission");
   unsigned takeoff_commits = 0, takeoff_completed_ms = 0;
   uint32_t takeoff_request = 0, terminal_request = 0, disarm_request = 0;
   uint32_t mission_commit_request = 0, mission_start_request = 0;
@@ -1351,8 +1354,8 @@ int main(int argc, char **argv)
 #endif
     if ((argc < 3 || argc > 5) ||
         (argc >= 4 && strcmp(argv[3], "Return") && strcmp(argv[3], "Land") &&
-         strcmp(argv[3], "Mission"))) {
-      fprintf(stderr, "Usage: sil_flight [port hover [Land|Return|Mission [wall_timeout_ms]]]\n");
+         strcmp(argv[3], "Mission") && !long_mission)) {
+      fprintf(stderr, "Usage: sil_flight [port hover [Land|Return|Mission|LongMission [wall_timeout_ms]]]\n");
       return 1;
     }
     if (argc >= 5) {
@@ -1373,7 +1376,12 @@ int main(int argc, char **argv)
       fprintf(stderr, "No stable FMT_EXTERNAL_STATE stream on the requested loopback HIL port\n");
       return 1;
     }
-    mission_scenario = argc >= 4 && !strcmp(argv[3], "Mission");
+    mission_scenario = long_mission || (argc >= 4 && !strcmp(argv[3], "Mission"));
+    if (long_mission) {
+      mission_waypoints[0][0] = 8.0f;
+      mission_waypoints[1][0] = 8.0f;
+      mission_waypoints[1][1] = 4.5f;
+    }
     if (mission_scenario || (argc >= 4 && !strcmp(argv[3], "Return")))
       terminal_command = PRODUCT_CMD_RETURN;
   }
@@ -1429,7 +1437,7 @@ int main(int argc, char **argv)
   /* Mission includes two waypoints, the outbound-to-Home handoff and a
    * horizontal settle before descent. Leave time for the final descent,
    * contact probe and 2 s LandDetector dwell after the longer approach. */
-  unsigned duration_ms = mission_scenario ? 56000u : fmt_online ? 32000u : 8000u;
+  unsigned duration_ms = long_mission ? 150000u : mission_scenario ? 56000u : fmt_online ? 32000u : 8000u;
 #ifdef FLIGHT_GROUND_STATION
   if (ground_online)
     duration_ms = 24u * 60u * 60u * 1000u;
@@ -1496,6 +1504,19 @@ int main(int argc, char **argv)
               hypotf(hypotf(north - mission_waypoints[i][0], east - mission_waypoints[i][1]),
                      fmt_height() + mission_waypoints[i][2]));
         }
+      }
+      const VehicleDirective *directive = &fms_output.directive;
+      if (long_mission && directive->directive_epoch != last_segment_epoch &&
+          (directive->payload.target_valid_mask & PRODUCT_DIRECTIVE_TARGET_POSITION) &&
+          (directive->operation_code == PRODUCT_OP_MISSION || directive->operation_code == PRODUCT_OP_RETURN)) {
+        last_segment_epoch = directive->directive_epoch;
+        if (directive->operation_code == PRODUCT_OP_MISSION) ++mission_segments;
+        else ++return_segments;
+        printf("[route] t=%u ms operation=%u epoch=%lu target=(%.2f,%.2f,%.2f)\n",
+               ms, (unsigned)directive->operation_code, (unsigned long)last_segment_epoch,
+               (double)directive->payload.target_position_ned_m[0],
+               (double)directive->payload.target_position_ned_m[1],
+               (double)directive->payload.target_position_ned_m[2]);
       }
     }
     test_clock.monotonic_us += 500u;
@@ -1637,7 +1658,8 @@ int main(int argc, char **argv)
     }
 #endif
     if (fmt_online) {
-      if (terminal_request != 0u && terminal_ack != COMMAND_ACK_COMPLETED) {
+      if ((terminal_request != 0u && terminal_ack != COMMAND_ACK_COMPLETED) ||
+          (long_mission && fms_output.mission_status.mission_state == MISSION_STATE_RUNNING)) {
         const NavStateCore *nav = &runtime_data.nav.core;
         const ControlCapability *control = &runtime_data.control_cap;
         const ActuationPermit *permit = &fms_output.actuation_permit;
@@ -1820,6 +1842,11 @@ int main(int argc, char **argv)
       CHECK(fms_output.mission_status.result_code == MISSION_RESULT_SUCCESS);
       CHECK(return_accepted_in_hold);
       CHECK(waypoint_error[0] <= .45f && waypoint_error[1] <= .45f);
+    }
+    if (long_mission) {
+      printf("[route] explicit mission segments=%u return segments=%u\n", mission_segments, return_segments);
+      CHECK(mission_segments >= 2u);
+      CHECK(return_segments >= 2u);
     }
   }
   printf("sil_flight: %u checks, %u failures, commits=%u inhibits=%u\n",

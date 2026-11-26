@@ -17,7 +17,7 @@ cflags=(
   -std=c11 -Wall -Wextra -Werror
   -fno-fast-math -fno-unsafe-math-optimizations
   -ffp-contract=off -frounding-math -fexcess-precision=standard
-  -DFLIGHT_M5_HOST_PLANNER -DFLIGHT_M5_SAFETY_TEST_API
+  -DFLIGHT_HOST_TEST -DFLIGHT_M5_HOST_PLANNER -DFLIGHT_M5_SAFETY_TEST_API
   -Imiddleware/model/fms
   -Imiddleware/model/fms/quad_x4
   -Imiddleware/contracts

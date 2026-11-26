@@ -54,7 +54,7 @@ CONTRACT_STATIC_ASSERT(GUIDANCE_MAX_DURATION_US == 6200000u,
 /* Start the final low-speed brake band before entering contact range. */
 #define GUIDANCE_LANDING_BRAKE_HEIGHT_M 0.20f
 /* Margin for M6's 20 ms float-boundary reconstruction of the landing curve. */
-#define GUIDANCE_LANDING_JERK_MARGIN 0.75f
+#define GUIDANCE_PREVIEW_JERK_MARGIN 0.75f
 /* After reaching the Home plane at zero vertical speed, M5 executes one bounded
  * 4 s rest-to-rest probe below it. This remains inside the 6.2 s planning horizon. */
 #define GUIDANCE_LANDING_PROBE_DURATION_S 4.0f

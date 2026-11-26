@@ -10,6 +10,7 @@
 #include <math.h>
 #include "ports/port_api.h"
 #include "fms_interface.h"
+#include "fms_contract/fms_model.h"
 #include "flight_state_machine/fms_internal.h"
 #ifdef M4_M5_INTEGRATION
 #include "guidance_update/guidance.h"
@@ -484,6 +485,49 @@ static void test_origin_reset_requires_disarmed(void)
   CHECK(fms_policy_stop() == STATUS_OK);
 }
 
+static void test_ground_recovery_requires_independent_evidence(void)
+{
+  Fx fx;
+  HostGroundRecoveryEvidence evidence = {0};
+  EstimatorResetRequest reset;
+  CHECK(fx_init(&fx));
+  fx_run(&fx, 4300000u);
+  NavigationSnapshot current = fx.nav;
+  current.header.timestamp_quality = TIMESTAMP_QUALITY_SENSOR_MODEL_CORRECTED;
+  current.core.valid_mask &= ~NAV_VALID_HORIZONTAL_POSITION;
+  evidence.reference = current;
+  evidence.reference.header.message_type = MSG_EXTERNAL_ODOMETRY;
+  evidence.reference.header.source_id = SOURCE_PLATFORM;
+  evidence.reference.header.timestamp_quality = TIMESTAMP_QUALITY_EXTERNAL_MAPPED;
+  evidence.reference.core.valid_mask = fx.nav.core.valid_mask;
+  evidence.reference.core.position_ned_m[0] = 1.25f;
+  evidence.stationary_since_us = current.header.timestamp_sample_us - 2200000u;
+  CHECK(fms_model_authorize_host_ground_recovery(&current, &evidence, &reset) == STATUS_OK);
+  CHECK(reset.initial_source == RESET_SOURCE_PROVIDED_STATE);
+  CHECK(reset.reset_type == RESET_TYPE_INITIALIZE);
+  CHECK(reset.requested_origin_id == 0u);
+  CHECK(reset.initial_state.position_ned_m[0] == 1.25f);
+  CHECK(!(reset.valid_initial_state_mask & NAV_VALID_HEADING));
+
+  HostGroundRecoveryEvidence rejected = evidence;
+  rejected.reference.header.source_id = SOURCE_GNSS;
+  CHECK(fms_model_authorize_host_ground_recovery(&current, &rejected, &reset) == STATUS_NOT_PERMITTED);
+  rejected = evidence;
+  ++rejected.reference.origin_id;
+  CHECK(fms_model_authorize_host_ground_recovery(&current, &rejected, &reset) == STATUS_NOT_PERMITTED);
+  rejected = evidence;
+  rejected.reference.core.velocity_ned_mps[0] = 1.0f;
+  CHECK(fms_model_authorize_host_ground_recovery(&current, &rejected, &reset) == STATUS_INVALID_ARGUMENT);
+  rejected = evidence;
+  rejected.reference.header.valid_until_us = rejected.reference.header.timestamp_publish_us;
+  CHECK(fms_model_authorize_host_ground_recovery(&current, &rejected, &reset) == STATUS_STALE_DATA);
+  CHECK(reset.header.validity_flags == 0u);
+
+  fx_arm(&fx);
+  CHECK(fms_model_authorize_host_ground_recovery(&current, &evidence, &reset) == STATUS_NOT_PERMITTED);
+  CHECK(fms_policy_stop() == STATUS_OK);
+}
+
 static void test_arm_requires_fresh_prearm_epoch(void)
 {
   Fx fx;
@@ -728,6 +772,47 @@ static void test_two_waypoint_mission_token_and_completion(void)
   CHECK(fx.out.mission_status.progress_0_to_1 == 1.0f);
   CHECK(fx.out.actuation_permit.header.valid_until_us == 0u ||
         (fx.out.actuation_permit.permit_flags & PERMIT_FLAG_REVOKED) != 0u);
+  CHECK(fms_policy_stop() == STATUS_OK);
+}
+
+static void test_long_route_directives_are_bounded(void)
+{
+  Fx fx;
+  CHECK(fx_init(&fx));
+  fx_make_mission(&fx, 1u);
+  fx.cand.mission.waypoints[0].position_ned_m[0] = 30.0f;
+  fx_commit(&fx);
+  fx_arm(&fx);
+  fx_control_active(&fx, 101u);
+  fx_airborne(&fx);
+  fx_start_mission(&fx);
+  CHECK(fx.out.directive.payload.target_valid_mask & PRODUCT_DIRECTIVE_TARGET_POSITION);
+  const float first = fx.out.directive.payload.target_position_ned_m[0];
+  const uint32_t epoch = fx.out.directive.directive_epoch;
+  const uint64_t token = fx.out.authorized_mission.execution_token;
+  CHECK(first > 0.0f && first <= 4.0f);
+  CHECK(fabsf(first - 3.75f) < 1e-4f);
+  CHECK(fx.out.authorized_mission.mission.waypoints[0].position_ned_m[0] == 30.0f);
+  fx_control_active(&fx, 102u);
+  fx.nav.core.position_ned_m[0] = first;
+  fx_run(&fx, 250000u);
+  CHECK(fx.out.directive.payload.target_position_ned_m[0] > first);
+  CHECK(fx.out.directive.directive_epoch != epoch);
+  CHECK(fx.out.authorized_mission.execution_token == token);
+  CHECK(fx.out.mission_status.current_item_id == 1u);
+  CHECK(!(fx.out.actuation_permit.permit_flags & PERMIT_SCOPE_CONTROL_ACTIVE));
+  CHECK(fms_policy_stop() == STATUS_OK);
+
+  CHECK(fx_init(&fx));
+  fx_arm(&fx);
+  fx_control_active(&fx, 103u);
+  fx_airborne(&fx);
+  fx.nav.core.position_ned_m[0] = 24.0f;
+  CHECK(fx_send_simple(&fx, PRODUCT_CMD_RETURN) == COMMAND_ACK_ACCEPTED);
+  CHECK(fx.out.directive.payload.target_valid_mask & PRODUCT_DIRECTIVE_TARGET_POSITION);
+  CHECK(fx.out.directive.payload.target_position_ned_m[0] >= 20.0f);
+  CHECK(fx.out.directive.payload.target_position_ned_m[0] < 24.0f);
+  CHECK(fx.out.directive.payload.target_position_ned_m[2] == -5.0f);
   CHECK(fms_policy_stop() == STATUS_OK);
 }
 
@@ -1384,6 +1469,46 @@ static void test_actuator_loss_terminal_and_latched(void)
   CHECK(fms_policy_stop() == STATUS_OK);
 }
 
+static void test_combined_faults_keep_mission_authority_revoked(void)
+{
+  Fx fx;
+  CHECK(fx_init(&fx));
+  fx_make_mission(&fx, 2u);
+  fx_commit(&fx);
+  fx_arm(&fx);
+  fx_control_active(&fx, 96u);
+  fx_airborne(&fx);
+  fx_start_mission(&fx);
+  fx_control_active(&fx, 97u);
+  CHECK(fx.out.authorized_mission.execution_token != 0u);
+  CHECK(fx.out.actuation_permit.permit_flags == PERMIT_SCOPE_CONTROL_ACTIVE);
+
+  const uint32_t horizontal = NAV_VALID_HORIZONTAL_POSITION | NAV_VALID_HORIZONTAL_VELOCITY;
+  fx.rc.link_state = LINK_STATE_LOST;
+  fx.nav.core.valid_mask &= ~horizontal;
+  fx.cap.capability_mask &= ~horizontal;
+  fx.act_status.fault_mask = 1u;
+  CHECK(fx_step(&fx) == STATUS_OK);
+  CHECK(fx.out.state_snapshot.failsafe_level == FAILSAFE_TERMINAL);
+  CHECK(fx.out.directive.operation_code == PRODUCT_OP_SAFE_ACTION);
+  CHECK(fx.out.actuation_permit.permit_flags & PERMIT_FLAG_REVOKED);
+  CHECK(fx.out.authorized_mission.execution_token == 0u);
+  CHECK(fx.out.mission_status.mission_state == MISSION_STATE_PAUSED);
+  CHECK(fx.out.state_snapshot.authority != AUTHORITY_MISSION);
+  CHECK(fx.out.state_snapshot.arm_state == ARM_STATE_ARMED);
+  CHECK(fx_send_simple(&fx, PRODUCT_CMD_DISARM) == COMMAND_ACK_REJECTED);
+
+  fx.rc.link_state = LINK_STATE_HEALTHY;
+  fx.nav.core.valid_mask |= horizontal;
+  fx.cap.capability_mask |= horizontal;
+  fx.act_status.fault_mask = 0u;
+  fx_run(&fx, 500000u);
+  CHECK(fx.out.state_snapshot.failsafe_level == FAILSAFE_TERMINAL);
+  CHECK(fx.out.authorized_mission.execution_token == 0u);
+  CHECK(!(fx.out.actuation_permit.permit_flags & PERMIT_SCOPE_CONTROL_ACTIVE));
+  CHECK(fms_policy_stop() == STATUS_OK);
+}
+
 static void test_contact_candidate_does_not_authorize_disarm(void)
 {
   Fx fx;
@@ -1579,6 +1704,74 @@ static void test_real_mission_and_vertical_only_fallback(void)
   CHECK(fx.out.state_snapshot.failsafe_level != FAILSAFE_TERMINAL);
   CHECK(fx.out.actuation_permit.permit_flags == PERMIT_SCOPE_CONTROL_ACTIVE);
   CHECK(guidance_stop() == STATUS_OK); CHECK(fms_policy_stop() == STATUS_OK);
+}
+
+static void test_real_m4_m5_long_segment_handoffs(void)
+{
+  for (unsigned returning = 0u; returning < 2u; ++returning) {
+    Fx fx;
+    GuidanceOutput guidance;
+    ProductGuidanceConfig cfg;
+    unsigned segments = 0u;
+    uint32_t last_directive = 0u;
+    uint64_t token = 0u;
+    CHECK(fx_init(&fx));
+    if (!returning) {
+      fx_make_mission(&fx, 1u);
+      fx.cand.mission.waypoints[0].position_ned_m[0] = 30.0f;
+      fx_commit(&fx);
+    }
+    guidance_default_config(&cfg);
+    CHECK(guidance_init(&cfg) == STATUS_OK);
+    fx_arm(&fx);
+    CHECK(real_guidance_step(&fx, &guidance) == STATUS_OK);
+    deliver_guidance(&fx, &guidance);
+    fx_airborne(&fx);
+    if (returning) {
+      fx.nav.core.position_ned_m[0] = 24.0f;
+      CHECK(fx_send(&fx, PRODUCT_CMD_RETURN, fx.next_request_id++, 0u, 0u, 0u, 0u, 0u, 0.0f) ==
+            COMMAND_ACK_ACCEPTED);
+    } else {
+      fx_start_mission(&fx);
+      token = fx.out.authorized_mission.execution_token;
+    }
+
+    for (unsigned tick = 0u; tick < 200u; ++tick) {
+      const VehicleDirective *directive = &fx.out.directive;
+      if (!returning && fx.out.mission_status.mission_state == MISSION_STATE_COMPLETED) break;
+      CHECK(directive->operation_code == (returning ? PRODUCT_OP_RETURN : PRODUCT_OP_MISSION));
+      CHECK(real_guidance_step(&fx, &guidance) == STATUS_OK);
+      CHECK(guidance.feasibility.feasible);
+      CHECK(guidance.reference.execution_token == token);
+      if (!guidance.feasibility.feasible) break;
+      const uint8_t explicit_position = directive->payload.target_valid_mask & PRODUCT_DIRECTIVE_TARGET_POSITION;
+      if (explicit_position) {
+        CHECK(guidance.reference.points[0].offset_us == PRODUCT_ROUTE_PREVIEW_STEP_US);
+      }
+      if (directive->directive_epoch != last_directive) {
+        last_directive = directive->directive_epoch;
+        ++segments;
+        CHECK(guidance.guidance_status.guidance_state == GUIDANCE_STATE_READY);
+        CHECK(!(fx.out.actuation_permit.permit_flags & PERMIT_SCOPE_CONTROL_ACTIVE));
+      }
+      if (returning && !explicit_position) break;
+      if (guidance.guidance_status.guidance_state == GUIDANCE_STATE_ACTIVE) {
+        const float goal = explicit_position ? directive->payload.target_position_ned_m[0] : 30.0f;
+        fx.nav.core.position_ned_m[0] = goal;
+      }
+      deliver_guidance(&fx, &guidance);
+    }
+    CHECK(segments >= (returning ? 6u : 8u));
+    if (returning) {
+      CHECK(fx.out.directive.operation_code == PRODUCT_OP_RETURN);
+      CHECK(!(fx.out.directive.payload.target_valid_mask & PRODUCT_DIRECTIVE_TARGET_POSITION));
+    } else {
+      CHECK(fx.out.mission_status.mission_state == MISSION_STATE_COMPLETED);
+      CHECK(fx.out.authorized_mission.execution_token == 0u);
+    }
+    CHECK(guidance_stop() == STATUS_OK);
+    CHECK(fms_policy_stop() == STATUS_OK);
+  }
 }
 #endif
 
@@ -1803,6 +1996,7 @@ int main(void)
     void (*fn)(void);
   } tests[] = {
     {"origin_reset_requires_disarmed", test_origin_reset_requires_disarmed},
+    {"ground_recovery_independent_evidence", test_ground_recovery_requires_independent_evidence},
     {"arm_requires_fresh_prearm_epoch", test_arm_requires_fresh_prearm_epoch},
     {"arm_rechecks_current_inputs", test_arm_rechecks_current_inputs},
     {"idle_lease_renewal_bounded", test_idle_lease_renewal_bounded},
@@ -1812,6 +2006,7 @@ int main(void)
     {"mission_commit_validation", test_mission_commit_validates_source_and_geometry},
     {"mission_start_requires_arm", test_mission_start_requires_arm},
     {"two_waypoint_mission", test_two_waypoint_mission_token_and_completion},
+    {"long_route_directives", test_long_route_directives_are_bounded},
     {"pause_resume", test_pause_resume_boundaries},
     {"abort_withdraws_token", test_abort_withdraws_token},
     {"disarm_in_air_rejected", test_disarm_rejected_in_air},
@@ -1834,6 +2029,7 @@ int main(void)
     {"forced_land_cancels_return", test_forced_land_cancels_return},
     {"safety_handoff_missing_control_expires", test_safety_handoff_missing_control_expires},
     {"actuator_loss_terminal", test_actuator_loss_terminal_and_latched},
+    {"combined_faults_mission_revocation", test_combined_faults_keep_mission_authority_revoked},
     {"contact_candidate_not_disarm_authority", test_contact_candidate_does_not_authorize_disarm},
     {"contact_candidate_requires_valid_navigation", test_contact_candidate_requires_valid_navigation},
     {"lost_contact_clears_landed", test_lost_contact_evidence_clears_landed},
@@ -1851,6 +2047,7 @@ int main(void)
 #ifdef M4_M5_INTEGRATION
     {"real_m4_m5_handshake_takeoff", test_real_m4_m5_ready_permit_active_takeoff},
     {"real_mission_vertical_fallback", test_real_mission_and_vertical_only_fallback},
+    {"real_long_segment_handoffs", test_real_m4_m5_long_segment_handoffs},
 #endif
   };
   size_t i;

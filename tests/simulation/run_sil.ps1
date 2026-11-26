@@ -20,7 +20,7 @@ param(
     [string]$FmtSimExe = '',
     [ValidateRange(0, 15)][int]$FmtGraphicsAdapter = 1,
     [ValidateRange(0.1, 0.95)][double]$FmtHover = 0.62,
-    [ValidateSet('Land', 'Return', 'Mission')][string]$FmtScenario = 'Land',
+    [ValidateSet('Land', 'Return', 'Mission', 'LongMission')][string]$FmtScenario = 'Land',
     [ValidateRange(350, 1000)][int]$FmtStateTimeoutMs = 350,
     [ValidateRange(0, 65535)][int]$GroundPort = 0,
     [switch]$SkipAbiLock,
