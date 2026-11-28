@@ -28,7 +28,8 @@ typedef struct {
 } GnssLogStatus;
 /* Latest decoded BESTNAV quality, including frames excluded from fusion. */
 void sensor_gnss_log_status(GnssLogStatus *out);
-void sensor_baro_mag_poll(uint64_t now, SensorMeasurementSink submit_measurement);
+void sensor_baro_poll(uint64_t now, SensorMeasurementSink submit_measurement);
+void sensor_mag_poll(uint64_t now);
 /* Apply a runtime hard/soft-iron calibration after the driver compensation. */
 void sensor_baro_set_reference(float pressure_pa);
 void sensor_mag_set_calibration(const float offset_ut[3], const float scale[3]);

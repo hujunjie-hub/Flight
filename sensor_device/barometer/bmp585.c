@@ -57,9 +57,42 @@ sensor_status_t bmp585_decode_payload(const uint8_t data[6], BarometerReading *r
     if (!data || !reading)
         return SENSOR_ERR_ARGUMENT;
     /* The device emits temperature followed by pressure. */
-    reading->temperature_c = (double)read_le24(data) / 65536.0;
-    reading->pressure_pa = (double)read_le24(data + 3) / 64.0;
+    int32_t temperature = (int32_t)read_le24(data);
+    if (temperature & INT32_C(0x800000))
+    {
+        temperature -= INT32_C(0x1000000);
+    }
+    reading->temperature_c = (double)temperature / 65536.0;
+    /* Pressure is also a signed 24-bit value (24.6 fixed point) per the BMP585
+     * register map. The datasheet operating range stays below 2^23, so this
+     * sign extension changes nothing in range but keeps out-of-range or
+     * diagnostic raw values from turning into a huge positive pressure. */
+    int32_t pressure = (int32_t)read_le24(data + 3);
+    if (pressure & INT32_C(0x800000))
+    {
+        pressure -= INT32_C(0x1000000);
+    }
+    reading->pressure_pa = (double)pressure / 64.0;
     return SENSOR_OK;
+}
+
+/* Resolve a raw 32-bit TIM2 counter into the 64-bit tick domain. A latched INT
+ * can stay high across conversions, so accept only edges younger than 8 ms.
+ * This is below one period at 100.2 Hz even with the specified +10% ODR error. */
+static bool bmp585_resolve_capture_tick(uint64_t now_ticks, uint32_t raw, uint32_t tick_hz,
+                                        uint64_t *capture_tick)
+{
+    if (!capture_tick || tick_hz == 0u)
+    {
+        return false;
+    }
+    const uint32_t delta = (uint32_t)now_ticks - raw;
+    if (delta >= tick_hz / 125u || now_ticks < delta)
+    {
+        return false;
+    }
+    *capture_tick = now_ticks - delta;
+    return true;
 }
 
 #if !defined(FLIGHT_DRIVER_CODEC_TEST)
@@ -1411,19 +1444,10 @@ static int8_t bmp5_init(struct bmp5_dev *dev)
 
             if (rslt == BMP5_OK)
             {
-                if (chip_id != 0)
-                {
-                    /* Validate NVM readiness */
-                    rslt = nvm_ready_check(dev);
-                }
-                else
-                {
-                    rslt = BMP5_E_INVALID_CHIP_ID;
-                }
-
+                rslt = validate_chip_id(chip_id, dev);
                 if (rslt == BMP5_OK)
                 {
-                    rslt = validate_chip_id(chip_id, dev);
+                    rslt = nvm_ready_check(dev);
                 }
             }
         }
@@ -1688,6 +1712,7 @@ static int8_t bmp5_set_osr_odr_press_config(const struct bmp5_osr_odr_press_conf
 /* ===== RT-Thread device driver ===== */
 
 #define BMP585_PAYLOAD_BYTES 6u
+#define BMP585_READY_OFFSET (BMP5_REG_INT_STATUS - BMP5_REG_TEMP_DATA_XLSB)
 
 static uint8_t g_baro_address;
 
@@ -1736,7 +1761,12 @@ static struct rt_mutex g_baro_lock;
 static rt_device_t g_timebase;
 static struct barometer_stats g_baro_stats;
 static uint32_t g_baro_sequence;
+static rt_tick_t g_baro_status_tick;
 static uint8_t g_baro_ready; /* part configured, bus and timebase held */
+static volatile uint32_t g_baro_drdy_raw; /* TIM2 counter latched on the DRDY edge */
+static volatile uint32_t g_baro_drdy_seq; /* DRDY edges observed by EXTI1 */
+static uint32_t g_baro_drdy_consumed;     /* DRDY edges already claimed by a read */
+static uint32_t g_baro_tick_hz;           /* TIM2 tick rate for capture extension */
 
 static int timebase_now(uint64_t *ticks)
 {
@@ -1751,6 +1781,37 @@ static int timebase_now(uint64_t *ticks)
     }
     *ticks = instant.ticks;
     return 0;
+}
+
+/* EXTI1 callback: one counter read and one increment, no RTOS calls. The
+ * latched BMP585 INT is cleared by the INT_STATUS read in baro_read(). */
+static void baro_drdy_isr(void *args)
+{
+    (void)args;
+    g_baro_drdy_raw = timebase_raw_ticks();
+    g_baro_drdy_seq = g_baro_drdy_seq + 1u;
+}
+
+static int8_t baro_recover_ready(struct bmp5_dev *dev)
+{
+    const uint8_t reset = BMP5_SOFT_RESET_CMD;
+    uint8_t interrupt_status;
+    /* Clear any older POR notification before checking for this reset. */
+    int8_t status = bmp5_get_interrupt_status(&interrupt_status, dev);
+    if (status != BMP5_OK)
+    {
+        return status;
+    }
+    /* BMP585 does not ACK the I2C soft-reset command. Verify completion by
+     * reading the new POR status, then recheck identity and NVM readiness. */
+    (void)bmp5_set_regs(BMP5_REG_CMD, &reset, 1u, dev);
+    dev->delay_us(BMP5_DELAY_US_SOFT_RESET, dev->intf_ptr);
+    status = bmp5_get_interrupt_status(&interrupt_status, dev);
+    if (status != BMP5_OK || !(interrupt_status & BMP5_INT_ASSERTED_POR_SOFTRESET_COMPLETE))
+    {
+        return BMP5_E_POR_SOFTRESET;
+    }
+    return bmp5_init(dev);
 }
 
 static rt_err_t baro_configure(void)
@@ -1771,14 +1832,22 @@ static rt_err_t baro_configure(void)
     g_baro.write = bmp5_bus_write;
     g_baro.delay_us = bmp5_bus_delay_us;
     g_baro.intf = BMP5_I2C_INTF;
+    int8_t status = BMP5_E_DEV_NOT_FOUND;
     for (g_baro_address = BMP5_I2C_ADDR_PRIM; g_baro_address <= BMP5_I2C_ADDR_SEC; ++g_baro_address)
     {
-        if (bmp5_init(&g_baro) == BMP5_OK)
+        status = bmp5_init(&g_baro);
+        if (g_baro.chip_id == BMP5_CHIP_ID_SEC)
         {
+            if (status == BMP5_E_NVM_NOT_READY)
+            {
+                /* A warm MCU reset can leave an identified sensor unready.
+                 * Reset volatile state once, then validate ID and readiness. */
+                status = baro_recover_ready(&g_baro);
+            }
             break;
         }
     }
-    if (g_baro_address > BMP5_I2C_ADDR_SEC || g_baro.chip_id != BMP5_CHIP_ID_SEC)
+    if (status != BMP5_OK || g_baro_address > BMP5_I2C_ADDR_SEC || g_baro.chip_id != BMP5_CHIP_ID_SEC)
     {
         return -RT_EIO;
     }
@@ -1835,6 +1904,20 @@ static rt_err_t baro_init(rt_device_t dev)
     }
 
     rt_pin_mode(BAROMETER_DATA_READY_PIN, PIN_MODE_INPUT);
+    uint32_t tick_hz = 0u;
+    if (rt_device_control(g_timebase, TIMEBASE_CTRL_GET_TICK_HZ, &tick_hz) == RT_EOK)
+    {
+        g_baro_tick_hz = tick_hz;
+    }
+    /* DRDY capture is an optimisation, never a prerequisite: if the EXTI cannot
+     * be attached the read path stays fail-closed and reports receive-time
+     * estimated samples instead of claiming a hardware timestamp. */
+    if (g_baro_tick_hz != 0u &&
+        rt_pin_attach_irq(BAROMETER_DATA_READY_PIN, PIN_IRQ_MODE_RISING, baro_drdy_isr,
+                          RT_NULL) == RT_EOK)
+    {
+        (void)rt_pin_irq_enable(BAROMETER_DATA_READY_PIN, PIN_IRQ_ENABLE);
+    }
     g_baro_ready = 1u;
     return RT_EOK;
 
@@ -1880,21 +1963,79 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
     }
 
     rt_mutex_take(&g_baro_lock, RT_WAITING_FOREVER);
-    result = bmp5_get_interrupt_status(&ready, &g_baro);
+    const rt_tick_t now = rt_tick_get();
+    /* EXTI owns both fields. Mask interrupts only while taking the snapshot. */
+    const rt_base_t irq_level = rt_hw_interrupt_disable();
+    const uint32_t drdy_seq = g_baro_drdy_seq;
+    const uint32_t drdy_raw = g_baro_drdy_raw;
+    const bool drdy_asserted = rt_pin_read(BAROMETER_DATA_READY_PIN) == PIN_HIGH;
+    rt_hw_interrupt_enable(irq_level);
+    /* The latched pin avoids idle I2C transactions. A periodic status read
+     * also handles a missing or stuck-low DRDY connection. Once edges are
+     * observed, give the next edge the full conversion interval before polling. */
+    const rt_tick_t fallback_interval = rt_tick_from_millisecond(drdy_seq != 0u ? 15 : 10);
+    if (!drdy_asserted &&
+        (rt_tick_t)(now - g_baro_status_tick) < fallback_interval)
+    {
+        rt_mutex_release(&g_baro_lock);
+        return 0;
+    }
+    g_baro_status_tick = now;
+    const uint32_t pending_edges = drdy_seq - g_baro_drdy_consumed;
+    /* INT_STATUS is clear-on-read. Retire the observed edge even on an I2C
+     * error: the device may already have cleared it before the error. */
+    g_baro_drdy_consumed = drdy_seq;
+    if (drdy_asserted)
+    {
+        /* Read all six data bytes before reaching clear-on-read INT_STATUS.
+         * The intervening registers are read-only and return zero. */
+        uint8_t burst[BMP585_READY_OFFSET + 1u];
+        result = bmp5_get_regs(BMP5_REG_TEMP_DATA_XLSB, burst, sizeof(burst), &g_baro);
+        if (!result)
+        {
+            ready = burst[BMP585_READY_OFFSET];
+            memcpy(sample->data, burst, BMP585_PAYLOAD_BYTES);
+        }
+    }
+    else
+    {
+        /* Without the pin assertion, check readiness before fetching data. */
+        result = bmp5_get_interrupt_status(&ready, &g_baro);
+        if (!result && (ready & BMP5_INT_ASSERTED_DRDY))
+        {
+            result = bmp5_get_regs(BMP5_REG_TEMP_DATA_XLSB, sample->data,
+                                   BMP585_PAYLOAD_BYTES, &g_baro);
+        }
+    }
     if (!result && !(ready & BMP5_INT_ASSERTED_DRDY))
     {
+        g_baro_stats.drdy_missed += pending_edges;
         rt_mutex_release(&g_baro_lock);
         return 0;
     }
     if (!result)
     {
-        result = bmp5_get_regs(BMP5_REG_TEMP_DATA_XLSB, sample->data,
-                               BMP585_PAYLOAD_BYTES, &g_baro);
+        uint64_t now_ticks = 0u;
+        if (timebase_now(&now_ticks) != 0)
+        {
+            result = -1;
+        }
+        else
+        {
+            sample->capture_tick = now_ticks;
+            uint64_t capture_tick;
+            if (pending_edges != 0u && drdy_asserted && drdy_seq == g_baro_drdy_seq &&
+                bmp585_resolve_capture_tick(now_ticks, drdy_raw, g_baro_tick_hz,
+                                            &capture_tick))
+            {
+                sample->capture_tick = capture_tick;
+                sample->flags = BAROMETER_SAMPLE_DRDY_CAPTURED;
+                g_baro_stats.drdy_captures++;
+            }
+        }
     }
-    if (!result && timebase_now(&sample->capture_tick))
-    {
-        result = -1;
-    }
+    g_baro_stats.drdy_missed += pending_edges -
+        ((sample->flags & BAROMETER_SAMPLE_DRDY_CAPTURED) != 0u);
     sample->length = BMP585_PAYLOAD_BYTES;
     sample->sequence = ++g_baro_sequence;
     if (result)

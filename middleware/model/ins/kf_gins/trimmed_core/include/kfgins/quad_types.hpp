@@ -89,10 +89,32 @@ struct ImuNoise {
     double correlation_time_s[4] = {};
 };
 
+/*
+ * Covariance decimation (CR: H723 double-precision FPU throughput limit).
+ *
+ * The nominal state propagates on every IMU increment, but the 22x22 Phi/Q
+ * evaluation is aggregated over kCovarianceDecimationSteps increments and
+ * evaluated once per interval. 1 is the pre-CR per-IMU baseline (every step is
+ * also a covariance boundary); the CR target is 10.
+ */
+constexpr std::uint32_t kCovarianceDecimationSteps = 10u;
+/* Upper bound accepted by QuadCore::initialize(). Larger intervals keep
+ * growing the first-order Phi truncation and are not part of the CR. */
+constexpr std::uint32_t kMaxCovarianceDecimationSteps = 20u;
+
 struct QuadConfig {
     ImuNoise imunoise;
     Vec3 antlever;        /* IMU centre -> GNSS antenna phase centre, body FRD (m) */
     bool nis_gate_enable; /* false only for pristine-upstream regression runs */
+    /*
+     * Covariance decimation interval in IMU increments (1..kMax...). The
+     * default is the CR target; QuadCore::initialize() keeps that default when
+     * the field is left at 0 (e.g. a zeroed/marshalled configuration), so an
+     * unset field can never silently disable the CR. It sits in the padding
+     * that used to precede baro_origin_height_m, so sizeof(QuadConfig) is
+     * unchanged (verified by tests/estimator_backend/test_port.cpp).
+     */
+    std::uint8_t covariance_decimation_steps = kCovarianceDecimationSteps;
     /*
      * Ellipsoid height of the local M3 origin, latched when the origin is
      * established.  The caller computes the barometer innovation against

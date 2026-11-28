@@ -56,6 +56,11 @@ jobs:
       - name: Check shell script line endings
         run: python tools/check_line_endings.py
 
+      - name: Test A/B settings recovery on simulated NOR
+        run: bash tests/storage/run_host_tests.sh
+
+      - name: Check offline release image signatures
+        run: python tests/tools/test_release_image_signature.py
       - name: Verify Host MAVLink signing and key lifecycle
         run: python tests/tools/test_mavlink_signing.py
 

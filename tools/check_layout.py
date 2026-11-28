@@ -18,7 +18,7 @@ MODULE_LAYOUT = {
     'sensor': {'sample_acquisition', 'sample_normalization', 'calibration', 'measurement_filter', 'source_health'},
     'guidance': {'guidance_update', 'trajectory_planning', 'pilot_and_landing'},
     'actuator': {'output_guard', 'device_adapter'},
-    'storage': {'event_journal'},
+    'storage': {'event_journal', 'settings_journal'},
     'contracts': {'base_types', 'messages', 'ports', 'product_contract', 'contract_checks'},
 }
 MODULES = set(MODULE_LAYOUT) | {'model', 'param'}

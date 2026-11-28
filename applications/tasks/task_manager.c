@@ -15,6 +15,10 @@ static const TaskDescriptor *const g_tasks[] = {
     &task_sim,
 #endif
     &task_communication,
+#if !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+    &task_barometer,
+    &task_magnetometer,
+#endif
     &task_supervisor,
 #ifdef FLIGHT_LOGGER_ENABLE
     &task_logger,

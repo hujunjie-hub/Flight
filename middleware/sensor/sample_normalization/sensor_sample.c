@@ -1,6 +1,7 @@
 /* Standard sensor samples, calibration application and timestamp metadata. */
 #include "sample_normalization/sensor_sample.h"
 
+#include "contract_checks/algorithm_checks.h"
 #include "messages/message_ids.h"
 #include "calibration/sensor_calibration.h"
 #include "measurement_filter/sensor_filter.h"
@@ -28,8 +29,13 @@ static void fill_header(ContractHeader *header, uint16_t message_type, uint16_t 
     header->time_epoch = context->time_epoch;
     header->timestamp_sample_us = sample_us;
     header->timestamp_publish_us = publish_us;
-    /* Expiry belongs to the physical epoch, never to the consumer's read. */
-    header->valid_until_us = sample_us + (source_id == SOURCE_IMU ? 5000u : 20000u);
+    /* Expiry belongs to the physical epoch, never to the consumer's read.
+     * F3: the budget is per source. A GNSS event is already backdated by the
+     * receiver Output Delay plus serial transport when it is published, so its
+     * TTL must cover that declared age (50 ms) instead of a private 20 ms
+     * constant that rejected the observation before M3 could consume it.
+     * IMU keeps the 5 ms DRDY budget; baro/mag keep 20 ms. */
+    header->valid_until_us = sample_us + source_event_validity_us(source_id);
     header->event_time_uncertainty_us = event_time_uncertainty_us;
     header->timestamp_quality = timestamp_quality;
     header->timestamp_flags = timestamp_flags;

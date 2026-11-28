@@ -59,10 +59,11 @@ static Vec3 compensateRate(const QuadNominal &nominal, const Vec3 &omega_meas) {
     return omega;
 }
 
-Vec3 gnssVelocityPrediction(const QuadNominal &nominal, const QuadConfig &config, const Vec3 &omega_meas) {
+Vec3 pointVelocityPrediction(const QuadNominal &nominal, const Vec3 &lever,
+                             const Vec3 &omega_meas) {
     const Vec3 omega = compensateRate(nominal, omega_meas);
-    const Vec3 lever_nav = matvec(nominal.cbn, config.antlever);
-    const Vec3 rotational = matvec(nominal.cbn, cross(omega, config.antlever));
+    const Vec3 lever_nav = matvec(nominal.cbn, lever);
+    const Vec3 rotational = matvec(nominal.cbn, cross(omega, lever));
 
     Vec3 wie_n, wen_n;
     inertialRate(nominal.pos, nominal.vel, wie_n, wen_n);
@@ -76,8 +77,8 @@ Vec3 gnssVelocityPrediction(const QuadNominal &nominal, const QuadConfig &config
                 nominal.vel(2, 0) + rotational(2, 0) - navigation(2, 0));
 }
 
-void gnssVelocityJacobian(const QuadNominal &nominal, const QuadConfig &config, const Vec3 &omega_meas,
-                          Mat3x22 &h) {
+void pointVelocityJacobian(const QuadNominal &nominal, const Vec3 &lever,
+                           const Vec3 &omega_meas, Mat3x22 &h) {
     setZero(h);
 
     const Vec3 omega = compensateRate(nominal, omega_meas);
@@ -90,7 +91,7 @@ void gnssVelocityJacobian(const QuadNominal &nominal, const QuadConfig &config, 
     const double rnh = rn + hgt;
     const double coslat = std::cos(lat);
 
-    const Vec3 lever_nav = matvec(nominal.cbn, config.antlever);
+    const Vec3 lever_nav = matvec(nominal.cbn, lever);
     const Mat3 lever_skew = skew(lever_nav);
 
     Vec3 wie_n, wen_n;
@@ -134,7 +135,7 @@ void gnssVelocityJacobian(const QuadNominal &nominal, const QuadConfig &config, 
     }
 
     /* H_phi = skew(W) - skew(omega_in) * skew(L) with W = C (omega x lever). */
-    const Vec3 w_vec = matvec(nominal.cbn, cross(omega, config.antlever));
+    const Vec3 w_vec = matvec(nominal.cbn, cross(omega, lever));
     const Mat3 w_skew = skew(w_vec);
     const Mat3 phi_term = matmul3(omega_in_skew, lever_skew);
     for (int r = 0; r < 3; ++r) {

@@ -201,6 +201,17 @@ void test_increment_builder() {
     bad.sequence = 6;
     bad.accel_mps2(1, 0) = NAN;
     CHECK(builder.push(bad, increment) == kfg::kAdapterBadSample);
+
+    builder.reset();
+    sample.sequence = UINT32_MAX;
+    sample.sample_time_us = 5000u;
+    CHECK(builder.push(sample, increment) == kfg::kAdapterSeed);
+    sample.sequence = 0u;
+    sample.sample_time_us = 6000u;
+    CHECK(builder.push(sample, increment) == kfg::kAdapterIncrement);
+    sample.sequence = UINT32_MAX;
+    sample.sample_time_us = 7000u;
+    CHECK(builder.push(sample, increment) == kfg::kAdapterSequenceError);
 }
 
 } // namespace

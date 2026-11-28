@@ -20,6 +20,11 @@ static inline uint16_t mavlink_crc_accumulate(uint16_t crc, uint8_t byte)
 
 size_t wire_encode(uint32_t message_id,uint8_t crc_extra,const uint8_t *payload,
                        size_t length,uint8_t sequence,uint8_t *out,size_t capacity);
+/* MAVLink 2 trailing-zero trimming is optional; standard messages that carry
+ * structured tail fields (e.g. AUTOPILOT_VERSION custom versions) are emitted at
+ * their full declared length so every consumer sees the complete payload. */
+size_t wire_encode_full(uint32_t message_id,uint8_t crc_extra,const uint8_t *payload,
+                        size_t length,uint8_t sequence,uint8_t *out,size_t capacity);
 /* Explicit little-endian packing; public C struct layout is never a wire ABI. */
 void wire_u16(uint8_t *p,uint16_t v);
 void wire_u32(uint8_t *p,uint32_t v);

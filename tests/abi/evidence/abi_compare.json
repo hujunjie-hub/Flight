@@ -8,8 +8,8 @@
   },
   "spec_layout_comparison": {
     "spec_file": "spec/validation/abi_layout.json",
-    "spec_sha256": "24756e40b75ca620684d44cfe8d1729ddc830bcb7da1a08b29531bb7876342a2",
-    "spec_compiler": "arm-none-eabi-gcc (15:14.2.rel1-1) 14.2.1 20241119",
+    "spec_sha256": "cedf64ad8e021be57de5976b40920dd3b43417f5ce480ed791ba14a1c7a58e61",
+    "spec_compiler": "arm-none-eabi-gcc.exe (GNU Tools for STM32 14.3.rel1.20251027-0700) 14.3.1 20250623",
     "compared_types": 144,
     "compared_field_offsets": 988,
     "excluded_private_types": [

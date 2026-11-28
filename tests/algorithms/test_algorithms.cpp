@@ -1056,6 +1056,11 @@ static void test_navigation_cg_acceleration() {
   }
   NavigationSnapshot snapshot{};
   CHECK(estimator_get_snapshot(&snapshot) == STATUS_OK);
+  /* Earth rotation is retained in the stationary gyro rate. Its effect on
+   * CG velocity must cancel the local navigation frame's rotation. */
+  CHECK((snapshot.core.valid_mask & NAV_VALID_HORIZONTAL_VELOCITY) != 0);
+  for (float velocity : snapshot.core.velocity_ned_mps)
+    NEAR(velocity, 0.0f, 1e-8f);
   /* A freshly initialized filter has no IMU pair yet: the CG acceleration is
    * withheld instead of being reconstructed from a stale angular acceleration.
    * Two accepted samples are needed to arm the pair. */

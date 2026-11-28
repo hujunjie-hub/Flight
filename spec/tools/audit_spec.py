@@ -176,13 +176,14 @@ def document_checks():
     root = ET.parse(SPEC / 'contracts/FCU.xml').getroot()
     messages = root.findall('./messages/message')
     mids = [int(x.attrib['id']) for x in messages]
-    require(mids == list(range(43000, 43013)))
-    require(len({x.attrib['name'] for x in messages}) == 13)
+    require(mids == list(range(43000, 43014)), 'unexpected FCU private message ID set')
+    require(len({x.attrib['name'] for x in messages}) == len(mids),
+            'duplicate FCU private message name')
     for m in messages:
         fields = m.findall('field')
         require(len({x.attrib['name'] for x in fields}) == len(fields))
         require(all(x.text and x.text.strip() for x in fields))
-    results.append({'name': 'dialect_schema_and_private_ids', 'status': 'PASS', 'messages': 13, 'common_merge_and_production_generation': 'NOT_RUN'})
+    results.append({'name': 'dialect_schema_and_private_ids', 'status': 'PASS', 'messages': len(mids), 'common_merge_and_production_generation': 'NOT_RUN'})
     return results
 
 

@@ -56,7 +56,7 @@ for vector in re.findall(r'PACKET=([0-9a-f]+)',log):
     message=mav.decode(bytearray(raw)) # generated SDK validates length/CRC_EXTRA/CRC
     assert message.get_srcSystem()==1 and message.get_srcComponent()==1
     packets[message.get_msgId()]=message
-required = {0, 1, 24, 31, 74, 141, 245, *range(43000, 43013)}
+required = {0, 1, 24, 31, 74, 141, 245, *range(43000, 43014)}
 assert required <= set(packets) <= required | {32}, set(packets)
 assert packets[1].voltage_battery==65535 and packets[1].battery_remaining==-1
 assert packets[0].base_mode & 1 and not packets[0].base_mode & 128
@@ -78,6 +78,10 @@ assert build.digest_kind==3 and build.source_commit_valid==0 and not any(build.s
 expected_abi=re.search(r'ABI_LOCK_ARM_HASH "([0-9a-f]+)"',
     (ROOT/'middleware/contracts/product_contract/abi_lock.h').read_text()).group(1)
 assert bytes(build.sha256).hex()==expected_abi
+metrics = packets[43013]
+assert metrics.validity_mask == 0
+assert not any(getattr(metrics, field) for field in metrics.fieldnames
+               if field not in ('time_boot_us', 'boot_id', 'profile_id', 'validity_mask'))
 summary_path.write_text(json.dumps({'wire_comparison':'PASS','dialect':'spec/contracts/FCU.xml',
     'generator':'pymavlink=='+sdk_version,'c_vector':actual.hex(),'sdk_vector':expected.hex(),
     'input_sha256':hashlib.sha256(input_xml).hexdigest(),

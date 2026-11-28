@@ -415,6 +415,35 @@ static void event_telemetry(void) {
   p[FCU_EVENT_SEVERITY]=e.severity;
   telemetry_link_send(FCU_EVENT_ID,FCU_EVENT_CRC,p,FCU_EVENT_LEN);
 }
+/* Derived sensor-quality metrics computed by the sensor owner. Publishing a
+ * cleared validity bit is the truthful "not provided" state, never a zero. */
+static void publish_fcu_sensor_metrics(uint64_t now, uint64_t boot) {
+  RuntimeSensorMetrics metrics;
+  uint8_t p[128];
+  if (runtime_get_sensor_metrics(&metrics)) return;
+  memset(p, 0, sizeof(p));
+  fill_telemetry_header(p, now, boot);
+  wire_u32(p + FCU_SENSOR_METRICS_VALIDITY_MASK, metrics.validity_mask);
+  if (metrics.validity_mask & RUNTIME_METRIC_ATTITUDE_ERROR)
+    wire_float(p + FCU_SENSOR_METRICS_IMU_ATTITUDE_ERROR_DEG, metrics.attitude_error_deg);
+  if (metrics.validity_mask & RUNTIME_METRIC_GYRO_STABILITY)
+    wire_float(p + FCU_SENSOR_METRICS_GYRO_BIAS_STABILITY_DPS, metrics.gyro_bias_stability_dps);
+  if (metrics.validity_mask & RUNTIME_METRIC_MAG_INTERFERENCE)
+    wire_float(p + FCU_SENSOR_METRICS_MAG_INTERFERENCE_GAUSS, metrics.mag_interference_gauss);
+  if (metrics.validity_mask & RUNTIME_METRIC_BARO_DRIFT)
+    wire_float(p + FCU_SENSOR_METRICS_BARO_DRIFT_M_PER_MIN, metrics.baro_drift_m_per_min);
+  if (metrics.validity_mask & RUNTIME_METRIC_VIBRATION)
+    wire_float(p + FCU_SENSOR_METRICS_VIBRATION_RMS_G, metrics.vibration_rms_g);
+  if (metrics.validity_mask & RUNTIME_METRIC_GNSS_CONSTELLATIONS) {
+    p[FCU_SENSOR_METRICS_GNSS_VISIBILITY_MASK] = metrics.gnss_visibility_mask;
+    p[FCU_SENSOR_METRICS_GPS_SATS] = metrics.gps_sats;
+    p[FCU_SENSOR_METRICS_BEIDOU_SATS] = metrics.beidou_sats;
+    p[FCU_SENSOR_METRICS_GALILEO_SATS] = metrics.galileo_sats;
+    p[FCU_SENSOR_METRICS_OTHER_SATS] = metrics.other_sats;
+  }
+  telemetry_link_send(FCU_SENSOR_METRICS_ID, FCU_SENSOR_METRICS_CRC, p, FCU_SENSOR_METRICS_LEN);
+}
+
 static void publish_flight_status(uint64_t now) {
   static NavigationSnapshot nav;
   static NavigationCapability cap;
@@ -474,6 +503,7 @@ static void publish_flight_status(uint64_t now) {
     telemetry_link_send(FCU_TIME_STATUS_ID,FCU_TIME_STATUS_CRC,p,FCU_TIME_STATUS_LEN);
   }
   publish_rotating_diagnostic(now,clock.boot_id);
+  publish_fcu_sensor_metrics(now, clock.boot_id);
 }
 static void publish_standard_navigation(uint64_t now)
 {

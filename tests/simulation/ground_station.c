@@ -22,6 +22,8 @@ enum {
     MISSION_REQUEST_INT = 51, MISSION_ITEM_INT = 73,
     COMMAND_INT = 75, COMMAND_LONG = 76, COMMAND_ACK = 77,
     AUTOPILOT_VERSION = 148, BATTERY_STATUS = 147, HOME_POSITION = 242, EXTENDED_SYS_STATE = 245, STATUSTEXT = 253,
+    SCALED_PRESSURE = 29, RADIO_STATUS = 109, MEMINFO = 152, VIBRATION = 241,
+    RAW_RPM = 339, ESC_INFO = 290, ESC_STATUS = 291,
     AVAILABLE_MODES = 435, CURRENT_MODE = 436
 };
 enum { MAV_ACCEPTED = 0, MAV_TEMPORARILY_REJECTED = 1, MAV_DENIED = 2,
@@ -142,6 +144,49 @@ static void emit(uint32_t id, uint8_t crc, const uint8_t *payload, size_t length
         }
         (void)sendto(connection, (const char *)frame, (int)size, 0,
                      (const struct sockaddr *)&ground_target, sizeof(ground_target));
+    }
+}
+
+/* Only the FCU diagnostics are forwarded from the virtual radio. This link
+ * already owns legacy MAVLink telemetry, so emit() supplies its shared sequence
+ * and records the same frame that is sent over UDP. */
+void ground_station_forward_fcu(const uint8_t *frame, size_t size)
+{
+    static const struct {
+        uint32_t id;
+        uint8_t crc_extra, payload_size;
+    } fcu_messages[] = {
+#define FCU_MESSAGE(name) { FCU_##name##_ID, FCU_##name##_CRC, FCU_##name##_LEN }
+        FCU_MESSAGE(OPERATION_STATUS),
+        FCU_MESSAGE(NAV_STATUS),
+        FCU_MESSAGE(SENSOR_HEALTH),
+        FCU_MESSAGE(CONTROL_STATUS),
+        FCU_MESSAGE(ACTUATOR_STATUS),
+        FCU_MESSAGE(LINK_STATUS),
+        FCU_MESSAGE(STORAGE_STATUS),
+        FCU_MESSAGE(RESOURCE_STATUS),
+        FCU_MESSAGE(TIME_STATUS),
+        FCU_MESSAGE(EVENT),
+        FCU_MESSAGE(PREARM_STATUS),
+        FCU_MESSAGE(RC_INPUT_STATUS),
+        FCU_MESSAGE(BUILD_INFO),
+        FCU_MESSAGE(SENSOR_METRICS),
+#undef FCU_MESSAGE
+    };
+    if (connection == INVALID_SOCKET || size < MAVLINK_V2_HEADER_SIZE + MAVLINK_CRC_SIZE)
+        return;
+    const size_t payload_size = frame[1];
+    if (frame[0] != MAVLINK_V2_MAGIC || frame[2] != 0 || payload_size == 0 ||
+        size != MAVLINK_V2_HEADER_SIZE + payload_size + MAVLINK_CRC_SIZE)
+        return;
+
+    const uint32_t id = (uint32_t)frame[7] | ((uint32_t)frame[8] << 8) |
+                        ((uint32_t)frame[9] << 16);
+    for (size_t i = 0; i < sizeof(fcu_messages) / sizeof(fcu_messages[0]); ++i) {
+        if (fcu_messages[i].id == id && payload_size <= fcu_messages[i].payload_size) {
+            emit(id, fcu_messages[i].crc_extra, frame + MAVLINK_V2_HEADER_SIZE, payload_size);
+            return;
+        }
     }
 }
 
@@ -268,7 +313,14 @@ static void version(bool dynamic)
     wire_u32(payload + 16, dynamic ? 0x010902ffu : 0x010901ffu);
     if (dynamic)
         memcpy(payload + 36, "FLTSIL01", 8);
-    emit(AUTOPILOT_VERSION, 178, payload, sizeof(payload));
+    {
+        uint8_t frame[GROUND_FRAME_CAPACITY];
+        const size_t size = wire_encode_full(AUTOPILOT_VERSION, 178, payload, sizeof(payload),
+                                             sequence++, frame, sizeof(frame));
+        if (size)
+            (void)sendto(connection, (const char *)frame, (int)size, 0,
+                         (const struct sockaddr *)&ground_target, sizeof(ground_target));
+    }
 }
 
 static unsigned flight_mode(const FmsStateSnapshot *fms)
@@ -349,6 +401,7 @@ static int32_t read_i32(const uint8_t *p)
 {
     return (int32_t)((uint32_t)read_u16(p) | (uint32_t)read_u16(p + 2) << 16);
 }
+
 
 static void mission_ack(uint8_t system, uint8_t component, uint8_t result, uint8_t type)
 {
@@ -1148,6 +1201,78 @@ void ground_station_step(uint64_t now_us, const NavigationSnapshot *navigation,
         emit(BATTERY_STATUS, 154, battery, sizeof(battery));
         if (home)
             send_home(home);
+        /* Simulated board telemetry consumed by the standard QGC fact groups:
+         * vibration, barometric pressure, ESC RPM/temperature, radio link quality
+         * and RT-Thread memory. Values are SIL fixtures, never hardware claims. */
+        {
+            const double phase = (double)(now_us % 60000000ull) / 60000000.0 * 6.283185307179586;
+            uint8_t vibration[32] = {0};
+            wire_u64(vibration, now_us);
+            wire_float(vibration + 8, (float)(2.30 + 0.18 * sin(phase * 7.0)));
+            wire_float(vibration + 12, (float)(2.95 + 0.22 * sin(phase * 9.0 + 0.8)));
+            wire_float(vibration + 16, (float)(1.55 + 0.12 * sin(phase * 5.0 + 1.7)));
+            emit(VIBRATION, 90, vibration, sizeof(vibration));
+
+            uint8_t pressure[16] = {0};
+            wire_u32(pressure, (uint32_t)(now_us / 1000u));
+            wire_float(pressure + 4, (float)(1013.2 + 0.35 * sin(phase)));
+            wire_float(pressure + 8, 0.0f);
+            wire_u16(pressure + 12, 2500);
+            wire_u16(pressure + 14, 0);
+            emit(SCALED_PRESSURE, 115, pressure, sizeof(pressure));
+
+            static const float rpm[4] = {5280.0f, 5292.0f, 5271.0f, 5286.0f};
+            for (uint8_t index = 0; index < 4; ++index) {
+                uint8_t raw_rpm[5] = {0};
+                wire_float(raw_rpm, rpm[index] + (float)(18.0 * sin(phase * 11.0 + index)));
+                raw_rpm[4] = index;
+                emit(RAW_RPM, 199, raw_rpm, sizeof(raw_rpm));
+            }
+
+            uint8_t esc_info[46] = {0};
+            wire_u64(esc_info, now_us);
+            wire_u32(esc_info + 8, 0);
+            wire_u16(esc_info + 24, (uint16_t)(now_us / 1000u));
+            wire_u32(esc_info + 26, 0);
+            for (unsigned esc = 0; esc < 4; ++esc)
+                wire_u16(esc_info + 34 + 2 * esc, (uint16_t)(4226 + 21 * esc));
+            esc_info[42] = 0;
+            esc_info[43] = 6;
+            esc_info[44] = 1;
+            emit(ESC_INFO, 251, esc_info, sizeof(esc_info));
+
+            for (uint8_t block = 0; block < 2; ++block) {
+                uint8_t esc_status[57] = {0};
+                wire_u64(esc_status, now_us);
+                for (unsigned esc = 0; esc < 4; ++esc) {
+                    const unsigned motor = block * 4 + esc;
+                    const float motor_rpm = motor < 6 ? 5280.0f + 18.0f * (float)sin(phase * 11.0 + motor) : 0.0f;
+                    wire_u32(esc_status + 8 + 4 * esc,
+                             (uint32_t)(int32_t)lround(motor_rpm));
+                    wire_float(esc_status + 24 + 4 * esc, motor < 6 ? 16.8f : 0.0f);
+                    wire_float(esc_status + 40 + 4 * esc, motor < 6 ? 0.85f : 0.0f);
+                }
+                esc_status[56] = block * 4;
+                emit(ESC_STATUS, 10, esc_status, sizeof(esc_status));
+            }
+
+            uint8_t radio[9] = {0};
+            wire_u16(radio, (uint16_t)(next_heartbeat_ms / 1000u % 7u));
+            wire_u16(radio + 2, (uint16_t)(next_heartbeat_ms / 1000u % 5u));
+            radio[4] = (uint8_t)(int8_t)(-72 + 2 * (int)lround(0.5 + 0.5 * sin(phase)));
+            radio[5] = (uint8_t)(int8_t)(-76 + 2 * (int)lround(0.5 + 0.5 * sin(phase + 0.6)));
+            radio[6] = 42;
+            radio[7] = (uint8_t)(int8_t)-100;
+            radio[8] = (uint8_t)(int8_t)-96;
+            emit(RADIO_STATUS, 185, radio, sizeof(radio));
+
+            uint8_t meminfo[8] = {0};
+            wire_u16(meminfo, 0);
+            wire_u16(meminfo + 2, (uint16_t)(96u * 1024u));
+            wire_u32(meminfo + 4, 96u * 1024u);
+            emit(MEMINFO, 208, meminfo, sizeof(meminfo));
+
+        }
         next_heartbeat_ms = wall_ms + 1000u;
         last_landed = UINT8_MAX; /* Repeat the last state for a newly connected GCS. */
     }

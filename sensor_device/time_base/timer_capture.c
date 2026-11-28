@@ -32,6 +32,13 @@ static uint32_t g_tick_hz;
 static volatile uint8_t g_ready;
 static void (*g_imu_capture)(const struct timebase_capture *);
 static void (*g_compare[2])(void);
+
+/* ISR-safe raw counter read used by EXTI DRDY capture (barometer/magnetometer).
+ * The 32-bit value is resolved in task context against a fresh 64-bit read. */
+uint32_t timebase_raw_ticks(void)
+{
+    return g_ready ? (uint32_t)TIM2->CNT : 0u;
+}
 static volatile uint32_t g_head;
 static volatile uint32_t g_tail;
 static struct timebase_capture g_ring[32];

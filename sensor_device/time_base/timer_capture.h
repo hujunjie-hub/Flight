@@ -57,4 +57,10 @@ struct timebase_compare
     void (*callback)(void);
 };
 
+/* ISR-safe: raw 32-bit TIM2 counter. A DRDY/EXTI ISR may latch this value and
+ * the task context later resolves it to the 64-bit tick domain by subtracting
+ * the modulo delta from a fresh "timebase" read (the edge is only a few sample
+ * periods old). Never call the blocking device API from an ISR. */
+uint32_t timebase_raw_ticks(void);
+
 #endif /* TIMER_CAPTURE_H */

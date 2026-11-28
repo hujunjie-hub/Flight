@@ -40,8 +40,9 @@ AdapterStatus ImuIncrementBuilder::push(const ImuSample &sample, ImuIncrement &i
         return kAdapterSeed;
     }
 
-    /* Sequence must advance; duplicates and replays are rejected. */
-    if (sample.sequence <= last_sequence_) {
+    /* Hardware capture uses a wrapping 32-bit sequence. */
+    const std::uint32_t advance = sample.sequence - last_sequence_;
+    if (advance == 0u || advance >= UINT32_C(0x80000000)) {
         ++sequence_error_count_;
         return kAdapterSequenceError;
     }

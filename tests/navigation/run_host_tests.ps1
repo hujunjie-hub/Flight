@@ -1,6 +1,9 @@
 <#
-    Builds and runs the M3 replay/journal Host test and the Cortex-M7 compile
-    check.  Logs go to build/validation/b_replay_fdir/.
+    Builds and runs the M3 replay/journal, observation bridge and CR covariance
+    decimation Host tests, plus the Cortex-M7 compile check.
+    Logs go to build/validation/b_replay_fdir/.  Each Host test is a separate
+    executable so a failure names the exact CR validation item (M3-COV-DEC-01/02
+    /03) instead of hiding it in one binary.
 #>
 
 [CmdletBinding()]
@@ -32,19 +35,30 @@ $coreSources = @(
     (Join-Path $pkg 'trimmed_core\src\quad_core.cpp'),
     (Join-Path $pkg 'trimmed_core\src\quad_models.cpp'))
 $replaySources = @((Join-Path $pkg 'observation_replay/ins_replay.cpp'))
+$contractIncludes = @(
+    (Join-Path $repoRoot 'middleware\contracts'),
+    (Join-Path $repoRoot 'middleware\contracts\base_types'))
+$common = @('-std=c++14', '-fno-exceptions', '-fno-rtti', '-O2', '-Wall', '-Wextra', '-Wshadow',
+            '-static', '-static-libgcc', '-static-libstdc++',
+            '-I', (Join-Path $pkg 'trimmed_core\include'), '-I', $pkg)
 
 $results = @()
 
 function Invoke-HostTest {
-    $exe = Join-Path $work 'test_replay.exe'
-    $log = Join-Path $OutDir 'test_replay.log'
-    $arguments = @('-std=c++14', '-fno-exceptions', '-fno-rtti', '-O2', '-Wall', '-Wextra', '-Wshadow',
-                   '-static', '-static-libgcc', '-static-libstdc++',
-                   '-I', (Join-Path $pkg 'trimmed_core\include'), '-I', $pkg)
-    $arguments += @((Join-Path $PSScriptRoot 'test_replay.cpp')) + $replaySources + $coreSources
+    param(
+        [string]$Name,
+        [string]$Source,
+        [string[]]$Includes = @(),
+        [string[]]$ExtraSources = @()
+    )
+    $exe = Join-Path $work ($Name + '.exe')
+    $log = Join-Path $OutDir ($Name + '.log')
+    $arguments = @($common)
+    foreach ($inc in $Includes) { $arguments += @('-I', $inc) }
+    $arguments += @($Source) + $ExtraSources + $replaySources + $coreSources
     $arguments += @('-o', $exe)
 
-    $lines = @('# test: test_replay', "# compiler: $Gxx", "# command: `"$Gxx`" " + ($arguments -join ' '))
+    $lines = @("# test: $Name", "# compiler: $Gxx", "# command: `"$Gxx`" " + ($arguments -join ' '))
     $build = & $Gxx @arguments 2>&1
     $lines += "# build exit: $LASTEXITCODE"
     if ($build) { $lines += ($build | ForEach-Object { "  $_" }) }
@@ -58,23 +72,30 @@ function Invoke-HostTest {
     }
     $lines += "# RESULT: $result"
     $lines | Set-Content -Encoding UTF8 $log
-    $script:results += [pscustomobject]@{ Test = 'test_replay'; Result = $result; Log = $log }
+    $script:results += [pscustomobject]@{ Test = $Name; Result = $result; Log = $log }
 }
 
 function Invoke-ArmCompile {
+    $sources = @(
+        (Join-Path $pkg 'observation_replay/ins_replay.cpp'),
+        (Join-Path $pkg 'trimmed_core\src\quad_core.cpp'),
+        (Join-Path $pkg 'trimmed_core\src\quad_models.cpp'))
     $object = Join-Path $work 'ins_replay_arm.o'
     $log = Join-Path $OutDir 'arm_m3_replay.log'
-    $arguments = @('-std=c++14', '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics',
-                   '-mcpu=cortex-m7', '-mthumb', '-mfpu=fpv5-d16', '-mfloat-abi=hard',
-                   '-O2', '-Wall', '-Wextra', '-Werror',
-                   '-I', (Join-Path $pkg 'trimmed_core\include'), '-I', $pkg,
-                   '-c', (Join-Path $pkg 'observation_replay/ins_replay.cpp'), '-o', $object)
-    $lines = @('# Cortex-M7 compile check', "# compiler: $ArmGxx",
-               "# command: `"$ArmGxx`" " + ($arguments -join ' '))
-    $output = & $ArmGxx @arguments 2>&1
-    $lines += "# exit: $LASTEXITCODE"
-    if ($output) { $lines += ($output | ForEach-Object { "  $_" }) }
-    if ($LASTEXITCODE -eq 0) {
+    $lines = @('# Cortex-M7 compile check', "# compiler: $ArmGxx")
+    $ok = $true
+    foreach ($source in $sources) {
+        $object = Join-Path $work ((Split-Path $source -Leaf) + '.o')
+        $arguments = @('-std=c++14', '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics',
+                       '-mcpu=cortex-m7', '-mthumb', '-mfpu=fpv5-d16', '-mfloat-abi=hard',
+                       '-O2', '-Wall', '-Wextra', '-Werror',
+                       '-I', (Join-Path $pkg 'trimmed_core\include'), '-I', $pkg,
+                       '-c', $source, '-o', $object)
+        $lines += "# command: `"$ArmGxx`" " + ($arguments -join ' ')
+        $output = & $ArmGxx @arguments 2>&1
+        $lines += "# exit: $LASTEXITCODE"
+        if ($output) { $lines += ($output | ForEach-Object { "  $_" }) }
+        if ($LASTEXITCODE -ne 0) { $ok = $false; continue }
         $bin = Split-Path $ArmGxx -Parent
         $lines += (& (Join-Path $bin 'arm-none-eabi-size.exe') $object 2>&1 | ForEach-Object { "  $_" })
         $symbols = & (Join-Path $bin 'arm-none-eabi-nm.exe') -u $object 2>&1
@@ -83,13 +104,17 @@ function Invoke-ArmCompile {
         $heap = $symbols | Select-String -Pattern 'malloc|free|operator new|__cxa_throw|_Unwind'
         $lines += '# heap/exception symbols: ' + $(if ($heap) { ($heap | ForEach-Object { $_.Line }) -join ', ' } else { 'none' })
     }
-    $lines += '# RESULT: ' + $(if ($LASTEXITCODE -eq 0) { 'PASS' } else { 'FAIL' })
+    $lines += '# RESULT: ' + $(if ($ok) { 'PASS' } else { 'FAIL' })
     $lines | Set-Content -Encoding UTF8 $log
-    Write-Host "ARM compile (m3): $(if ($LASTEXITCODE -eq 0) { 'PASS' } else { 'FAIL' })"
-    $script:results += [pscustomobject]@{ Test = 'arm_compile_m3'; Result = $(if ($LASTEXITCODE -eq 0) { 'PASS' } else { 'FAIL' }); Log = $log }
+    Write-Host "ARM compile (m3): $(if ($ok) { 'PASS' } else { 'FAIL' })"
+    $script:results += [pscustomobject]@{ Test = 'arm_compile_m3'; Result = $(if ($ok) { 'PASS' } else { 'FAIL' }); Log = $log }
 }
 
-Invoke-HostTest
+Invoke-HostTest -Name 'test_replay' -Source (Join-Path $PSScriptRoot 'test_replay.cpp')
+Invoke-HostTest -Name 'test_m3_bridge' -Source (Join-Path $PSScriptRoot 'test_m3_bridge.cpp') `
+    -Includes $contractIncludes `
+    -ExtraSources @((Join-Path $pkg 'observation_replay/ins_observation.cpp'))
+Invoke-HostTest -Name 'test_cov_decimation' -Source (Join-Path $PSScriptRoot 'test_cov_decimation.cpp')
 Invoke-ArmCompile
 
 $results | Format-Table -AutoSize | Out-String | Write-Host

@@ -244,12 +244,26 @@ Status fms_model_authorize_origin_reset(const ContractHeader *candidate,
   if(g_fms.flight.arm_state!=ARM_STATE_DISARMED || g_fms.permit.active ||
      !next_origin || g_fms.flight.origin_id==UINT32_MAX || next_origin!=g_fms.flight.origin_id+1)
     return STATUS_NOT_PERMITTED;
+  /* F4: freshness is the producer-declared header.valid_until_us (GNSS source
+   * budget 50 ms), not a private 20 ms event-age window: the observation is
+   * already backdated by the receiver Output Delay and serial transport. The
+   * header predicate also enforces publish<=now<valid_until and the source
+   * timestamp quality. The origin rebuild additionally keeps the UTC LOCKED
+   * 100 us uncertainty bound even though degraded aiding delivery allows 1 ms:
+   * this is a safety-critical frame initialization, not low-precision aiding. */
   if(!header_valid(candidate,now) || candidate->source_id!=SOURCE_GNSS ||
      candidate->frame_id!=FRAME_WGS84_GEODETIC || candidate->boot_id!=g_fms.clock.boot_id ||
-     candidate->time_epoch!=g_fms.clock.time_epoch || now-candidate->timestamp_sample_us>20000)
+     candidate->time_epoch!=g_fms.clock.time_epoch ||
+     candidate->event_time_uncertainty_us>GNSS_ORIGIN_MAX_UNCERTAINTY_US)
     return STATUS_STALE_DATA;
-  fms_fill_header(&g_fms,&out->header,MSG_ESTIMATOR_RESET_REQUEST,FRAME_LOCAL_NED,
-      candidate->timestamp_sample_us,20000);
+  {
+    /* The signed request must not outlive the candidate evidence: expire with
+     * the candidate's own TTL instead of an unrelated fixed 20 ms. */
+    const uint64_t ttl_us=candidate->valid_until_us>candidate->timestamp_sample_us
+        ? candidate->valid_until_us-candidate->timestamp_sample_us : 0u;
+    fms_fill_header(&g_fms,&out->header,MSG_ESTIMATOR_RESET_REQUEST,FRAME_LOCAL_NED,
+        candidate->timestamp_sample_us,ttl_us);
+  }
   if(out->header.valid_until_us>candidate->valid_until_us) out->header.valid_until_us=candidate->valid_until_us;
   out->reset_type=RESET_TYPE_ORIGIN_REBUILD;out->initial_source=RESET_SOURCE_GNSS_ASSISTED;
   out->requested_origin_id=next_origin;

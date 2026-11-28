@@ -11,6 +11,7 @@
 #define RT_IPC_CMD_SET_VLIMIT 3
 #define RT_EFULL 2
 #define RT_ETIMEOUT 3
+#define RT_EEMPTY 4
 #define HOST_MQ_STRIDE(size) ((((size) + RT_ALIGN_SIZE - 1u) & ~(RT_ALIGN_SIZE - 1u)) + sizeof(size_t))
 #define RT_MQ_BUF_SIZE(size, count) (HOST_MQ_STRIDE(size) * (count))
 

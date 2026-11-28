@@ -126,6 +126,7 @@ sources.extend(path for path in sorted((ROOT/'applications/tasks').rglob('*.c'))
                   (nor_enabled or path.parent.name != 'flash'))
 if nor_enabled:
     sources.append(ROOT/'middleware/storage/event_journal/event_journal.c')
+    sources.append(ROOT/'middleware/storage/calibration_journal/calibration_journal.c')
 if tuning_enabled:
     sources.append(ROOT/'middleware/param/parameter_store.c')
 if hil_enabled:

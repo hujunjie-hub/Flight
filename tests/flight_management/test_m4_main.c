@@ -9,6 +9,7 @@
 #include <string.h>
 #include <math.h>
 #include "ports/port_api.h"
+#include "contract_checks/algorithm_checks.h"
 #include "fms_interface.h"
 #include "fms_contract/fms_model.h"
 #include "flight_state_machine/fms_internal.h"
@@ -482,6 +483,68 @@ static void test_origin_reset_requires_disarmed(void)
   candidate.timestamp_quality = TIMESTAMP_QUALITY_HARDWARE_CAPTURED;
   CHECK(fms_authorize_origin_reset(&candidate, T_ORIGIN + 1u, &reset) ==
         STATUS_NOT_PERMITTED);
+  CHECK(fms_policy_stop() == STATUS_OK);
+}
+
+static void test_origin_reset_uses_gnss_validity_ttl(void)
+{
+  Fx fx;
+  ContractHeader candidate;
+  EstimatorResetRequest reset;
+  uint64_t clock_now;
+  uint64_t sample;
+
+  CHECK(fx_init(&fx));
+  CHECK(fx_step(&fx) == STATUS_OK); /* Bind the FMS clock and origin. */
+  clock_now = fx.now - STEP_US;
+
+  /* GNSS-ORIGIN-01 success path: a 25 ms old candidate whose header carries
+   * the 50 ms source TTL must be authorized. Before F3/F4 the FMS private
+   * 20 ms event-age gate rejected it even though the header was still valid. */
+  sample = clock_now - 25000u;
+  fill_header(&candidate, MSG_GNSS_SAMPLE, SOURCE_GNSS, sample + 6000u,
+              GNSS_EVENT_VALIDITY_US - 6000u, sample);
+  candidate.frame_id = FRAME_WGS84_GEODETIC;
+  candidate.timestamp_quality = TIMESTAMP_QUALITY_HARDWARE_CAPTURED;
+  candidate.event_time_uncertainty_us = 2u;
+  CHECK(candidate.valid_until_us == sample + GNSS_EVENT_VALIDITY_US);
+  CHECK(fms_authorize_origin_reset(&candidate, T_ORIGIN + 1u, &reset) == STATUS_OK);
+  CHECK(reset.reset_type == RESET_TYPE_ORIGIN_REBUILD);
+  CHECK(reset.initial_source == RESET_SOURCE_GNSS_ASSISTED);
+  CHECK(reset.requested_origin_id == T_ORIGIN + 1u);
+  /* The signed reset request must not outlive the candidate evidence. */
+  CHECK(reset.header.timestamp_sample_us == candidate.timestamp_sample_us);
+  CHECK(reset.header.valid_until_us > clock_now);
+  CHECK(reset.header.valid_until_us == candidate.valid_until_us);
+
+  /* Expired header: reject once now >= candidate.valid_until_us. */
+  fx.now = candidate.valid_until_us + 1000u;
+  CHECK(fx_step(&fx) == STATUS_OK);
+  clock_now = fx.now - STEP_US;
+  CHECK(clock_now >= candidate.valid_until_us);
+  CHECK(fms_authorize_origin_reset(&candidate, T_ORIGIN + 1u, &reset) == STATUS_STALE_DATA);
+
+  /* A degraded mapping timestamp may deliver GNSS aiding, but the origin
+   * rebuild keeps the 100 us UTC LOCKED bound: 101 us is rejected. */
+  sample = clock_now - 10000u;
+  fill_header(&candidate, MSG_GNSS_SAMPLE, SOURCE_GNSS, sample + 4000u,
+              GNSS_EVENT_VALIDITY_US - 4000u, sample);
+  candidate.frame_id = FRAME_WGS84_GEODETIC;
+  candidate.timestamp_quality = TIMESTAMP_QUALITY_HARDWARE_CAPTURED;
+  candidate.event_time_uncertainty_us = GNSS_ORIGIN_MAX_UNCERTAINTY_US + 1u;
+  CHECK(fms_authorize_origin_reset(&candidate, T_ORIGIN + 1u, &reset) == STATUS_STALE_DATA);
+  candidate.event_time_uncertainty_us = GNSS_ORIGIN_MAX_UNCERTAINTY_US;
+  CHECK(fms_authorize_origin_reset(&candidate, T_ORIGIN + 1u, &reset) == STATUS_OK);
+
+  /* Preconditions still fail closed: wrong source and wrong next origin. */
+  candidate.source_id = SOURCE_M4;
+  CHECK(fms_authorize_origin_reset(&candidate, T_ORIGIN + 1u, &reset) == STATUS_STALE_DATA);
+  candidate.source_id = SOURCE_GNSS;
+  CHECK(fms_authorize_origin_reset(&candidate, T_ORIGIN + 2u, &reset) == STATUS_NOT_PERMITTED);
+
+  /* The same authorization must not bypass the armed-state interlock. */
+  fx_arm(&fx);
+  CHECK(fms_authorize_origin_reset(&candidate, T_ORIGIN + 1u, &reset) == STATUS_NOT_PERMITTED);
   CHECK(fms_policy_stop() == STATUS_OK);
 }
 
@@ -1996,6 +2059,7 @@ int main(void)
     void (*fn)(void);
   } tests[] = {
     {"origin_reset_requires_disarmed", test_origin_reset_requires_disarmed},
+    {"origin_reset_uses_gnss_validity_ttl", test_origin_reset_uses_gnss_validity_ttl},
     {"ground_recovery_independent_evidence", test_ground_recovery_requires_independent_evidence},
     {"arm_requires_fresh_prearm_epoch", test_arm_requires_fresh_prearm_epoch},
     {"arm_rechecks_current_inputs", test_arm_rechecks_current_inputs},

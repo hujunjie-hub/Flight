@@ -16,6 +16,18 @@
 #include "kfgins/quad_models.hpp"
 #endif
 
+/* TEMPORARY DIAGNOSTIC (H723 M3 replay bring-up): why a resumable replay never
+ * reports done. [0] at target with allow_complete=false, [1] at target with
+ * allow_complete=true, [2] target-sequence mismatch, [3] unconsumed-journal
+ * mismatch, [4] step() calls, [5] checkpoint-save failures at completion,
+ * [6] IMU single steps, [7] observation applications. Removed with
+ * FLIGHT_M3_COST_PROBE. */
+#if defined(FLIGHT_M3_COST_PROBE)
+extern "C" {
+volatile long long m3_cursor_probe[8];
+}
+#endif
+
 namespace ins {
 namespace {
 
@@ -125,7 +137,7 @@ kfg::Status applyObservationWithTrace(kfg::QuadCore &core, const ObservationReco
 /* ------------------------------------------------------------------------- */
 
 InsHistory::InsHistory()
-    : imu_base_time_us_(0u), imu_head_(0u), imu_count_(0u), checkpoint_head_(0u),
+    : imu_base_time_us_(0u), imu_newest_time_us_(0u), imu_head_(0u), imu_count_(0u), checkpoint_head_(0u),
       checkpoint_count_(0u), journal_head_(0u), journal_count_(0u), journal_sequence_(0u) {
     std::memset(imu_, 0, sizeof(imu_));
     std::memset(checkpoints_, 0, sizeof(checkpoints_));
@@ -134,6 +146,7 @@ InsHistory::InsHistory()
 
 void InsHistory::reset() {
     imu_base_time_us_ = 0u;
+    imu_newest_time_us_ = 0u;
     imu_head_ = 0u;
     imu_count_ = 0u;
     checkpoint_head_ = 0u;
@@ -166,6 +179,7 @@ bool InsHistory::pushImu(std::uint64_t sample_time_us, const kfg::ImuIncrement &
     }
     target.dt_us = static_cast<std::uint32_t>(increment.dt * 1.0e6 + 0.5);
     target.sequence = sequence;
+    imu_newest_time_us_ = imu_count_ == 0u ? sample_time_us : imu_newest_time_us_ + target.dt_us;
 
     imu_head_ = (imu_head_ + 1u) % kImuSlots;
     if (imu_count_ < kImuSlots) {
@@ -207,6 +221,9 @@ const ImuSlot &InsHistory::imuSlot(std::uint32_t index) const {
 }
 
 std::uint64_t InsHistory::imuSampleTime(std::uint32_t index) const {
+    if (index + 1u == imu_count_) {
+        return imu_newest_time_us_;
+    }
     std::uint64_t time_us = imu_base_time_us_;
     for (std::uint32_t i = 0u; i < index; ++i) {
         const std::uint32_t slot = (imu_head_ + kImuSlots - imu_count_ + i + 1u) % kImuSlots;
@@ -243,7 +260,8 @@ bool InsHistory::hasObservation(const ObservationId &id, std::uint64_t sample_ti
 AcceptStatus InsHistory::acceptObservation(const ObservationRecord &observation,
                                            std::uint64_t arrival_us,
                                            std::uint32_t current_policy_epoch,
-                                           std::uint32_t current_mapping_epoch) {
+                                           std::uint32_t current_mapping_epoch,
+                                           std::uint32_t max_age_us) {
     (void)current_policy_epoch; /* policy is stored per record, not compared */
 
     if (observation.sample_time_us == 0u) {
@@ -252,7 +270,7 @@ AcceptStatus InsHistory::acceptObservation(const ObservationRecord &observation,
     if (arrival_us < observation.sample_time_us) {
         return AcceptStatus::kTooOld; /* mapped epoch in the future is invalid */
     }
-    if ((arrival_us - observation.sample_time_us) > kMaxObservationAgeUs) {
+    if ((arrival_us - observation.sample_time_us) > max_age_us) {
         return AcceptStatus::kTooOld;
     }
     /* A GNSS observation mapped through a superseded mapping cannot be placed
@@ -326,15 +344,55 @@ void InsHistory::retireJournal() {
     journal_head_=(journal_head_+kJournalSlots-journal_count_+count)%kJournalSlots;
     journal_count_=count;
 }
-bool InsHistory::nearestImuTime(std::uint64_t raw,std::uint64_t *boundary) const {
-    if(!boundary||!imu_count_)return false;
-    std::uint64_t t=imu_base_time_us_,distance=UINT64_MAX,best=0;
-    for(std::uint32_t i=0;i<imu_count_;++i){
-        const auto d=t>raw?t-raw:raw-t;
-        if(d<distance){distance=d;best=t;}
-        if(i+1u<imu_count_)t+=imuSlot(i+1u).dt_us;
+void InsHistory::discardJournalFrom(std::uint32_t first_sequence) {
+    while (journal_count_ != 0u) {
+        const auto slot = (journal_head_ + kJournalSlots - 1u) % kJournalSlots;
+        if (journal_[slot].journal_sequence - first_sequence >= 0x80000000u)
+            break;
+        journal_head_ = slot;
+        --journal_count_;
     }
-    *boundary=best;return distance<=550u;
+    /* Keep the next sequence monotonic even when a pending replay is dropped. */
+}
+bool InsHistory::nextImuAfter(std::uint64_t time_us, std::uint32_t *index,
+                             std::uint64_t *sample_time_us) const {
+    if (!index || !sample_time_us || !imu_count_ || time_us >= imu_newest_time_us_)
+        return false;
+    if (time_us < imu_base_time_us_) {
+        *index = 0;
+        *sample_time_us = imu_base_time_us_;
+        return true;
+    }
+    /* Measurements enter at most 20 ms late. Start near the live end so a
+     * full ring costs only the elapsed replay interval to search. */
+    std::uint32_t slot = imu_count_ - 1u;
+    auto sample = imu_newest_time_us_;
+    while (slot > 0u) {
+        const auto previous = sample - imuSlot(slot).dt_us;
+        if (previous <= time_us)
+            break;
+        sample = previous;
+        --slot;
+    }
+    *index = slot;
+    *sample_time_us = sample;
+    return true;
+}
+bool InsHistory::nearestImuTime(std::uint64_t raw, std::uint64_t *boundary) const {
+    if (!boundary || !imu_count_)
+        return false;
+    std::uint32_t next_index = 0;
+    auto next_time = imu_newest_time_us_;
+    if (!nextImuAfter(raw, &next_index, &next_time))
+        next_index = 0;
+    if (next_index > 0u) {
+        const auto previous = next_time - imuSlot(next_index).dt_us;
+        if (raw - previous <= next_time - raw)
+            next_time = previous;
+    }
+    *boundary = next_time;
+    const auto distance = next_time > raw ? next_time - raw : raw - next_time;
+    return distance <= 550u;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -463,6 +521,14 @@ kfg::Status ReplayEngine::replay(const InsHistory &history, std::uint32_t checkp
     if (last_sequence != target_imu_sequence || next_observation != count) {
         return kfg::kErrTimeDiscontinuity;
     }
+    /* CR covariance decimation: a candidate is only replayable if it lands on a
+     * covariance boundary. A mid-interval target would need the accumulator
+     * phase and the interval start state, which are not in the checkpoint
+     * schema, so refuse it instead of emitting a snapshot whose restored shadow
+     * would re-group the covariance intervals. */
+    if (!shadow.atCovarianceBoundary()) {
+        return kfg::kErrTimeDiscontinuity;
+    }
 
     status = shadow.saveCheckpoint(&candidate->checkpoint, base_fusion_revision, base.origin_id,
                                    base.state_epoch, target_time_us, target_imu_sequence);
@@ -492,11 +558,13 @@ kfg::Status ReplayCursor::begin(const InsHistory &h, std::uint32_t index,
     for(auto &evaluation:latest_evaluation_) evaluation=ObservationEvaluation{};
     probe_count_=probe_count;
     for(unsigned i=0;i<probe_count;++i) probes_[i]=probes[i];
+    const auto imu_count=h.imuCount();
+    const auto imu_end=imu_count ? h.imuSampleTime(imu_count-1u) : 0u;
     for(std::uint32_t i=0;i<h.journalCount()+probe_count;++i) {
         unsigned slot=i<h.journalCount() ? i : kJournalSlots+i-h.journalCount();
         const auto &r=record(h,slot);
         if(r.sample_time_us<=base_time_) continue;
-        if(!h.imuCount() || r.sample_time_us>h.imuSampleTime(h.imuCount()-1))
+        if(!imu_count || r.sample_time_us>imu_end)
             return kfg::kErrTimeDiscontinuity;
         std::uint64_t endpoint=0;
         if(!h.nearestImuTime(r.sample_time_us,&endpoint) || endpoint<=base_time_)
@@ -512,12 +580,60 @@ kfg::Status ReplayCursor::begin(const InsHistory &h, std::uint32_t index,
 }
 kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
                                std::uint32_t target_sequence,kfg::QuadCore &shadow,
-                               ReplayCandidate *out,bool *done) {
+                               ReplayCandidate *out,bool *done,bool allow_complete) {
     if(!active_ || !out || !done) return kfg::kErrArgument;
     *done=false;
-    if(watermark_!=h.journalHighWatermark() || target<time_) return kfg::kErrTimeDiscontinuity;
+#if defined(FLIGHT_M3_COST_PROBE)
+    ++m3_cursor_probe[4];
+#endif
+    if(target<time_) return kfg::kErrTimeDiscontinuity;
+    /* Spec 05 §5.3 step 4: observations that arrive while the replay is in
+     * flight must be merged into the candidate, not silently dropped. The
+     * active cursor therefore absorbs new journal records whose quantized IMU
+     * endpoint is still in the future; an observation whose epoch has already
+     * been replayed invalidates the candidate (the caller restarts). Probe
+     * cursors keep the conservative cancel-on-insert behaviour: a probe is a
+     * shadow-only diagnostic and must not change the active chain. */
+    if(watermark_!=h.journalHighWatermark()) {
+        if(probe_count_!=0) {
+            /* A probe carries its own pinned records; active journal insertions
+             * must not restart it, otherwise a continuous observation stream
+             * prevents every degraded-source recovery evaluation from ever
+             * completing (H723 2026-11-28). */
+            watermark_=h.journalHighWatermark();
+        } else {
+        const std::uint32_t high=h.journalHighWatermark();
+        for(std::uint32_t i=0;i<h.journalCount();++i) {
+            const ObservationRecord &r=h.journal(i);
+            if(r.journal_sequence < watermark_ || r.journal_sequence >= high) continue;
+            if(r.sample_time_us<=base_time_) return kfg::kErrTimeDiscontinuity;
+            std::uint64_t endpoint=0;
+            if(!h.nearestImuTime(r.sample_time_us,&endpoint) || endpoint<=base_time_)
+                return kfg::kErrTimeDiscontinuity;
+            if(endpoint<=time_) return kfg::kErrTimeDiscontinuity;
+            /* Observations beyond this candidate's target stay in the journal
+             * for the next replay; they are not part of the current candidate. */
+            if(endpoint>target) continue;
+            /* Insert (slot, endpoint) keeping ascending (endpoint, order) order. */
+            std::uint32_t pos=count_;
+            while(pos>0u && (quantized_[pos-1u]>endpoint ||
+                  (quantized_[pos-1u]==endpoint && observationLess(r,record(h,order_[pos-1u]))))) {
+                order_[pos]=order_[pos-1u];
+                quantized_[pos]=quantized_[pos-1u];
+                --pos;
+            }
+            order_[pos]=i;
+            quantized_[pos]=endpoint;
+            ++count_;
+        }
+        watermark_=high;
+        }
+    }
     if(next_<count_ && quantized_[next_]<=time_) {
         if(quantized_[next_]!=time_ || !increment_.dt) return kfg::kErrTimeDiscontinuity;
+#if defined(FLIGHT_M3_COST_PROBE)
+        ++m3_cursor_probe[7];
+#endif
         auto observation=record(h,order_[next_]);
         if(observation.id.kind==ObservationKind::kGnssVelocity)
             for(unsigned axis=0;axis<3;++axis)
@@ -539,9 +655,37 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
         ++next_; return kfg::kOk;
     }
     if(time_==target) {
-        if(sequence_!=target_sequence || next_!=count_) return kfg::kErrTimeDiscontinuity;
+        if(!allow_complete) {
+#if defined(FLIGHT_M3_COST_PROBE)
+            ++m3_cursor_probe[0];
+#endif
+            return kfg::kOk; /* stay resumable until a legal boundary */
+        }
+#if defined(FLIGHT_M3_COST_PROBE)
+        ++m3_cursor_probe[1];
+#endif
+        if(sequence_!=target_sequence || next_!=count_) {
+#if defined(FLIGHT_M3_COST_PROBE)
+            if(sequence_!=target_sequence) ++m3_cursor_probe[2];
+            if(next_!=count_) ++m3_cursor_probe[3];
+#endif
+            return kfg::kErrTimeDiscontinuity;
+        }
+        /* CR covariance decimation: only a covariance boundary yields a
+         * replayable checkpoint (see ReplayEngine::replay). */
+        if(!shadow.atCovarianceBoundary()) {
+#if defined(FLIGHT_M3_COST_PROBE)
+            ++m3_cursor_probe[5];
+#endif
+            return kfg::kErrTimeDiscontinuity;
+        }
         auto result=shadow.saveCheckpoint(&out->checkpoint,revision_,origin_,state_,time_,sequence_);
-        if(result!=kfg::kOk) return result;
+        if(result!=kfg::kOk) {
+#if defined(FLIGHT_M3_COST_PROBE)
+            ++m3_cursor_probe[5];
+#endif
+            return result;
+        }
         out->base_fusion_revision=revision_; out->journal_high_watermark=watermark_;
         out->applied_observations=applied_; out->target_imu_sequence=sequence_;
         std::memcpy(out->accepted_sample_time_us,accepted_,sizeof(accepted_));
@@ -551,19 +695,20 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
     }
     /* Search by physical epoch each slice; the IMU ring may advance between
      * calls, so a saved logical ring index would silently select a new slot. */
-    for(std::uint32_t i=0;i<h.imuCount();++i) {
-        auto t=h.imuSampleTime(i);
-        if(t<=time_) continue;
-        const auto &s=h.imuSlot(i);
-        if(t>target || t-time_!=s.dt_us) return kfg::kErrTimeDiscontinuity;
-        increment_.dt=s.dt_us*1e-6;
-        increment_.dtheta=kfg::vec3(s.dtheta[0],s.dtheta[1],s.dtheta[2]);
-        increment_.dvel=kfg::vec3(s.dvel[0],s.dvel[1],s.dvel[2]);
-        auto result=shadow.propagate(increment_);
-        if(result!=kfg::kOk) return result;
-        time_=t; sequence_=s.sequence; return kfg::kOk;
-    }
-    return kfg::kErrTimeDiscontinuity;
+    std::uint32_t index=0;
+    std::uint64_t t=0;
+    if(!h.nextImuAfter(time_,&index,&t)) return kfg::kErrTimeDiscontinuity;
+    const auto &s=h.imuSlot(index);
+    if(t>target || t-time_!=s.dt_us) return kfg::kErrTimeDiscontinuity;
+    increment_.dt=s.dt_us*1e-6;
+    increment_.dtheta=kfg::vec3(s.dtheta[0],s.dtheta[1],s.dtheta[2]);
+    increment_.dvel=kfg::vec3(s.dvel[0],s.dvel[1],s.dvel[2]);
+    auto result=shadow.propagate(increment_);
+    if(result!=kfg::kOk) return result;
+#if defined(FLIGHT_M3_COST_PROBE)
+    ++m3_cursor_probe[6];
+#endif
+    time_=t; sequence_=s.sequence; return kfg::kOk;
 }
 
 kfg::Status ReplayEngine::commit(kfg::QuadCore &active, const ReplayCandidate &candidate,
@@ -572,9 +717,10 @@ kfg::Status ReplayEngine::commit(kfg::QuadCore &active, const ReplayCandidate &c
     if (candidate.shadow_only || candidate.base_fusion_revision != current_fusion_revision) {
         return kfg::kErrArgument; /* stale candidate: a newer commit happened */
     }
-    if (candidate.target_imu_sequence != last_imu_sequence) {
-        return kfg::kErrTimeDiscontinuity; /* not at the last completed boundary */
-    }
+    /* Spec 05 §5.3 step 4: the candidate targets a completed boundary that may
+     * be behind the newest IMU. The caller propagates the active core forward
+     * from that boundary before the next publish, so no rewind can escape. */
+    (void)last_imu_sequence;
     return active.restoreCheckpoint(candidate.checkpoint);
 }
 

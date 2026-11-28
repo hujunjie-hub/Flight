@@ -51,6 +51,32 @@ typedef struct {
   uint32_t time_epoch;
 } RuntimeEvent;
 Status runtime_get_sensor_health(unsigned index,RuntimeSensorHealth *out);
+/* Derived sensor-quality metrics published in FCU_SENSOR_METRICS. Fields whose
+ * validity bit is clear are not computed on this product revision. */
+typedef struct {
+  uint64_t updated_us;
+  uint32_t validity_mask;             /* runtime.h RUNTIME_METRIC_* bits */
+  float attitude_error_deg;           /* estimator attitude 1-sigma magnitude */
+  float gyro_bias_stability_dps;      /* stationary gyro variance */
+  float mag_interference_gauss;       /* |B| deviation from the boot reference */
+  float baro_drift_m_per_min;         /* baro-vs-INS vertical drift */
+  float vibration_rms_g;              /* high-pass specific-force RMS */
+  uint8_t gnss_visibility_mask;
+  uint8_t gps_sats, beidou_sats, galileo_sats, other_sats;
+} RuntimeSensorMetrics;
+#define RUNTIME_METRIC_GYRO_STABILITY (1u << 0)
+#define RUNTIME_METRIC_MAG_INTERFERENCE (1u << 1)
+#define RUNTIME_METRIC_BARO_DRIFT (1u << 2)
+#define RUNTIME_METRIC_VIBRATION (1u << 3)
+#define RUNTIME_METRIC_GNSS_CONSTELLATIONS (1u << 4)
+#define RUNTIME_METRIC_ATTITUDE_ERROR (1u << 5)
+#define RUNTIME_METRIC_ALL_BITS 0x3Fu
+Status runtime_get_sensor_metrics(RuntimeSensorMetrics *out);
+/* Replaces sensor-owner validity and leaves the SIL constellation sample intact. */
+void runtime_merge_sensor_metrics(const RuntimeSensorMetrics *metrics);
+/* SIL scenario hook: the simulator splits its synthetic satellite count. */
+void runtime_update_gnss_constellations(uint8_t visibility_mask,uint8_t gps,uint8_t beidou,
+                                        uint8_t galileo,uint8_t other,uint64_t now_us);
 Status runtime_get_control(ControlCapability *cap,ControlHealth *health,ActuatorDemand *demand,
     uint32_t *reference_id);
 Status runtime_take_event(RuntimeEvent *event);

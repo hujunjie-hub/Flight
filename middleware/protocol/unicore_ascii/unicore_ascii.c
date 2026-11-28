@@ -4,6 +4,7 @@
 #include "unicore_ascii/unicore_ascii.h"
 #include "base_types/common_base.h"
 #include <math.h>
+#include <stddef.h>
 #include <string.h>
 static uint32_t crc32(const char *p,size_t n) {
   uint32_t c=0; unsigned b;
@@ -74,29 +75,69 @@ static int utc_date(char **f,uint64_t *ns) {
   if(days<0) return 0;
   *ns=((uint64_t)days*86400000u+hh*3600000u+mm*60000u+ms)*1000000u; return 1;
 }
+static int hex_digit(char value) {
+  if(value>='0' && value<='9') return value-'0';
+  if(value>='a' && value<='f') return value-'a'+10;
+  if(value>='A' && value<='F') return value-'A'+10;
+  return -1;
+}
+static int decode_pps_config(const char *line,UnicoreAsciiMessage *out) {
+  static const char prefix[]="$CONFIG,PPS,";
+  static const char mode[]="CONFIG PPS ENABLE GPS POSITIVE ";
+  static const char timing[]=" 1000 0 0";
+  if(strncmp(line,prefix,sizeof(prefix)-1u)) return 0;
+  const char *config=line+sizeof(prefix)-1u;
+  const char *star=strchr(config,'*');
+  if(!star || strlen(star+1)!=2u) return -1;
+  const int high=hex_digit(star[1]), low=hex_digit(star[2]);
+  if(high<0 || low<0) return -1;
+  unsigned checksum=0;
+  /* Unicore CONFIG replies include the leading dollar in the XOR. */
+  for(const char *p=line;p<star;++p) checksum^=(uint8_t)*p;
+  if(checksum!=(unsigned)((high<<4)|low)) return -2;
+  memset(out,0,sizeof(*out));
+  out->kind=UNICORE_ASCII_PPS_CONFIGURATION;
+  if(strncmp(config,mode,sizeof(mode)-1u)==0) {
+    const char *p=config+sizeof(mode)-1u;
+    uint32_t width=0;
+    for(unsigned n=0;n<6u && *p>='0' && *p<='9';++n,++p)
+      width=width*10u+(uint32_t)(*p-'0');
+    out->pps_configuration_valid=width>0u && star-p==(ptrdiff_t)(sizeof(timing)-1u) &&
+        memcmp(p,timing,sizeof(timing)-1u)==0;
+  }
+  return 1;
+}
 static int decode(char *line,UnicoreAsciiMessage *out) {
   char *star=strchr(line,'*'),*semi; char *h[12],*f[40];
   unsigned hn,fn; uint32_t week,ms,delay,expected=0;
   double x[7]; unsigned i;
+  if(line[0]=='$') return decode_pps_config(line,out);
   if(!star || strlen(star+1)!=8) return -1;
-  for(i=0;i<8;++i) if(!((star[1+i]>='0' && star[1+i]<='9') ||
-      (star[1+i]>='a' && star[1+i]<='f') || (star[1+i]>='A' && star[1+i]<='F'))) return -1;
   for(i=0;i<8;++i) {
-    char digit=star[1+i];
-    expected=(expected<<4)|(uint32_t)(digit<='9' ? digit-'0' : ((digit|32)-'a'+10));
+    const int digit=hex_digit(star[1+i]);
+    if(digit<0) return -1;
+    expected=(expected<<4)|(uint32_t)digit;
   }
   if(crc32(line+1,(size_t)(star-line-1))!=expected) return -2;
   *star=0; semi=strchr(line,';'); if(!semi) return -1; *semi++=0;
   hn=split(line+1,h,12); fn=split(semi,f,40);
-  if(hn!=10 || !fn || strcmp(h[2],"GPS") || strcmp(h[3],"FINE") ||
+  if(hn!=10 || !fn || strcmp(h[2],"GPS") ||
      !integer(h[4],8191,&week) || !integer(h[5],604799999,&ms) ||
      !integer(h[9],65535,&delay)) return -1;
   memset(out,0,sizeof(*out));
   out->gps_time_ns=((uint64_t)week*604800000u+ms)*1000000u;
   out->output_delay_ms=(uint16_t)delay;
+  const int fine = !strcmp(h[3],"FINE");
   if(!strcmp(h[0],"BESTNAVA")) {
     UnicorePvt *p=&out->pvt; uint32_t sat; double undulation,latency,hs,track,vs,vstd,hstd;
-    if(fn!=30 || !number(f[2],&p->latitude_deg) || !number(f[3],&p->longitude_deg) ||
+    if(fn!=30) return -1;
+    /* A structurally valid log without a computed solution is not malformed:
+     * it proves the receiver link and log request work while indoor/no-fix.
+     * Publish an empty PVT (valid_flags = 0) instead of dropping the frame. */
+    if(!fine || strcmp(f[0],"SOL_COMPUTED")) {
+      out->kind=UNICORE_ASCII_BESTNAV; return 2;
+    }
+    if(!number(f[2],&p->latitude_deg) || !number(f[3],&p->longitude_deg) ||
        !number(f[4],&p->altitude_m) || !number(f[5],&undulation) || strcmp(f[6],"WGS84") ||
        !number(f[7],&x[0]) || !number(f[8],&x[1]) || !number(f[9],&x[2]) ||
        !integer(f[14],255,&sat) || !number(f[23],&latency) || !number(f[25],&hs) ||
@@ -104,7 +145,7 @@ static int decode(char *line,UnicoreAsciiMessage *out) {
     p->altitude_msl_m=p->altitude_m;
     p->altitude_m+=undulation; /* MSL + geoid undulation = ellipsoid height. */
     p->fix_type=(uint8_t)fix(f[1]); p->satellites=(uint8_t)sat;
-    if(!strcmp(f[0],"SOL_COMPUTED") && p->fix_type!=GNSS_FIX_NONE) {
+    if(p->fix_type!=GNSS_FIX_NONE) {
       p->valid_flags|=UNICORE_PVT_POSITION_VALID;
       if(x[0]>0 && x[1]>0 && x[2]>0) {
         p->valid_flags|=UNICORE_PVT_POSITION_COV_VALID;
@@ -128,8 +169,13 @@ static int decode(char *line,UnicoreAsciiMessage *out) {
   }
   if(!strcmp(h[0],"RECTIMEA")) {
     double offset,std,utc_offset;
-    if(fn!=11 || strcmp(f[0],"VALID") || strcmp(f[10],"VALID") ||
-       !number(f[1],&offset) || !number(f[2],&std) || std<0 ||
+    if(fn!=11) return -1;
+    if(!fine || strcmp(f[0],"VALID") || strcmp(f[10],"VALID")) {
+      /* No valid clock/time solution yet: keep the log as "no solution" so the
+       * link stays observable instead of flooding malformed_frames. */
+      out->kind=UNICORE_ASCII_RECTIME; return 2;
+    }
+    if(!number(f[1],&offset) || fabs(offset)>=.001 || !number(f[2],&std) || std<0 ||
        !number(f[3],&utc_offset) || fabs(utc_offset)>100 ||
        !utc_date(f,&out->utc_time_ns) || ms%1000 || out->utc_time_ns%1000000000u) return -1;
     {
@@ -141,9 +187,11 @@ static int decode(char *line,UnicoreAsciiMessage *out) {
        * or an offset large enough to overflow subsequent signed arithmetic. */
       if(fabs((double)separation-(utc_offset+offset)*1e9)>1000000.0) return -1;
     }
-    /* Conservative receiver model bound, not a zero-uncertainty UTC claim. */
-    x[0]=(fabs(offset)+3*std)*1e9+1000;
+    /* The calendar identifies the GPS-grid PPS epoch. Offset is the measured
+     * receiver-clock correction. Offset std describes the remaining error. */
+    x[0]=3*std*1e9+1000;
     if(x[0]>1000000000) return -1;
+    out->receiver_clock_offset_ns=(int32_t)round(offset*1e9);
     out->receiver_accuracy_ns=(uint32_t)ceil(x[0]); out->kind=UNICORE_ASCII_RECTIME; return 1;
   }
   return 0;
@@ -151,13 +199,14 @@ static int decode(char *line,UnicoreAsciiMessage *out) {
 int unicore_ascii_feed(UnicoreAsciiParser *p,uint8_t b,UnicoreAsciiMessage *out) {
   int r;
   if(!p || !out) return -1;
-  if(b=='#') { p->collecting=1; p->length=0; }
+  if(b=='#' || b=='$') { p->collecting=1; p->length=0; }
   if(!p->collecting) return 0;
   if(b=='\r') return 0;
   if(b=='\n') {
     p->line[p->length]=0; p->collecting=0;
     r=decode(p->line,out);
-    if(r==1) p->valid_frames++; else if(r==-2) p->crc_errors++; else if(r<0) p->malformed_frames++;
+    if(r==1) p->valid_frames++; else if(r==2) p->no_solution_frames++;
+    else if(r==-2) p->crc_errors++; else if(r<0) p->malformed_frames++;
     return r;
   }
   if(p->length>=UNICORE_ASCII_LINE_CAPACITY-1) { p->collecting=0; p->overflows++; return -1; }

@@ -1,5 +1,5 @@
 /*
- * Application task inventory: one descriptor per task file.
+ * Application task descriptors and scheduling constants.
  *
  * This layer owns only RT-Thread thread stacks, priorities and periods. Every
  * application scheduling detail stays here. Each task owns its cycle.
@@ -24,6 +24,7 @@ typedef struct {
 #define TASK_MPC_PRIORITY 13u
 #define TASK_SIM_PRIORITY 17u
 #define TASK_COMMUNICATION_PRIORITY 18u
+#define TASK_SLOW_SENSOR_PRIORITY 19u
 #define TASK_SUPERVISOR_PRIORITY 20u
 #define TASK_LOGGER_PRIORITY 24u
 #define TASK_FLASH_PRIORITY 25u
@@ -45,6 +46,10 @@ extern const TaskDescriptor task_mpc;
 extern const TaskDescriptor task_actuator;
 extern const TaskDescriptor task_sim;
 extern const TaskDescriptor task_communication;
+#if !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+extern const TaskDescriptor task_barometer;
+extern const TaskDescriptor task_magnetometer;
+#endif
 extern const TaskDescriptor task_supervisor;
 #ifdef FLIGHT_LOGGER_ENABLE
 extern const TaskDescriptor task_logger;

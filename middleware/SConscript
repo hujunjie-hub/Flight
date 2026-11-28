@@ -16,6 +16,8 @@ modules = [
     ('Communication', 'FLIGHT_RUNTIME_ENABLE', 'communication/telemetry_link', ['telemetry_link.c']),
     ('ParameterStore', 'FLIGHT_RUNTIME_ENABLE', 'param', ['parameter_store.c']),
     ('EventJournal', 'FLIGHT_NOR_LOG_ENABLE', 'storage/event_journal', ['event_journal.c']),
+    ('CalibrationJournal', 'FLIGHT_NOR_LOG_ENABLE', 'storage/calibration_journal',
+     ['calibration_journal.c']),
     ('SimulationLink', 'FLIGHT_SIM_LINK', 'communication/sim', ['hil_link.c']),
     ('MavlinkProtocol', 'FLIGHT_RUNTIME_ENABLE', 'protocol/mavlink', ['mavlink_frame.c', 'mavlink_action.c', 'mavlink_rtcm.c']),
     ('MavlinkHilProtocol', 'FLIGHT_SIM_LINK', 'protocol/mavlink', ['mavlink_hil.c']),
@@ -38,8 +40,11 @@ modules = [
 group = []
 for name, dependency, directory, filenames in modules:
     sources = [os.path.join(directory, filename) for filename in filenames]
+    # TEMPORARY H723 bring-up time probe (see sensor_imu.c); opt-in only.
+    probe = (' -DFLIGHT_M3_COST_PROBE'
+             if name == 'SensorAcquisition' and os.environ.get('FLIGHT_M3_COST_PROBE') else '')
     group.extend(DefineGroup(name, sources, depend=[dependency], CPPPATH=paths,
-        LOCAL_CFLAGS=' -std=c99 -fno-short-enums',
+        LOCAL_CFLAGS=' -std=c99 -fno-short-enums' + probe,
         LIBS=['m']))
 
 group.extend(SConscript('model/SConscript'))

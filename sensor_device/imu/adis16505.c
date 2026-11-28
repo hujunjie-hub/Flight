@@ -51,7 +51,7 @@ Adis16505Encoding adis16505_default_encoding(void)
         .extended = true,
         .gyro_lsb_per_dps = 2621440.0,
         .accel_lsb_per_mps2 = 26756268.0,
-        .temp_lsb_per_c = 10.0,
+        .temp_lsb_per_c = 0.1, /* TEMP_OUT is 0.1 degree Celsius per LSB. */
     };
 }
 
@@ -173,6 +173,7 @@ static volatile uint8_t g_inflight;
 static uint8_t g_ready;
 static uint8_t g_opened;
 static struct imu_stats g_stats;
+static volatile uint32_t g_capture_errors;
 
 static int timebase_now(uint64_t *ticks)
 {
@@ -263,19 +264,23 @@ static void imu_capture(const struct timebase_capture *capture)
         return;
     }
     slot = g_head & (IMU_SLOTS - 1u);
-    g_inflight = 1u;
     memset(&g_meta[slot], 0, sizeof(g_meta[slot]));
     g_meta[slot].capture = *capture;
     if (!timebase_now(&now))
     {
         g_meta[slot].start = now;
     }
+    /* Publish the slot metadata before the in-flight flag: the ingest thread
+     * may observe g_inflight as soon as this ISR returns, and must never read a
+     * zero start time and mistake a fresh transfer for a timeout. */
+    __DMB();
+    g_inflight = 1u;
     IMU_CHIP_SELECT_PORT->BSRR = (uint32_t)IMU_CHIP_SELECT_MASK << 16;
     if (stm32_spi1_isr_submit_prearmed(g_imu_tx, g_imu_rx[slot], IMU_TRANSFER_WORDS) != RT_EOK)
     {
         IMU_CHIP_SELECT_PORT->BSRR = IMU_CHIP_SELECT_MASK;
         g_inflight = 0u;
-        g_stats.errors++;
+        g_capture_errors++;
         g_stats.dropped++;
     }
 }
@@ -356,9 +361,10 @@ static void imu_ingest(void *parameter)
         if (g_opened && g_inflight)
         {
             uint64_t now;
-            uint64_t start = g_meta[g_head & (IMU_SLOTS - 1u)].start;
-            uint32_t expected_head = g_head;
-            if (!timebase_now(&now) && now - start > (uint64_t)g_tick_hz / 1000u)
+            const uint32_t expected_head = g_head;
+            const uint64_t start = g_meta[expected_head & (IMU_SLOTS - 1u)].start;
+            if (start != 0u && !timebase_now(&now) &&
+                now - start > (uint64_t)g_tick_hz / 1000u)
             {
                 (void)imu_set_capture(NULL);
                 /* A completion may have preempted the timeout check. Do not
@@ -475,6 +481,7 @@ static rt_err_t imu_init(rt_device_t dev)
     g_sample_head = 0u;
     g_sample_tail = 0u;
     g_inflight = 0u;
+    g_capture_errors = 0u;
     memset(&g_stats, 0, sizeof(g_stats));
 
     if (rt_thread_init(&g_imu_thread, "imu_ingest", imu_ingest, 0, g_imu_stack,
@@ -559,12 +566,18 @@ static rt_err_t imu_control(rt_device_t dev, int cmd, void *args)
     switch (cmd)
     {
     case IMU_CTRL_GET_STATS:
+    {
         if (!args)
         {
             return -RT_EINVAL;
         }
-        *(struct imu_stats *)args = g_stats;
+        rt_base_t level = rt_hw_interrupt_disable();
+        struct imu_stats stats = g_stats;
+        stats.errors += g_capture_errors;
+        rt_hw_interrupt_enable(level);
+        *(struct imu_stats *)args = stats;
         return RT_EOK;
+    }
     default:
         return -RT_ENOSYS;
     }

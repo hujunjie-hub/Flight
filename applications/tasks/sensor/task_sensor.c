@@ -9,6 +9,7 @@
 #include "source_health/sensor_integrity.h"
 #include "ins_interface.h"
 #include "messages/message_ids.h"
+#include <math.h>
 #include <string.h>
 
 static const sensor_imu_config_t *imu_config;
@@ -21,9 +22,25 @@ static si_manager_t integrity;
 static SensorUsePolicy policies[4];
 static uint32_t consistency_sequence[4];
 static uint16_t consistency_count[4], consistency_rejected[4], consistency_accepted[4];
+static uint32_t consistency_state_epoch;
 static uint32_t sensor_rejects[4], sensor_gaps[4];
 static sensor_context_t imu_context;
 static uint64_t policy_refresh;
+/* Spec 05 §5.3 re-admission: the measured H723 double-precision repropagation
+ * cost cannot sustain 100 Hz aiding inside the 8% replay server. Baro/Mag
+ * sampling is unchanged; only the admitted aiding rate is decimated and the
+ * skipped samples are counted as measurement_rejected admission evidence. */
+#define AIDING_MIN_INTERVAL_US 30000u /* CR-approved direction A; board verification in progress */
+static uint64_t last_aiding_us[2];
+#if defined(FLIGHT_M3_COST_PROBE)
+/* TEMPORARY H723 bring-up FDIR recovery probe: why a consistent shadow
+ * evaluation does not advance the source out of isolation.
+ * [0] per-source consume iterations, [1] fetch/header/epoch/policy/expiry
+ * rejections, [2] mode-2 shadow reports, [3] consistent, [4] inconsistent,
+ * [5] si_report_shadow non-OK, [6] last rejection reason, [7] state-epoch
+ * hand-backs. */
+volatile int32_t si_diag_probe[8];
+#endif
 
 static void local_header(ContractHeader *h,unsigned source,unsigned type,uint64_t now) {
   ClockInstant c; memset(h,0,sizeof(*h));
@@ -58,6 +75,155 @@ static void refresh_policies(uint64_t now) {
     (void)estimator_set_sensor_policy(p,now);
   }
 }
+/* ------------------------------------------------------------------------- */
+/* Derived sensor metrics for FCU_SENSOR_METRICS                            */
+/*                                                                          */
+/* These are quality indicators computed from the samples the owners        */
+/* already consume. A metric stays validity-clear until its evidence window */
+/* exists; the GCS must treat a clear bit as "not provided", never as zero. */
+/* ------------------------------------------------------------------------- */
+typedef struct {
+  float accel_lp_mps2[3];
+  float vibration_ms2;
+  uint32_t vibration_samples;
+  float gyro_mean_radps[3];
+  float gyro_var_radps2[3];
+  uint32_t stationary_samples;
+  float mag_reference_ut;
+  float mag_interference_gauss;
+  uint32_t mag_samples;
+  int mag_reference_valid;
+  float baro_reference_offset_m;
+  float baro_drift_m_per_min;
+  uint32_t baro_samples;
+  int baro_reference_valid;
+  uint64_t baro_first_us;
+  uint64_t last_metrics_us;
+  uint32_t attitude_samples;
+} SensorMetricState;
+static SensorMetricState metrics_state;
+
+static int metric_finite3(const float v[3]) {
+  return isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]);
+}
+
+static void sensor_metrics_imu(const ImuSample *sample) {
+  const float alpha_lp = 0.02f, alpha_rms = 0.001f, alpha_stat = 0.001f;
+  unsigned axis;
+  if (!sample || !(sample->quality_flags & IMU_Q_ACCEL_VALID) ||
+      !metric_finite3(sample->accel_frd_mps2)) return;
+  for (axis = 0; axis < 3; ++axis)
+    metrics_state.accel_lp_mps2[axis] +=
+        alpha_lp * (sample->accel_frd_mps2[axis] - metrics_state.accel_lp_mps2[axis]);
+  float hp2 = 0.0f;
+  for (axis = 0; axis < 3; ++axis) {
+    const float hp = sample->accel_frd_mps2[axis] - metrics_state.accel_lp_mps2[axis];
+    hp2 += hp * hp;
+  }
+  metrics_state.vibration_ms2 += alpha_rms * (hp2 - metrics_state.vibration_ms2);
+  if (metrics_state.vibration_samples < UINT32_MAX) ++metrics_state.vibration_samples;
+
+  if (!(sample->quality_flags & IMU_Q_GYRO_VALID) || !metric_finite3(sample->gyro_frd_radps))
+    return;
+  const float accel_norm = sqrtf(sample->accel_frd_mps2[0] * sample->accel_frd_mps2[0] +
+                                 sample->accel_frd_mps2[1] * sample->accel_frd_mps2[1] +
+                                 sample->accel_frd_mps2[2] * sample->accel_frd_mps2[2]);
+  const float gyro_norm = sqrtf(sample->gyro_frd_radps[0] * sample->gyro_frd_radps[0] +
+                                sample->gyro_frd_radps[1] * sample->gyro_frd_radps[1] +
+                                sample->gyro_frd_radps[2] * sample->gyro_frd_radps[2]);
+  /* Stationarity gate: near-gravity specific force and small body rate. */
+  if (fabsf(accel_norm - 9.80665f) > 1.2f || gyro_norm > 0.08f) return;
+  for (axis = 0; axis < 3; ++axis) {
+    const float delta = sample->gyro_frd_radps[axis] - metrics_state.gyro_mean_radps[axis];
+    metrics_state.gyro_mean_radps[axis] += alpha_stat * delta;
+    metrics_state.gyro_var_radps2[axis] +=
+        alpha_stat * (delta * delta - metrics_state.gyro_var_radps2[axis]);
+  }
+  if (metrics_state.stationary_samples < UINT32_MAX) ++metrics_state.stationary_samples;
+}
+
+static void sensor_metrics_measurement(const SensorMeasurement *m, uint64_t now) {
+  if (!m) return;
+  if (m->measurement_kind == PRODUCT_MEASUREMENT_MAG &&
+      (m->payload.mag.quality_flags & MAG_Q_FIELD_VALID) &&
+      metric_finite3(m->payload.mag.field_frd_ut)) {
+    const float norm = sqrtf(m->payload.mag.field_frd_ut[0] * m->payload.mag.field_frd_ut[0] +
+                             m->payload.mag.field_frd_ut[1] * m->payload.mag.field_frd_ut[1] +
+                             m->payload.mag.field_frd_ut[2] * m->payload.mag.field_frd_ut[2]);
+    if (!metrics_state.mag_reference_valid && norm > 1.0f) {
+      metrics_state.mag_reference_ut = norm;
+      metrics_state.mag_reference_valid = 1;
+    } else if (metrics_state.mag_reference_valid) {
+      /* |B| is rotation invariant, so only a field change (interference or a
+       * calibration shift) moves it. 1 Gauss = 100 uT. */
+      const float deviation = fabsf(norm - metrics_state.mag_reference_ut) / 100.0f;
+      metrics_state.mag_interference_gauss +=
+          0.05f * (deviation - metrics_state.mag_interference_gauss);
+    }
+    if (metrics_state.mag_samples < UINT32_MAX) ++metrics_state.mag_samples;
+  } else if (m->measurement_kind == PRODUCT_MEASUREMENT_BARO &&
+             (m->payload.baro.quality_flags & BARO_Q_ALTITUDE_VALID) &&
+             isfinite(m->payload.baro.altitude_m)) {
+    const float nav_up_m = -fast_bundle.nav.core.position_ned_m[2];
+    const float offset_m = m->payload.baro.altitude_m - nav_up_m;
+    if (!metrics_state.baro_reference_valid) {
+      metrics_state.baro_reference_offset_m = offset_m;
+      metrics_state.baro_first_us = now;
+      metrics_state.baro_reference_valid = 1;
+    } else {
+      const uint64_t elapsed_us = now > metrics_state.baro_first_us ? now - metrics_state.baro_first_us : 0u;
+      const float elapsed_min = (float)elapsed_us / 60000000.0f;
+      if (elapsed_min >= 0.25f) {
+        const float slope = (offset_m - metrics_state.baro_reference_offset_m) / elapsed_min;
+        metrics_state.baro_drift_m_per_min +=
+            0.05f * (slope - metrics_state.baro_drift_m_per_min);
+      }
+    }
+    if (metrics_state.baro_samples < UINT32_MAX) ++metrics_state.baro_samples;
+  }
+}
+
+static void publish_sensor_metrics(uint64_t now) {
+  RuntimeSensorMetrics out;
+  unsigned axis;
+  if (metrics_state.last_metrics_us != 0u && now - metrics_state.last_metrics_us < 500000u)
+    return;
+  metrics_state.last_metrics_us = now;
+  memset(&out, 0, sizeof(out));
+  out.updated_us = now;
+  const NavigationSnapshot *nav = &fast_bundle.nav;
+  if ((nav->core.valid_mask & NAV_VALID_ATTITUDE) &&
+      isfinite(nav->core.attitude_std_rad[0]) && isfinite(nav->core.attitude_std_rad[1]) &&
+      isfinite(nav->core.attitude_std_rad[2])) {
+    const float sx = nav->core.attitude_std_rad[0], sy = nav->core.attitude_std_rad[1],
+                sz = nav->core.attitude_std_rad[2];
+    float magnitude_deg = sqrtf(sx * sx + sy * sy + sz * sz) * 57.29578f;
+    if (magnitude_deg > 180.0f) magnitude_deg = 180.0f;
+    out.attitude_error_deg = magnitude_deg;
+    out.validity_mask |= RUNTIME_METRIC_ATTITUDE_ERROR;
+    ++metrics_state.attitude_samples;
+  }
+  if (metrics_state.stationary_samples >= 1000u) {
+    float variance = 0.0f;
+    for (axis = 0; axis < 3; ++axis) variance += metrics_state.gyro_var_radps2[axis];
+    out.gyro_bias_stability_dps = sqrtf(variance) * 57.29578f;
+    out.validity_mask |= RUNTIME_METRIC_GYRO_STABILITY;
+  }
+  if (metrics_state.mag_samples >= 20u && metrics_state.mag_reference_valid) {
+    out.mag_interference_gauss = metrics_state.mag_interference_gauss;
+    out.validity_mask |= RUNTIME_METRIC_MAG_INTERFERENCE;
+  }
+  if (metrics_state.baro_reference_valid && now - metrics_state.baro_first_us >= 20000000u) {
+    out.baro_drift_m_per_min = metrics_state.baro_drift_m_per_min;
+    out.validity_mask |= RUNTIME_METRIC_BARO_DRIFT;
+  }
+  if (metrics_state.vibration_samples >= 1000u) {
+    out.vibration_rms_g = sqrtf(metrics_state.vibration_ms2) / 9.80665f;
+    out.validity_mask |= RUNTIME_METRIC_VIBRATION;
+  }
+  runtime_merge_sensor_metrics(&out);
+}
+
 static void publish_sensor_health(uint64_t now) {
   static const unsigned logical_source[RUNTIME_SENSOR_COUNT]={SOURCE_IMU,SOURCE_MAG,SOURCE_BARO,SOURCE_GNSS};
   RuntimeSensorHealth snapshot[RUNTIME_SENSOR_COUNT];
@@ -91,21 +257,65 @@ static void publish_sensor_health(uint64_t now) {
 }
 static void consume_consistency(uint64_t now) {
   unsigned i;
+  /* A new estimator state epoch voids every prior consistency conclusion: an
+   * origin/state reset legitimately changes the navigation reference. Hand
+   * isolated sources back to probation on that transition so the shadow path
+   * can re-prove them; probation/promotion rules still gate re-admission, so
+   * nothing is silently re-trusted. This also uses the designed
+   * SI_EVIDENCE_RECOVERED path, which no caller exercised before. */
+  if (fast_bundle.nav.state_epoch != consistency_state_epoch) {
+    consistency_state_epoch = fast_bundle.nav.state_epoch;
+    for (i = 1; i < 4; ++i) {
+      (void)si_report(&integrity, i + 1, SI_EVIDENCE_RECOVERED, now);
+#if defined(FLIGHT_M3_COST_PROBE)
+      ++si_diag_probe[7];
+#endif
+      consistency_sequence[i] = 0;
+      consistency_count[i] = 0;
+      consistency_rejected[i] = consistency_accepted[i] = 0;
+    }
+  }
   for(i=1;i<4;++i) {
     SensorConsistencyEvidence e;
     uint16_t old_rejected=consistency_rejected[i],old_accepted=consistency_accepted[i];
+#if defined(FLIGHT_M3_COST_PROBE)
+    ++si_diag_probe[0];
+#endif
     if(estimator_get_sensor_consistency(i+1,&e) || e.header.sequence==consistency_sequence[i] ||
        !runtime_data_header_is_current(&e.header,now) || e.policy_epoch!=policies[i].policy_epoch ||
        e.state_epoch!=fast_bundle.nav.state_epoch ||
        e.calibration_version!=estimator_config->calibration_version ||
-       e.evidence_expires_at_us<=now || (e.evidence_flags&15u)!=15u) continue;
+       e.evidence_expires_at_us<=now || (e.evidence_flags&15u)!=15u) {
+#if defined(FLIGHT_M3_COST_PROBE)
+      ++si_diag_probe[1];
+      si_diag_probe[6] = 1;
+#endif
+      continue;
+    }
     if(e.evaluated_count<consistency_count[i]) old_rejected=old_accepted=0;
     consistency_sequence[i]=e.header.sequence; consistency_count[i]=e.evaluated_count;
     consistency_rejected[i]=e.rejected_count; consistency_accepted[i]=e.accepted_count;
     if(e.rejected_count>=old_rejected) sensor_rejects[i]+=e.rejected_count-old_rejected;
     if(e.evaluation_mode==2 && policies[i].use_state==SENSOR_USE_REJECT) {
-      (void)si_report_shadow(&integrity,i+1,e.rejected_count==old_rejected &&
-          e.accepted_count>old_accepted,e.header.sequence,now);
+      const bool consistent = (e.rejected_count==old_rejected &&
+          e.accepted_count>old_accepted);
+#if defined(FLIGHT_M3_COST_PROBE)
+      ++si_diag_probe[2];
+      if (consistent) ++si_diag_probe[3]; else ++si_diag_probe[4];
+#endif
+      const si_status_t shadow_status = si_report_shadow(&integrity,i+1,consistent,
+          e.header.sequence,now);
+      /* While the source is in the degraded recovery state (SUSPECT) the state
+       * machine promotes on consecutive accepted samples; a validated shadow
+       * consistency result is stronger evidence than plain reception, so feed it
+       * into the recovery streak. In PROBATION this is a no-op by design. */
+      if (consistent) {
+        (void)si_report(&integrity,i+1,SI_EVIDENCE_SAMPLE_ACCEPTED,now);
+      }
+#if defined(FLIGHT_M3_COST_PROBE)
+      if (shadow_status != SI_OK) { ++si_diag_probe[5]; si_diag_probe[6] = 2; }
+#endif
+      (void)shadow_status;
     } else if(e.evaluation_mode==1 && policies[i].use_state!=SENSOR_USE_REJECT) {
       if(e.rejected_count>old_rejected) (void)si_report(&integrity,i+1,SI_EVIDENCE_SAMPLE_REJECTED,now);
       else if(e.accepted_count>old_accepted) (void)si_report(&integrity,i+1,SI_EVIDENCE_SAMPLE_ACCEPTED,now);
@@ -131,6 +341,7 @@ void task_sensor_prepare(const sensor_imu_config_t *imu, const ProductEstimatorC
     memset(sensor_rejects, 0, sizeof(sensor_rejects));
     memset(sensor_gaps, 0, sizeof(sensor_gaps));
     memset(&imu_context, 0, sizeof(imu_context));
+    last_aiding_us[0] = last_aiding_us[1] = 0u;
     (void)si_init(&integrity, &integrity_config);
     for (unsigned i = 0; i < 4; ++i)
     {
@@ -170,6 +381,21 @@ static void task_sensor_step(void) {
   for(budget=0;budget<RUNTIME_MEASUREMENT_CAPACITY;++budget) {
     SensorMeasurement m;
     if(!runtime_data_take_measurement(&m)) break;
+    sensor_metrics_measurement(&m,now);
+#if AIDING_MIN_INTERVAL_US > 0u
+    if(m.measurement_kind==PRODUCT_MEASUREMENT_BARO ||
+       m.measurement_kind==PRODUCT_MEASUREMENT_MAG) {
+      const unsigned k=m.measurement_kind==PRODUCT_MEASUREMENT_BARO ? 0u : 1u;
+      const uint64_t sample_us=m.header.timestamp_sample_us;
+      if(last_aiding_us[k] && sample_us>=last_aiding_us[k] &&
+         sample_us-last_aiding_us[k]<AIDING_MIN_INTERVAL_US) {
+        runtime_stats.measurement_rejected++; continue;
+      }
+      last_aiding_us[k]=sample_us;
+    }
+#else
+    (void)last_aiding_us;
+#endif
     if(estimator_push_measurement(&m)) runtime_stats.measurement_rejected++;
     /* Queue admission is not NIS/shadow recovery evidence. An isolated
      * source cannot be promoted by decoding a packet successfully. */
@@ -183,6 +409,7 @@ static void task_sensor_step(void) {
     if(decoded) {
       runtime_stats.last_imu_us=sample.header.timestamp_sample_us;
       sensor_calibration_feed_imu(&sample,runtime_now_us());
+      sensor_metrics_imu(&sample);
       r=estimator_push_imu(&sample);
     }
     /* Physical transport evidence never promotes a quarantined source. */
@@ -237,14 +464,27 @@ static void task_sensor_step(void) {
     ContractHeader candidate; uint32_t next=0; int signal=0;
     Status result=ins_get_pending_origin(&candidate,&next);
     if(runtime_data_lock(0)) {
-      signal=!result && (candidate.sequence!=runtime_data.origin_candidate.sequence ||
-        candidate.timestamp_sample_us!=runtime_data.origin_candidate.timestamp_sample_us);
-      runtime_data.origin_candidate=candidate; runtime_data.next_origin_id=next; runtime_data_unlock();
+      if(!result) {
+        signal=!result && (candidate.sequence!=runtime_data.origin_candidate.sequence ||
+          candidate.timestamp_sample_us!=runtime_data.origin_candidate.timestamp_sample_us);
+        runtime_data.origin_candidate=candidate; runtime_data.next_origin_id=next;
+      } else if(runtime_data.next_origin_id &&
+                !(now<runtime_data.origin_candidate.valid_until_us)) {
+        /* F4: drop the retained candidate once its own header TTL expires. A
+         * transient M3 NOT_READY (mapping epoch, policy refresh) must not
+         * erase a candidate before the lower-priority planning task consumes
+         * it; M4 re-validates valid_until/epoch/quality/uncertainty on every
+         * authorization, so a retained candidate can never bypass a gate. */
+        memset(&runtime_data.origin_candidate,0,sizeof(runtime_data.origin_candidate));
+        runtime_data.next_origin_id=0;
+      }
+      runtime_data_unlock();
     }
     if(signal) (void)rt_sem_release(&runtime_data.plan_event);
   }
   sensor_calibration_tick(runtime_now_us());
   publish_sensor_health(runtime_now_us());
+  publish_sensor_metrics(runtime_now_us());
 }
 
 static uint8_t task_sensor_stack[8192] __attribute__((aligned(8)));

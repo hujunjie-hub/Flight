@@ -188,5 +188,22 @@
       <field type="uint8_t[20]" name="source_commit">source_commit; definitions and validity follow spec 02/06 semantic registry</field>
       <field type="uint8_t" name="source_commit_valid">source_commit_valid; definitions and validity follow spec 02/06 semantic registry</field>
     </message>
+    <message id="43013" name="FCU_SENSOR_METRICS">
+      <description>FCU spec Schema6; derived sensor-quality metrics and GNSS constellation coverage. Every field is validity-gated by validity_mask; a cleared bit means the FCU has no evidence and the GCS must not display a value. No control authority is granted.</description>
+      <field type="uint64_t" name="time_boot_us" units="us">time_boot_us; FCU monotonic publication time</field>
+      <field type="uint64_t" name="boot_id">boot_id; definitions and validity follow spec 02/06 semantic registry</field>
+      <field type="uint32_t" name="profile_id">profile_id; definitions and validity follow spec 02/06 semantic registry</field>
+      <field type="uint32_t" name="validity_mask">validity_mask; bit0 stationary gyro stability, bit1 magnetic field-norm interference, bit2 barometer-vs-INS drift, bit3 high-pass vibration RMS, bit4 GNSS constellation counts (SIL scenario), bit5 estimator attitude 1-sigma magnitude</field>
+      <field type="float" name="imu_attitude_error_deg" units="deg">imu_attitude_error_deg; magnitude of the estimator attitude standard deviation (1-sigma)</field>
+      <field type="float" name="gyro_bias_stability_dps" units="deg/s">gyro_bias_stability_dps; RMS of the stationary gyro mean-variance estimate</field>
+      <field type="float" name="mag_interference_gauss" units="gauss">mag_interference_gauss; deviation of the magnetic field norm from the boot reference</field>
+      <field type="float" name="baro_drift_m_per_min">baro_drift_m_per_min; drift of the barometer-minus-INS altitude offset in metres per minute</field>
+      <field type="float" name="vibration_rms_g" units="g">vibration_rms_g; broadband specific-force RMS above the low-passed baseline</field>
+      <field type="uint8_t" name="gnss_visibility_mask">gnss_visibility_mask; bit0 GPS, bit1 BeiDou, bit2 Galileo, bit3 other constellations</field>
+      <field type="uint8_t" name="gps_sats">gps_sats; satellites used from GPS</field>
+      <field type="uint8_t" name="beidou_sats">beidou_sats; satellites used from BeiDou</field>
+      <field type="uint8_t" name="galileo_sats">galileo_sats; satellites used from Galileo</field>
+      <field type="uint8_t" name="other_sats">other_sats; satellites used from other constellations</field>
+    </message>
   </messages>
 </mavlink>

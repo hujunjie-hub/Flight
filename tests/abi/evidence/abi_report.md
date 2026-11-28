@@ -46,7 +46,7 @@ Canonical ABI text is `TYPE/FIELD` ordered by type name and field name; see
 - Mismatches: **0**
 - Missing types: **0**
 - Extra types: **0**
-- Spec compiler: arm-none-eabi-gcc (15:14.2.rel1-1) 14.2.1 20241119
+- Spec compiler: arm-none-eabi-gcc.exe (GNU Tools for STM32 14.3.rel1.20251027-0700) 14.3.1 20250623
 
 
 ## Host vs ARM layout delta

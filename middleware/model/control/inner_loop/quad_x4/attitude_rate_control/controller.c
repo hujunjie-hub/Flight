@@ -266,11 +266,16 @@ Status controller_validate_input(const ControllerInput *in, uint32_t *epoch,
               PRODUCT_CONTROL_MODEL_STATE_LAYOUT_ID ||
           v->descriptor.input_layout_id !=
               PRODUCT_CONTROL_MODEL_INPUT_LAYOUT_ID ||
+          !isfinite(v->linear_model.sample_time_s) ||
           fabsf(v->linear_model.sample_time_s - .02f) > 1e-7f ||
           !finite_array(v->linear_model.A, 36) ||
           !finite_array(v->linear_model.B, 18) ||
           !finite_array(v->linear_model.c, 6) ||
-          !finite_array(v->bounds.state_min, 21))
+          !finite_array(v->bounds.state_min, PRODUCT_CONTROL_NX) ||
+          !finite_array(v->bounds.state_max, PRODUCT_CONTROL_NX) ||
+          !finite_array(v->bounds.input_min, PRODUCT_CONTROL_NU) ||
+          !finite_array(v->bounds.input_max, PRODUCT_CONTROL_NU) ||
+          !finite_array(v->bounds.input_slew_max, PRODUCT_CONTROL_NU))
         return STATUS_MODEL_OUT_OF_DOMAIN;
       /* This implementation binds only the declared fixed double integrator. */
       for (i = 0; i < 36; ++i) {

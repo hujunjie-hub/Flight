@@ -14,6 +14,74 @@
 
 #include "kfgins/quad_models.hpp"
 
+/* TEMPORARY DIAGNOSTIC (H723 M3 fusion bring-up): DWT cycle accounting for the
+ * replay numeric units. Host builds compile this away. */
+#if defined(__arm__) && defined(FLIGHT_M3_COST_PROBE)
+extern "C" { volatile unsigned m3_core_cycles[36]; }
+static inline unsigned m3_cyc_now() { return *(volatile unsigned *)0xE0001004u; }
+static inline void m3_cyc_init() {
+    static bool ready = false;
+    if (!ready) {
+        *(volatile unsigned *)0xE000EDFCu |= 1u << 24;
+        *(volatile unsigned *)0xE0001000u |= 1u;
+        ready = true;
+    }
+}
+/* One-shot FPU ceiling benchmark. [30]=vmla chains, [31]=dependent vmla,
+ * [32]=vadd, [33]=vmul, each in cycles per instruction. */
+static void m3_fpu_benchmark() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    double a0 = 1.000001, a1 = 1.000002, a2 = 1.000003, a3 = 1.000004;
+    double a4 = 1.000005, a5 = 1.000006, a6 = 1.000007, a7 = 1.000008;
+    const double b = 0.999999, c = 0.5;
+    m3_cyc_init();
+    unsigned start = m3_cyc_now();
+    for (int i = 0; i < 1000; ++i) {
+        a0 = a0 * b + a1; a1 = a1 * b + a2; a2 = a2 * b + a3; a3 = a3 * b + a4;
+        a4 = a4 * b + a5; a5 = a5 * b + a6; a6 = a6 * b + a7; a7 = a7 * b + c;
+    }
+    m3_core_cycles[30] = (m3_cyc_now() - start) / 8000u;
+    start = m3_cyc_now();
+    for (int i = 0; i < 1000; ++i) {
+        a0 = a0 * b + c;
+    }
+    m3_core_cycles[31] = (m3_cyc_now() - start) / 1000u;
+    start = m3_cyc_now();
+    for (int i = 0; i < 1000; ++i) {
+        a0 = a0 + b; a1 = a1 + b; a2 = a2 + b; a3 = a3 + b;
+        a4 = a4 + b; a5 = a5 + b; a6 = a6 + b; a7 = a7 + b;
+    }
+    m3_core_cycles[32] = (m3_cyc_now() - start) / 8000u;
+    start = m3_cyc_now();
+    for (int i = 0; i < 1000; ++i) {
+        a0 = a0 * b; a1 = a1 * b; a2 = a2 * b; a3 = a3 * b;
+        a4 = a4 * b; a5 = a5 * b; a6 = a6 * b; a7 = a7 * b;
+    }
+    m3_core_cycles[33] = (m3_cyc_now() - start) / 8000u;
+    volatile double sink = a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7;
+    (void)sink;
+}
+struct M3CostTimer {
+    unsigned index, start;
+    explicit M3CostTimer(unsigned i) : index(i) {
+        m3_cyc_init();
+        start = m3_cyc_now();
+    }
+    ~M3CostTimer() {
+        const unsigned delta = m3_cyc_now() - start;
+        m3_core_cycles[index]++;
+        m3_core_cycles[index + 1] += delta;
+        if (delta > m3_core_cycles[index + 2]) m3_core_cycles[index + 2] = delta;
+    }
+};
+#define M3_COST_SCOPE(index) M3CostTimer m3_cost_timer_##index(index)
+#else
+static inline void m3_fpu_benchmark() {}
+#define M3_COST_SCOPE(index) do { } while (0)
+#endif
+
 namespace kfg {
 namespace {
 
@@ -177,9 +245,8 @@ QuadCore::QuadCore() : has_previous_increment_(false), initialized_(false) {
     setZero(dx_);
     setZero(workspace_.phi);
     setZero(workspace_.scratch);
-    setZero(workspace_.k);
+    setZero(workspace_.gain.k);
     setZero(workspace_.ks);
-    setZero(workspace_.hp);
     setZero(workspace_.s);
     setZero(workspace_.l);
     previous_increment_.dt = 0.0;
@@ -195,6 +262,7 @@ QuadCore::QuadCore() : has_previous_increment_(false), initialized_(false) {
     diagnostics_.last_nis = 0.0;
     gnss_position_nis_reject_streak_ = 0u;
     gnss_velocity_nis_reject_streak_ = 0u;
+    covariance_accumulator_ = CovarianceAccumulator{};
 }
 
 Status QuadCore::initialize(const QuadConfig &config, const QuadInitState &init) {
@@ -223,8 +291,22 @@ Status QuadCore::initialize(const QuadConfig &config, const QuadInitState &init)
     if (!std::isfinite(config.baro_origin_height_m) || !std::isfinite(init.nominal.baro_bias)) {
         return kErrArgument;
     }
+    /* Covariance decimation: 0 means "leave the compiled default" so a zeroed
+     * marshalled configuration can never silently disable the CR. */
+    std::uint32_t steps = config.covariance_decimation_steps;
+    if (steps == 0u) {
+        steps = kCovarianceDecimationSteps;
+    }
+    if (steps > kMaxCovarianceDecimationSteps) {
+        return kErrArgument;
+    }
 
     config_ = config;
+    /* Keep config() consistent with the effective interval (0 was a request
+     * for the compiled default, not a valid interval). */
+    config_.covariance_decimation_steps = static_cast<std::uint8_t>(steps);
+    decimation_steps_ = static_cast<std::uint8_t>(steps);
+    covariance_propagations_ = 0u;
     gnss_position_nis_reject_streak_ = 0u;
     gnss_velocity_nis_reject_streak_ = 0u;
     nominal_ = init.nominal;
@@ -253,6 +335,8 @@ Status QuadCore::initialize(const QuadConfig &config, const QuadInitState &init)
 }
 
 Status QuadCore::propagate(const ImuIncrement &increment) {
+    m3_fpu_benchmark();
+    M3_COST_SCOPE(0);
     if (!initialized_) {
         return kErrNotInitialized;
     }
@@ -278,17 +362,46 @@ Status QuadCore::propagate(const ImuIncrement &increment) {
     QuadNominal cur = nominal_;
     insMech(pre, cur, previous_increment_, compensated);
 
-    buildPhi(pre, compensated);
-    const Status covariance_status = propagateCovariance(pre, compensated);
-
-    /* [UPSTREAM] EKFPredict also propagates the error state. */
-    Vec22 dx_next;
-    for (int i = 0; i < kRank22; ++i) {
-        double sum = 0.0;
-        for (int k = 0; k < kRank22; ++k) {
-            sum += workspace_.phi(i, k) * dx_(k, 0);
+    /* Aggregate the compensated increment for the decimated covariance step.
+     * The nominal state advances on every call; the covariance transition is
+     * evaluated once per decimation interval at the interval start state with
+     * the aggregated dt/dtheta/dvel (CR: covariance decimation, H723
+     * double-precision FPU throughput limit). */
+    CovarianceAccumulator accum = covariance_accumulator_;
+    Vec3 dtheta_sum = accum.sum.dtheta;
+    Vec3 dvel_sum = accum.sum.dvel;
+    double dt_sum = accum.sum.dt;
+    if (accum.steps == 0u) {
+        accum.start.pos = pre.pos;
+        accum.start.vel = pre.vel;
+        accum.start.cbn = pre.cbn;
+        dtheta_sum = compensated.dtheta;
+        dvel_sum = compensated.dvel;
+        dt_sum = compensated.dt;
+    } else {
+        dtheta_sum = dtheta_sum + compensated.dtheta;
+        dvel_sum = dvel_sum + compensated.dvel;
+        dt_sum += compensated.dt;
+    }
+    const std::uint32_t decimation_steps = decimation_steps_;
+    const std::uint32_t next_steps = accum.steps + 1u;
+    Status covariance_status = kOk;
+    Vec22 dx_next = dx_;
+    if (next_steps >= decimation_steps) {
+        ImuIncrement aggregated{};
+        aggregated.dt = dt_sum;
+        aggregated.dtheta = dtheta_sum;
+        aggregated.dvel = dvel_sum;
+        buildPhi(accum.start, aggregated);
+        covariance_status = propagateCovariance(accum.start, aggregated);
+        /* [UPSTREAM] EKFPredict also propagates the error state. */
+        for (int i = 0; i < kRank22; ++i) {
+            double sum = 0.0;
+            for (int k = 0; k < kRank22; ++k) {
+                sum += workspace_.phi(i, k) * dx_(k, 0);
+            }
+            dx_next(i, 0) = sum;
         }
-        dx_next(i, 0) = sum;
     }
 
     if (covariance_status != kOk) {
@@ -296,10 +409,26 @@ Status QuadCore::propagate(const ImuIncrement &increment) {
         return covariance_status;
     }
 
+    if (next_steps >= decimation_steps) {
+        accum.sum.dt = 0.0;
+        setZero(accum.sum.dtheta);
+        setZero(accum.sum.dvel);
+        accum.steps = 0u;
+    } else {
+        accum.sum.dt = dt_sum;
+        accum.sum.dtheta = dtheta_sum;
+        accum.sum.dvel = dvel_sum;
+        accum.steps = next_steps;
+    }
+    covariance_accumulator_ = accum;
+
     nominal_ = cur;
     dx_ = dx_next;
     previous_increment_ = compensated;
     has_previous_increment_ = true;
+    if (next_steps >= decimation_steps) {
+        ++covariance_propagations_;
+    }
     ++diagnostics_.propagate_count;
     return kOk;
 }
@@ -308,7 +437,8 @@ Status QuadCore::propagate(const ImuIncrement &increment) {
  * [UPSTREAM] GIEngine::insPropagation state-transition part, extended by
  * F(21,:) = F(:,21) = 0 (spec 05 §2.2).
  */
-void QuadCore::buildPhi(const QuadNominal &pre, const ImuIncrement &compensated) {
+void QuadCore::buildPhi(const CovarianceIntervalStart &pre, const ImuIncrement &compensated) {
+    M3_COST_SCOPE(3);
     const double dt = compensated.dt;
     const Vec3 accel = compensated.dvel * (1.0 / dt);
     const Vec3 omega = compensated.dtheta * (1.0 / dt);
@@ -427,23 +557,48 @@ void QuadCore::buildPhi(const QuadNominal &pre, const ImuIncrement &compensated)
  *   Q0  = G Qc G^T dt      (block diagonal)
  *   Qd  = (Phi Q0 Phi^T + Q0) / 2
  */
-Status QuadCore::propagateCovariance(const QuadNominal &pre, const ImuIncrement &compensated) {
+Status QuadCore::propagateCovariance(const CovarianceIntervalStart &pre, const ImuIncrement &compensated) {
+    M3_COST_SCOPE(6);
     const double dt = compensated.dt;
     Mat22 &phi = workspace_.phi;
     Mat22 &work = workspace_.scratch;
     const Mat22 &cov = covariance_;
 
-    /* work = Phi * P (column by column). */
-    for (int j = 0; j < kRank22; ++j) {
+    /* Phi is sparse. Keep the nonzero terms in the original summation order.
+     * Validate both inputs so omitting zero terms cannot hide a NaN or Inf. */
+    if (!allFinite(phi) || !allFinite(cov)) {
+        return kErrNonFinite;
+    }
+    std::uint8_t columns[kRank22][kRank22];
+    int column_count[kRank22]{};
+    {
+        M3_COST_SCOPE(18);
         for (int i = 0; i < kRank22; ++i) {
-            double sum = 0.0;
             for (int k = 0; k < kRank22; ++k) {
-                sum += phi(i, k) * cov(k, j);
+                if (phi(i, k) != 0.0) {
+                    columns[i][column_count[i]++] = static_cast<std::uint8_t>(k);
+                }
             }
-            work(i, j) = sum;
+        }
+
+    /* work = Phi * P, accumulating contiguous rows of P. */
+    setZero(work);
+    for (int i = 0; i < kRank22; ++i) {
+        for (int n = 0; n < column_count[i]; ++n) {
+            const int k = columns[i][n];
+            const double coefficient = phi(i, k);
+            for (int j = 0; j < kRank22; ++j) {
+                work(i, j) += coefficient * cov(k, j);
+            }
         }
     }
+    if (!allFinite(work)) {
+        return kErrNonFinite;
+    }
 
+    }
+    {
+    M3_COST_SCOPE(21);
     /* work = work * Phi^T, row by row (row i is read and then overwritten). */
     for (int i = 0; i < kRank22; ++i) {
         double row[kRank22];
@@ -452,13 +607,17 @@ Status QuadCore::propagateCovariance(const QuadNominal &pre, const ImuIncrement 
         }
         for (int k = 0; k < kRank22; ++k) {
             double sum = 0.0;
-            for (int j = 0; j < kRank22; ++j) {
+            for (int n = 0; n < column_count[k]; ++n) {
+                const int j = columns[k][n];
                 sum += row[j] * phi(k, j);
             }
             work(i, k) = sum;
         }
     }
 
+    }
+    {
+    M3_COST_SCOPE(24);
     const ImuNoise &noise = config_.imunoise;
     const Vec3 vrw_sq = hadamard(noise.acc_vrw, noise.acc_vrw);
     const Vec3 arw_sq = hadamard(noise.gyr_arw, noise.gyr_arw);
@@ -493,23 +652,40 @@ Status QuadCore::propagateCovariance(const QuadNominal &pre, const ImuIncrement 
         }
         const int offset = offsets[b];
 
-        /* t = Phi[:, offset:offset+3] * q0  (22x3), stored in the gain buffer. */
+        /* A zero row of the three Phi columns contributes nothing to this
+         * noise block. The product only touches pairs of the remaining rows. */
+        int rows[kRank22];
+        int row_count = 0;
         for (int i = 0; i < kRank22; ++i) {
+            if (phi(i, offset) != 0.0 || phi(i, offset + 1) != 0.0 ||
+                phi(i, offset + 2) != 0.0) {
+                rows[row_count++] = i;
+            }
+        }
+        if (!allFinite(q0)) {
+            return kErrNonFinite;
+        }
+
+        /* t = Phi[:, offset:offset+3] * q0, stored in the gain buffer. */
+        for (int r = 0; r < row_count; ++r) {
+            const int i = rows[r];
             for (int c = 0; c < 3; ++c) {
                 double sum = 0.0;
                 for (int k = 0; k < 3; ++k) {
                     sum += phi(i, offset + k) * q0(k, c);
                 }
-                workspace_.k(i, c) = sum;
+                workspace_.gain.k(i, c) = sum;
             }
         }
 
         /* work += 0.5 * t * Phi[:, offset:offset+3]^T */
-        for (int i = 0; i < kRank22; ++i) {
-            for (int j = 0; j < kRank22; ++j) {
+        for (int r = 0; r < row_count; ++r) {
+            const int i = rows[r];
+            for (int s = 0; s < row_count; ++s) {
+                const int j = rows[s];
                 double sum = 0.0;
                 for (int c = 0; c < 3; ++c) {
-                    sum += workspace_.k(i, c) * phi(j, offset + c);
+                    sum += workspace_.gain.k(i, c) * phi(j, offset + c);
                 }
                 work(i, j) += 0.5 * sum;
             }
@@ -522,8 +698,11 @@ Status QuadCore::propagateCovariance(const QuadNominal &pre, const ImuIncrement 
         }
     }
 
+    }
+    {
+    M3_COST_SCOPE(27);
     /* Barometer bias random walk: Phi(21,21) = 1, so Qd(21,21) = q_bh * dt. */
-    work(kIdxBh, kIdxBh) += noise.baro_bias_walk * dt;
+    work(kIdxBh, kIdxBh) += config_.imunoise.baro_bias_walk * dt;
 
     symmetrize(work);
 
@@ -537,6 +716,7 @@ Status QuadCore::propagateCovariance(const QuadNominal &pre, const ImuIncrement 
     }
 
     copy(work, covariance_);
+    }
     return kOk;
 }
 
@@ -640,6 +820,7 @@ Status QuadCore::updateHeading(double heading, double variance) {
  */
 Status QuadCore::applyUpdate(int m, const double *dz, const double *h, const double *r_noise, int dof,
                              UpdateKind kind) {
+    M3_COST_SCOPE(9);
     if (m != 1 && m != 3) {
         return kErrArgument;
     }
@@ -656,10 +837,10 @@ Status QuadCore::applyUpdate(int m, const double *dz, const double *h, const dou
             for (int k = 0; k < kRank22; ++k) {
                 sum += covariance_(i, k) * h[c * kRank22 + k];
             }
-            workspace_.k(i, c) = sum;
+            workspace_.gain.k(i, c) = sum;
         }
         for (int c = m; c < 3; ++c) {
-            workspace_.k(i, c) = 0.0;
+            workspace_.gain.k(i, c) = 0.0;
         }
     }
 
@@ -668,7 +849,7 @@ Status QuadCore::applyUpdate(int m, const double *dz, const double *h, const dou
         for (int c = 0; c < m; ++c) {
             double sum = 0.0;
             for (int k = 0; k < kRank22; ++k) {
-                sum += h[i * kRank22 + k] * workspace_.k(k, c);
+                sum += h[i * kRank22 + k] * workspace_.gain.k(k, c);
             }
             workspace_.s(i, c) = sum + r_noise[i * m + c];
         }
@@ -714,7 +895,7 @@ Status QuadCore::applyUpdate(int m, const double *dz, const double *h, const dou
     }
 
     /*
-     * K = P H^T S^-1.  P H^T is already in workspace_.k; S^-1 is applied
+     * K = P H^T S^-1.  P H^T is already in workspace_.gain.k; S^-1 is applied
      * through m Cholesky solves of the unit vectors, so no 22x22 inverse and
      * no general matrix inversion is ever formed.
      */
@@ -734,7 +915,7 @@ Status QuadCore::applyUpdate(int m, const double *dz, const double *h, const dou
         for (int i = 0; i < kRank22; ++i) {
             double sum = 0.0;
             for (int k = 0; k < 3; ++k) {
-                sum += workspace_.k(i, k) * s_inv(k, c);
+                sum += workspace_.gain.k(i, k) * s_inv(k, c);
             }
             workspace_.ks(i, c) = sum;
         }
@@ -758,14 +939,14 @@ Status QuadCore::applyUpdate(int m, const double *dz, const double *h, const dou
             for (int k = 0; k < kRank22; ++k) {
                 sum += h[c * kRank22 + k] * covariance_(k, j);
             }
-            workspace_.hp(c, j) = sum;
+            workspace_.gain.hp(c, j) = sum;
         }
     }
     for (int i = 0; i < kRank22; ++i) {
         for (int j = 0; j < kRank22; ++j) {
             double sum = 0.0;
             for (int c = 0; c < m; ++c) {
-                sum += workspace_.ks(i, c) * workspace_.hp(c, j);
+                sum += workspace_.ks(i, c) * workspace_.gain.hp(c, j);
             }
             workspace_.phi(i, j) = sum;
         }
@@ -785,14 +966,14 @@ Status QuadCore::applyUpdate(int m, const double *dz, const double *h, const dou
             for (int k = 0; k < 3; ++k) {
                 sum += workspace_.ks(i, k) * workspace_.s(k, c);
             }
-            workspace_.k(i, c) = sum;
+            workspace_.gain.k(i, c) = sum;
         }
     }
     for (int i = 0; i < kRank22; ++i) {
         for (int j = 0; j < kRank22; ++j) {
             double sum = 0.0;
             for (int c = 0; c < 3; ++c) {
-                sum += workspace_.k(i, c) * workspace_.ks(j, c);
+                sum += workspace_.gain.k(i, c) * workspace_.ks(j, c);
             }
             covariance_(i, j) += sum;
         }
@@ -887,7 +1068,17 @@ Status QuadCore::setInitialCovariance(const double (&upper)[kCovarianceUpperCoun
 Status QuadCore::saveCheckpoint(QuadCheckpoint *out, std::uint32_t fusion_revision,
                                 std::uint32_t origin_id, std::uint32_t state_epoch,
                                 std::uint64_t sample_time_us, std::uint32_t imu_sequence) const {
+    M3_COST_SCOPE(12);
     if (out == nullptr) {
+        return kErrArgument;
+    }
+    /* CR (covariance decimation): the checkpoint is also the replay grouping
+     * anchor. A snapshot taken mid-interval would have to serialize the
+     * accumulator phase AND the interval start state for the shadow to
+     * reproduce the same Phi/Q grouping; neither is part of the frozen 2304 B
+     * schema. Refuse it instead of persisting a snapshot that cannot be
+     * replayed consistently (fail-closed). */
+    if (!atCovarianceBoundary()) {
         return kErrArgument;
     }
     if (!allFinite(covariance_) || !allFiniteVec(nominal_.pos) || !allFiniteVec(nominal_.vel) ||
@@ -950,6 +1141,7 @@ Status QuadCore::saveCheckpoint(QuadCheckpoint *out, std::uint32_t fusion_revisi
 }
 
 Status QuadCore::restoreCheckpoint(const QuadCheckpoint &in) {
+    M3_COST_SCOPE(15);
     if (in.magic != kQuadCheckpointMagic || in.version != kQuadCheckpointVersion ||
         in.flags != 0u || in.reserved[0] > kNisConsecutiveRejectLimit ||
         in.reserved[1] > kNisConsecutiveRejectLimit) {
@@ -1005,6 +1197,11 @@ Status QuadCore::restoreCheckpoint(const QuadCheckpoint &in) {
     has_previous_increment_ = (in.previous_dt > 0.0);
     gnss_position_nis_reject_streak_ = in.reserved[0];
     gnss_velocity_nis_reject_streak_ = in.reserved[1];
+    /* Checkpoints can only be produced on a covariance boundary
+     * (saveCheckpoint refuses mid-interval snapshots), so the restored core
+     * resumes with exactly the saving core's (empty) decimation phase. This is
+     * what keeps the active and shadow covariance groupings identical. */
+    covariance_accumulator_ = CovarianceAccumulator{};
     initialized_ = true;
     return kOk;
 }

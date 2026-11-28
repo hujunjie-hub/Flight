@@ -1,8 +1,8 @@
 {
   "generator": "pymavlink==2.4.49",
   "input": "spec/contracts/FCU.xml",
-  "input_sha256": "17d6e980731244852e415eb7cb7a124033160ccd7119f751c0dbe52078ce4321",
-  "output_sha256": "1eb51a89f8edb57843829a9f7de941b792aa76de74796f59ffea821f3d6370fd",
+  "input_sha256": "7947c2f4a5c5e1d98a5baec41e7e67342a3766894385086e975b06ba1d6d6b29",
+  "output_sha256": "d496243aaecef74fff7033a4317a68d56daccf7124d67d794a472facde5703af",
   "messages": [
     {
       "id": 43000,
@@ -81,6 +81,12 @@
       "name": "FCU_BUILD_INFO",
       "length": 86,
       "crc_extra": 182
+    },
+    {
+      "id": 43013,
+      "name": "FCU_SENSOR_METRICS",
+      "length": 49,
+      "crc_extra": 253
     }
   ]
 }

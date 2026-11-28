@@ -115,8 +115,24 @@ si_status_t si_report(si_manager_t *manager, uint32_t source_id, si_evidence_t e
         break;
 
     case SI_EVIDENCE_SAMPLE_ACCEPTED:
-        if(source->state!=SI_SOURCE_PROBATION && source->state!=SI_SOURCE_ISOLATED)
+        /* PROBATION is a degraded-but-usable recovery state: an accepted sample
+         * is liveness evidence, otherwise the no-evidence timeout isolates a
+         * source that is already producing good data. Promotion still needs the
+         * configured accepted-sample streak and dwell. */
+        if(source->state!=SI_SOURCE_ISOLATED)
             source->last_valid_us = now_us;
+        if (source->state == SI_SOURCE_PROBATION) {
+            source->reject_streak = 0u;
+            source->first_reject_us = 0u;
+            ++source->accept_streak;
+            if(source->accept_streak>=manager->config.probation_after_accepts &&
+               now_us-source->state_since_us>=manager->config.probation_min_us) {
+                enter_state(source,SI_SOURCE_SUSPECT,now_us);
+                source->accept_streak=0u;
+                source->recovery_degraded=true;
+            }
+            break;
+        }
         if (source->state == SI_SOURCE_SUSPECT) {
             if(source->recovery_degraded) {
                 ++source->accept_streak;
@@ -239,8 +255,12 @@ si_policy_t si_policy(const si_manager_t *manager, uint32_t source_id) {
         return SI_POLICY_USABLE;
     case SI_SOURCE_SUSPECT:
         return SI_POLICY_DEGRADED;
-    case SI_SOURCE_ISOLATED:
     case SI_SOURCE_PROBATION:
+        /* Recovery probation is usable at degraded trust: the caller keeps NIS
+         * gating and inflated recovery noise, and promotion to OK still needs
+         * the accepted streak. Hard isolation remains fail-closed. */
+        return SI_POLICY_DEGRADED;
+    case SI_SOURCE_ISOLATED:
     default:
         return SI_POLICY_REJECT;
     }

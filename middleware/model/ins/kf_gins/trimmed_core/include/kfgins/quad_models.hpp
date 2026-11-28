@@ -28,18 +28,29 @@ Vec3 gnssPositionPrediction(const QuadNominal &nominal, const QuadConfig &config
 void gnssPositionJacobian(const QuadNominal &nominal, const QuadConfig &config, Mat3x22 &h);
 
 /*
- * Antenna velocity:
+ * Velocity at a body-fixed point:
  *   omega_true = (omega_meas - b_g) / (1 + s_g)
  *   v_ant = v + C (omega_true x lever) - omega_in x (C * lever)
  * (spec 05 §3.2, including the navigation-frame rotation term).  The body
  * rate is passed raw; the bias/scale compensation happens inside the model so
  * that the bias and scale-factor Jacobian columns are well defined.
  */
-Vec3 gnssVelocityPrediction(const QuadNominal &nominal, const QuadConfig &config, const Vec3 &omega_meas);
+Vec3 pointVelocityPrediction(const QuadNominal &nominal, const Vec3 &lever,
+                             const Vec3 &omega_meas);
 
-/* Jacobian of the antenna velocity residual (3x22), spec 05 §7. */
-void gnssVelocityJacobian(const QuadNominal &nominal, const QuadConfig &config, const Vec3 &omega_meas,
-                          Mat3x22 &h);
+/* Jacobian of the body-fixed point velocity residual (3x22), spec 05 §7 and §9. */
+void pointVelocityJacobian(const QuadNominal &nominal, const Vec3 &lever,
+                           const Vec3 &omega_meas, Mat3x22 &h);
+
+inline Vec3 gnssVelocityPrediction(const QuadNominal &nominal, const QuadConfig &config,
+                                   const Vec3 &omega_meas) {
+    return pointVelocityPrediction(nominal, config.antlever, omega_meas);
+}
+
+inline void gnssVelocityJacobian(const QuadNominal &nominal, const QuadConfig &config,
+                                 const Vec3 &omega_meas, Mat3x22 &h) {
+    pointVelocityJacobian(nominal, config.antlever, omega_meas, h);
+}
 
 /* Barometer relative height prediction: h_b = (h - h_origin) + b_h. */
 double baroPrediction(const QuadNominal &nominal, const QuadConfig &config);

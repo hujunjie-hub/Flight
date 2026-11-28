@@ -50,7 +50,11 @@ static struct dshot_stats sil_dshot_stats;
 static uint16_t simulated_rc_channels[16];
 static int imu_token, dshot_token, timebase_token, gnss_token_dev, rc_token_dev, radio_token_dev, wdt_token;
 static jmp_buf scheduler;
-static unsigned seen_packets[14], gnss_log_requests;
+enum {
+  SIL_HEARTBEAT_SLOT = FCU_SENSOR_METRICS_ID - FCU_OPERATION_STATUS_ID + 1u,
+  SIL_PACKET_COUNT = SIL_HEARTBEAT_SLOT + 1u,
+};
+static unsigned seen_packets[SIL_PACKET_COUNT], gnss_log_requests;
 static uint64_t last_fmt_us;
 static uint64_t fmt_wall_timeout_us = 350000u, fmt_last_state_wall_us, fmt_longest_gap_us;
 static unsigned fmt_frames, fmt_active_frames;
@@ -176,8 +180,16 @@ rt_ssize_t rt_device_write(rt_device_t d,int pos,const void *data,size_t length)
   const uint8_t *p=(const uint8_t *)data;unsigned id,slot,j;
   (void)pos;
   if(d==(rt_device_t)&gnss_token_dev) {
-    static const char expected[]="BESTNAVA 0.1\r\nRECTIMEA 1\r\n";
-    CHECK(length==sizeof(expected)-1 && !memcmp(data,expected,sizeof(expected)-1));
+    /* See tests/runtime/test_runtime.c: assert the request shape, not a
+     * hard-coded receiver port token. */
+    char command[64];
+    CHECK(length>0 && length<sizeof(command));
+    if (length>0 && length<sizeof(command)) {
+      memcpy(command,data,length); command[length]='\0';
+      CHECK(!strncmp(command,"BESTNAVA ",9));
+      CHECK(strstr(command," 0.1\r\nRECTIMEA ")!=NULL);
+      CHECK(length>1 && command[length-2]=='\r' && command[length-1]=='\n');
+    }
     gnss_log_requests++;
   }
   if(d==(rt_device_t)&rc_token_dev) {
@@ -198,13 +210,19 @@ rt_ssize_t rt_device_write(rt_device_t d,int pos,const void *data,size_t length)
   if(d==(rt_device_t)&radio_token_dev) {
     CHECK(length>=12 && p[0]==0xfd);CHECK(p==tx_frame && length<=sizeof(tx_frame));
     id=p[7]|((unsigned)p[8]<<8)|((unsigned)p[9]<<16);
-    slot=id==0 ? 13 : id>=43000 && id<=43012 ? id-43000 : 14;
-    CHECK(slot<14 || id==1 || id==PARAM_VALUE || id==24 || id==31 || id==32 ||
+    slot = id == 0 ? SIL_HEARTBEAT_SLOT :
+        id >= FCU_OPERATION_STATUS_ID && id <= FCU_SENSOR_METRICS_ID ?
+            id - FCU_OPERATION_STATUS_ID : SIL_PACKET_COUNT;
+    CHECK(slot<SIL_PACKET_COUNT || id==1 || id==PARAM_VALUE || id==24 || id==31 || id==32 ||
           id==74 /* VFR_HUD */ || id==MAVLINK_ALTITUDE_ID ||
           id==EXTENDED_SYS_STATE || id==253 /* STATUSTEXT */ || id==65 /* RC_CHANNELS */);
-    if(slot<14 && !seen_packets[slot]++) {
+    if(slot<SIL_PACKET_COUNT && !seen_packets[slot]++) {
       printf("PACKET=");for(j=0;j<length;++j) printf("%02x",p[j]);printf("\n");
     }
+#ifdef FLIGHT_GROUND_STATION
+    if (ground_online)
+      ground_station_forward_fcu(p, length);
+#endif
     if(test_tx_complete) test_tx_complete(d,RT_NULL);
   }
   return (rt_ssize_t)length;
@@ -214,6 +232,22 @@ static void turn(void (*owner)(void *)) { sem_calls=0;if(!setjmp(scheduler)) own
 static ContractHeader h(unsigned source,uint64_t expiry) {
   ContractHeader header;local_header(&header,source,0,test_clock.monotonic_us);
   header.valid_until_us=expiry;header.sequence=1;return header;
+}
+static uint32_t imu_noise_state = 0x12345678u;
+static uint32_t imu_noise_word(void) {
+  imu_noise_state = imu_noise_state * 1664525u + 1013904223u;
+  return imu_noise_state;
+}
+/* Signed pseudo-random LSB amplitude, deterministic for the SIL run. */
+static int32_t imu_noise_lsb(int32_t amplitude) {
+  return (int32_t)(imu_noise_word() % (2u * (uint32_t)amplitude + 1u)) - amplitude;
+}
+static void write_imu_raw_word(uint8_t *b, unsigned offset, int32_t value) {
+  const uint32_t v = (uint32_t)value;
+  b[offset] = (uint8_t)(v >> 8);
+  b[offset + 1u] = (uint8_t)v;
+  b[offset + 2u] = (uint8_t)(v >> 24);
+  b[offset + 3u] = (uint8_t)(v >> 16);
 }
 static void imu_frame(unsigned sequence) {
   uint8_t b[32]={0}; unsigned i,checksum=0;
@@ -234,9 +268,19 @@ static void imu_frame(unsigned sequence) {
     }
   }
 #endif
-  const uint32_t v = (uint32_t)(int32_t)lround(acceleration * 26756268.0);
-  const unsigned offset = 14u + axis * 4u;
-  b[offset]=(uint8_t)(v>>8);b[offset+1]=(uint8_t)v;b[offset+2]=(uint8_t)(v>>24);b[offset+3]=(uint8_t)(v>>16);
+  /* Synthetic IMU noise: 0.003 dps gyro white noise and 0.01 g accelerometer
+   * noise. The first is what makes the stationary gyro-stability metric real;
+   * the second gives the vibration metric a broadband baseline. Amplitudes are
+   * bounded so the closed-loop SIL scenario stays within its envelope. */
+  for (unsigned noise_axis = 0; noise_axis < 3; ++noise_axis) {
+    const int32_t gyro = imu_noise_lsb(8000);
+    const int32_t accel = imu_noise_lsb(26200);
+    write_imu_raw_word(b, 2u + noise_axis * 4u, gyro);
+    write_imu_raw_word(b, 14u + noise_axis * 4u, accel);
+  }
+  const int32_t gravity_raw =
+      (int32_t)lround(acceleration * 26756268.0) + imu_noise_lsb(26200);
+  write_imu_raw_word(b, 14u + axis * 4u, gravity_raw);
   b[26]=0x09;b[27]=0xc4;b[28]=(uint8_t)(sequence>>8);b[29]=(uint8_t)sequence;
   for(i=0;i<30;++i) checksum+=b[i];
   b[30]=(uint8_t)(checksum>>8);b[31]=(uint8_t)checksum;
@@ -255,6 +299,11 @@ static void feed_gnss(unsigned sequence) {
   m.payload.gnss.header=m.header;m.payload.gnss.sensor_instance_id=4;
   m.payload.gnss.calibration_version=1;m.payload.gnss.quality_flags=15;
   m.payload.gnss.fix_type=GNSS_FIX_RTK_FIXED;
+  /* The HIL/synthetic receiver in this scenario simulates a 16-satellite
+   * multi-GNSS fix. The receiver protocol carries only a total count, so the
+   * SIL fixture declares the per-constellation split explicitly instead of
+   * letting the firmware invent one. */
+  m.payload.gnss.satellite_count=16u;
   m.payload.gnss.latitude_deg=0.0;m.payload.gnss.longitude_deg=0.0;m.payload.gnss.altitude_m=0;
   if (fmt_online) {
     /* Position and velocity use the same local plant frame. Invert the WGS84
@@ -275,6 +324,7 @@ static void feed_gnss(unsigned sequence) {
     m.payload.gnss.velocity_variance_m2ps2[axis]=.01f;
   }
   CHECK(runtime_submit_measurement(&m)==STATUS_OK);
+  runtime_update_gnss_constellations(0x07u, 6u, 8u, 2u, 0u, test_clock.monotonic_us);
 }
 
 /* ======================================================================
@@ -509,6 +559,12 @@ static void feed_mag(unsigned sequence)
   m.payload.mag.field_frd_ut[0] = 20.0f;
   m.payload.mag.field_frd_ut[1] = 5.0f;
   m.payload.mag.field_frd_ut[2] = 42.0f;
+#ifdef FLIGHT_GROUND_STATION
+  /* Ground scenario: a body-fixed magnetic disturbance starts 10 s after boot,
+   * so the interference metric has a real field-norm change to detect. */
+  if (ground_online && !fmt_online && test_clock.monotonic_us > 10000000u)
+    m.payload.mag.field_frd_ut[2] += 22.0f;
+#endif
   if (fmt_online) {
     /* The virtual magnetic field must have the declination used by the INS.
      * An arbitrary east component creates a heading bias even on the ground. */
@@ -1525,7 +1581,8 @@ int main(int argc, char **argv)
         feed_operator(0, 0.0f);
       if (!fmt_online || fmt_fresh()) {
         if (ms % 20u == 0u)
-          feed_baro(ms, fmt_online ? fmt_state.altitude_m - fmt_origin.altitude_m : 0.0f);
+          feed_baro(ms, fmt_online ? fmt_state.altitude_m - fmt_origin.altitude_m
+                                   : 0.003f * (float)ms / 1000.0f);
         const unsigned gnss_period_ms = fmt_online ? 100u : 200u;
         if (ms % gnss_period_ms == gnss_period_ms - 10u)
           feed_gnss(ms);
@@ -1790,6 +1847,7 @@ int main(int argc, char **argv)
   sil_print_state("final");
   runtime_get_stats(&stats);
   CHECK(seen_packets[FCU_STORAGE_STATUS_ID - FCU_OPERATION_STATUS_ID] > 0);
+  CHECK(seen_packets[FCU_SENSOR_METRICS_ID - FCU_OPERATION_STATUS_ID] > 0);
   CHECK((seen_packets[FCU_BUILD_INFO_ID - FCU_OPERATION_STATUS_ID] > 0) ==
         (FLIGHT_TELEMETRY_ABI_LOCK != 0));
   CHECK(stats.control_updates > 100u);

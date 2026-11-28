@@ -57,6 +57,8 @@ typedef struct {
   ControlHealth control_health;
   uint32_t control_reference_id;
   RuntimeSensorHealth sensors[RUNTIME_SENSOR_COUNT];
+  RuntimeSensorMetrics metrics;
+  uint64_t metrics_gnss_updated_us;
   ControlBundle bundle;
   uint32_t bundle_revision;
   ActuatorDemand demand;

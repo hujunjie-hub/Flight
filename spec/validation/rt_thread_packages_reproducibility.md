@@ -111,3 +111,19 @@ python tests/guidance/check_target_build.py
 ```
 
 验证入口会核对三个包的实际 HEAD 和跟踪文件状态，验证失败时链接步骤返回 BLOCKED。源目录检查允许 SCons 生成的未跟踪对象和 `.su` 文件。
+
+## 9. 2026-11-27 更新：两个包的 SConscript 修复
+
+OWNER 指示“更新所有 STM32 工具包到最新”。核对结果：
+
+| 包 | 旧 pin | 新 pin | 上游改动 |
+|---|---|---|---|
+| CMSIS_CORE | `latest@39d8e01f0be8` | 不变（已是上游 HEAD） | — |
+| STM32H7_HAL_DRIVER | `latest@2c03376320f5` | `latest@26d22e5d5e39` | 仅 `SConscript`：对象/依赖文件生成到构建目录，不再污染包源码目录 |
+| STM32H7_CMSIS_DRIVER | `latest@fa5a691ab91e` | `latest@e6cc7377d39f` | 仅 `SConscript`：启动/系统源文件对象路径同样相对化 |
+
+- 两个包的上游增量 **只涉及 SConscript 对象路径**（`git diff` 逐行确认），HAL/CMSIS 源码零变化。
+- `tools/rt_packages.lock.json` 已更新 `pinned_version`/`pinned_commit`，并在被更新的条目中保留 `previous_pin`；`resolved_by` 记录本次 OWNER 指令。
+- 验证：`python tools/check_rt_packages_lock.py --installed` 输出 `problems: []`；重建后 `Flight.bin` 与更新前 550 MHz 镜像逐字节一致（见证据包）；`check_drivers.py`、目标链接检查与 550 MHz 目标板 SWD 冒烟通过。
+- 注：本节不改变 §1–§7 的历史记录；旧 pin 之后若需回滚，按 `previous_pin` 检出并重建锁即可。
+

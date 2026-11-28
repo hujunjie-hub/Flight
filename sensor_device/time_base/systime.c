@@ -341,17 +341,37 @@ static Status impl_clock_ticks_to_mono_us(uint64_t tick64, uint32_t time_epoch, 
   return time_map_internal(&time, tick64, mono_us);
 }
 
+static uint64_t time_holdover_uncertainty_ns(uint64_t initial_ns, uint64_t age_us,
+                                            uint32_t rate_bound_ppb)
+{
+  /* A rate of one ppb contributes one ns per second. Round the
+   * subsecond contribution up so the error bound stays conservative. */
+  const uint64_t seconds = age_us / 1000000ull;
+  const uint64_t partial_ns =
+      ((age_us % 1000000ull) * rate_bound_ppb + 999999ull) / 1000000ull;
+  if (initial_ns > UINT64_MAX - partial_ns ||
+      (rate_bound_ppb != 0u &&
+       seconds > (UINT64_MAX - initial_ns - partial_ns) / rate_bound_ppb)) {
+    return UINT64_MAX;
+  }
+  return initial_ns + seconds * rate_bound_ppb + partial_ns;
+}
+
 static uint64_t time_utc_uncertainty_ns(const TimeService *service, uint64_t now_us)
 {
-  uint64_t age_us;
-  uint64_t growth_ns;
-
   if (service->utc_have_mapping == 0u) {
     return 0u;
   }
-  age_us = (now_us > service->utc_anchor_mono_us) ? (now_us - service->utc_anchor_mono_us) : 0u;
-  growth_ns = age_us * (uint64_t)service->config.holdover_rate_bound_ppb / 1000ull;
-  return (uint64_t)service->utc_accuracy_ns + growth_ns;
+  const uint64_t age_us = now_us > service->utc_anchor_mono_us ?
+      now_us - service->utc_anchor_mono_us : 0u;
+  return time_holdover_uncertainty_ns(service->utc_accuracy_ns, age_us,
+                                      service->config.holdover_rate_bound_ppb);
+}
+
+static uint8_t time_utc_reference_timed_out(const TimeService *service, uint64_t now_us)
+{
+  return service->utc_have_mapping != 0u && now_us >= service->utc_last_update_mono_us &&
+         now_us - service->utc_last_update_mono_us > service->config.utc_timeout_us;
 }
 
 static Status impl_time_get_status(TimeServiceStatus *out)
@@ -378,10 +398,7 @@ static Status impl_time_get_status(TimeServiceStatus *out)
                        (uint64_t)time.config.pps_timeout_us)
                       ? 1u
                       : 0u;
-  utc_timed_out = (time.utc_have_mapping != 0u &&
-                   now_us >= time.utc_last_update_mono_us &&
-                   now_us - time.utc_last_update_mono_us >
-                       (uint64_t)time.config.utc_timeout_us) ? 1u : 0u;
+  utc_timed_out = time_utc_reference_timed_out(&time, now_us);
 
   time.utc_valid = (time.utc_have_mapping != 0u &&
                        uncertainty_ns <= (uint64_t)time.config.utc_max_uncertainty_ns &&
@@ -491,15 +508,17 @@ static Status impl_time_get_mapping_status(uint32_t source_clock_domain_id, Cloc
         time.config.holdover_rate_bound_ppb > 0u) {
       uint64_t budget_ns = (uint64_t)time.config.utc_max_uncertainty_ns -
                            (uint64_t)time.utc_accuracy_ns;
-      uint64_t valid_us = budget_ns * 1000ull /
+      uint64_t valid_us = budget_ns * 1000000ull /
                           (uint64_t)time.config.holdover_rate_bound_ppb;
       out->valid_until_local_us = time.utc_anchor_mono_us + valid_us;
     } else {
       out->valid_until_local_us = time.utc_anchor_mono_us;
     }
-    if (time.utc_valid == 0u) {
+    if (time.local_valid == 0u || uncertainty > time.config.utc_max_uncertainty_ns) {
       out->mapping_state = CLOCK_MAPPING_DEGRADED;
-    } else if (time.discipline_state == LOCAL_TIMEBASE_HOLDOVER) {
+    } else if (time.discipline_state == LOCAL_TIMEBASE_HOLDOVER ||
+               (time.discipline_state == LOCAL_TIMEBASE_LOCKED &&
+                time_utc_reference_timed_out(&time, now_us))) {
       out->mapping_state = CLOCK_MAPPING_HOLDOVER;
     } else if (uncertainty <= time.config.utc_locked_uncertainty_ns &&
                time.discipline_state == LOCAL_TIMEBASE_LOCKED) {
@@ -519,8 +538,8 @@ static Status impl_time_get_mapping_status(uint32_t source_clock_domain_id, Cloc
     out->anchor_source_time_ns = time.ext_anchor_source_ns;
     out->anchor_local_time_us = time.ext_anchor_local_us;
     out->source_rate_error_ppb = time.ext_rate_ppb;
-    out->uncertainty_ns = time.ext_uncertainty_ns +
-                          age_us * (uint64_t)time.config.holdover_rate_bound_ppb / 1000ull;
+    out->uncertainty_ns = time_holdover_uncertainty_ns(time.ext_uncertainty_ns, age_us,
+                                                       time.config.holdover_rate_bound_ppb);
     out->last_sync_local_us = time.ext_last_update_us;
     out->valid_until_local_us = 0u;
     out->mapping_state = CLOCK_MAPPING_LOCKED;
@@ -668,6 +687,7 @@ static Status impl_time_submit_gnss_time(const GnssTimeObservation *observation)
   int64_t new_offset;
   int64_t diff;
   uint64_t paired_tick;
+  uint64_t accuracy_ns;
 
   if (observation == NULL || !time_initialized) {
     return STATUS_NOT_READY;
@@ -700,6 +720,7 @@ static Status impl_time_submit_gnss_time(const GnssTimeObservation *observation)
   (void)time_now(&time, &now_us);
 
   new_offset = (int64_t)observation->utc_time_ns - (int64_t)(mono_at_pps * 1000ull);
+  accuracy_ns = observation->receiver_accuracy_ns;
   if (time.utc_have_mapping == 0u) {
     time.utc_offset_ns = (uint64_t)new_offset;
     time.utc_mapping_epoch++;
@@ -710,10 +731,14 @@ static Status impl_time_submit_gnss_time(const GnssTimeObservation *observation)
       time.utc_mapping_epoch++;
     } else {
       time.utc_offset_ns = (uint64_t)((int64_t)time.utc_offset_ns + diff / 8);
+      /* Include the part of the latest PPS correction still outside the
+       * smoothed mapping. Its sign does not reduce receiver uncertainty. */
+      const int64_t residual = diff - diff / 8;
+      accuracy_ns += (uint64_t)(residual < 0 ? -residual : residual);
     }
   }
   time.utc_have_mapping = 1u;
-  time.utc_accuracy_ns = observation->receiver_accuracy_ns;
+  time.utc_accuracy_ns = accuracy_ns > UINT32_MAX ? UINT32_MAX : (uint32_t)accuracy_ns;
   time.utc_anchor_mono_us = mono_at_pps;
   time.utc_last_update_mono_us = now_us;
   time.utc_valid = 1u;

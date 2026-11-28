@@ -34,10 +34,14 @@ models = [
 group = []
 for name, dependency, sources, includes in models:
     placement = ' -DFLIGHT_NAV_DTCM' if name == 'Navigation' else ''
+    # TEMPORARY H723 bring-up time probe (see kf_gins_ins.cpp); opt-in only so
+    # normal and CI builds never include the diagnostic.
+    probe = (' -DFLIGHT_M3_COST_PROBE'
+             if name == 'Navigation' and os.environ.get('FLIGHT_M3_COST_PROBE') else '')
     group.extend(DefineGroup(name, sources, depend=[dependency], CPPPATH=paths,
         LOCAL_CPPPATH=[os.path.join(cwd, folder) for folder in includes],
         LOCAL_CFLAGS=' -std=c99 -fno-short-enums',
-        LOCAL_CXXFLAGS=' -std=c++14 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-short-enums' + placement,
+        LOCAL_CXXFLAGS=' -std=c++14 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-short-enums' + placement + probe,
         LIBS=['m']))
 
 if GetDepend('FMS_ENABLE') or GetDepend('GUIDANCE_ENABLE'):

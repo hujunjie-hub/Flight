@@ -22,20 +22,29 @@ typedef struct {
 
 #define UNICORE_ASCII_LINE_CAPACITY 768u
 
-enum { UNICORE_ASCII_BESTNAV = 1, UNICORE_ASCII_RECTIME = 2 };
+enum {
+  UNICORE_ASCII_BESTNAV = 1, UNICORE_ASCII_RECTIME = 2,
+  UNICORE_ASCII_PPS_CONFIGURATION = 3
+};
 typedef struct {
   uint16_t length;
   uint8_t collecting;
   char line[UNICORE_ASCII_LINE_CAPACITY];
   uint32_t valid_frames, crc_errors, malformed_frames, overflows;
+  /* Structurally valid logs that carry no computed solution (indoor/no-fix):
+   * the link is alive but the receiver has nothing to report yet. */
+  uint32_t no_solution_frames;
 } UnicoreAsciiParser;
 typedef struct {
   uint8_t kind;
   uint64_t gps_time_ns, utc_time_ns;
   uint32_t receiver_accuracy_ns;
+  int32_t receiver_clock_offset_ns;
   uint16_t output_delay_ms;
+  uint8_t pps_configuration_valid;
   UnicorePvt pvt;
 } UnicoreAsciiMessage;
-/* 0 incomplete/other log, 1 decoded, negative rejected. No allocation. */
+/* 0 incomplete/other log, 1 decoded, 2 valid log without solution, negative
+ * rejected. No allocation. */
 int unicore_ascii_feed(UnicoreAsciiParser *parser,uint8_t byte,UnicoreAsciiMessage *out);
 #endif

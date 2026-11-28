@@ -5,6 +5,8 @@
 
 int ground_station_open(uint16_t port);
 void ground_station_close(void);
+/* Forward FCU diagnostic messages through the existing SIL UDP sequence. */
+void ground_station_forward_fcu(const uint8_t *frame, size_t size);
 void ground_station_apply_config(ProductControllerConfig *config);
 typedef struct {
     uint32_t (*command)(uint16_t command, float argument);

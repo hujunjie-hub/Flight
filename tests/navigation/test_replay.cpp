@@ -164,7 +164,10 @@ void run_forward(ForwardResult &result) {
     CHECK(result.core.initialize(config, init) == kOk);
 
     const double dt = 0.001;
-    const std::uint32_t checkpoints_every = 8u;
+    /* CR covariance decimation: a checkpoint may only be saved on a covariance
+     * boundary (saveCheckpoint refuses mid-interval snapshots), so the history
+     * cadence is the decimation interval, not an arbitrary sample count. */
+    const std::uint32_t checkpoints_every = kCovarianceDecimationSteps;
 
     for (std::uint32_t step = 1u; step <= 40u; ++step) {
         const std::uint64_t time_us = static_cast<std::uint64_t>(step) * 1000u;
@@ -192,6 +195,7 @@ void run_forward(ForwardResult &result) {
         }
 
         if ((step % checkpoints_every) == 0u) {
+            CHECK(result.core.checkpointAllowed());
             QuadCheckpoint checkpoint;
             CHECK(result.core.saveCheckpoint(&checkpoint, 1u, 0u, 1u, time_us, step) == kOk);
             CHECK(result.history.pushCheckpoint(checkpoint));
@@ -225,24 +229,32 @@ void test_replay_equivalence() {
     run_forward(forward);
 
     std::uint32_t checkpoint_index = 0u;
+    /* Checkpoints only exist on CR covariance boundaries (10 ms here), so the
+     * newest usable checkpoint for the 24 ms query is the 20 ms boundary. */
     CHECK(forward.history.findCheckpoint(24000u, &checkpoint_index));
-    CHECK(forward.history.checkpoint(checkpoint_index).sample_time_us == 24000u);
+    CHECK(forward.history.checkpoint(checkpoint_index).sample_time_us == 20000u);
+    CHECK((forward.history.checkpoint(checkpoint_index).imu_sequence % kCovarianceDecimationSteps) == 0u);
 
     /* The shadow must carry the same configuration; the checkpoint only holds
      * state, not noise/lever/gate settings. */
     QuadCore shadow;
     CHECK(shadow.initialize(make_config(), make_init()) == kOk);
+    CHECK(shadow.atCovarianceBoundary());
     ReplayEngine engine;
     ReplayCandidate candidate;
     CHECK(engine.replay(forward.history, checkpoint_index, forward.last_time_us,
                         forward.last_sequence, 1u, shadow, &candidate) == kOk);
     CHECK(candidate.target_imu_sequence == forward.last_sequence);
-    CHECK(candidate.applied_observations == 1u); /* only the baro at 30 ms is after 24 ms */
+    /* The GNSS position at 24 ms and the baro at 30 ms are after the 20 ms
+     * checkpoint; the baro at 10/20 ms is already inside the checkpoint. */
+    CHECK(candidate.applied_observations == 2u);
 
     /* The 32-byte IMU slot stores six floats (spec 07 §6.4), so replaying the
      * stored increments is not bit-identical to the forward run that used
      * doubles; the difference is bounded by the float quantization of the
-     * increments and stays far below any navigation-relevant threshold. */
+     * increments and stays far below any navigation-relevant threshold. With
+     * the checkpoint confined to a covariance boundary the decimation grouping
+     * is identical, so only the float quantization remains (no phase error). */
     const double diff = max_state_diff(forward.core, shadow);
     std::printf("replay equivalence: max |active - shadow| = %.3e (float IMU slot)\n", diff);
     CHECK_NEAR(diff, 0.0, 1.0e-7);
@@ -287,12 +299,16 @@ void test_replay_equivalence() {
     CHECK(engine.commit(committed, candidate, 1u, forward.last_sequence) == kOk);
     CHECK_NEAR(max_state_diff(forward.core, committed), 0.0, 1.0e-7);
 
-    /* Stale revision and wrong boundary are refused. */
+    /* Stale revision is refused. A candidate that targets a completed boundary
+     * BEHIND the newest IMU is accepted: spec 05 §5.3 step 4 commits at the
+     * last completed boundary and the serialized owner propagates the active
+     * core forward afterwards (catch-up), so the commit itself no longer
+     * requires the newest sequence. */
     QuadCore other;
     CHECK(other.initialize(make_config(), make_init()) == kOk);
     CHECK(engine.commit(other, candidate, 2u, forward.last_sequence) == kErrArgument);
-    CHECK(engine.commit(other, candidate, 1u, forward.last_sequence + 1u) ==
-          kErrTimeDiscontinuity);
+    CHECK(engine.commit(other, candidate, 1u, forward.last_sequence + 1u) == kOk);
+    CHECK_NEAR(max_state_diff(forward.core, other), 0.0, 1.0e-7);
 }
 
 void test_acceptance_rules() {
@@ -338,14 +354,26 @@ void test_acceptance_rules() {
     ObservationRecord overflow = baro_record(6100000u, 999u, 0.5);
     CHECK(full.acceptObservation(overflow, 6100100u, 1u, 7u) == AcceptStatus::kJournalFull);
     CHECK(full.journalCount() == kJournalSlots);
+    const auto watermark = full.journalHighWatermark();
+    full.discardJournalFrom(watermark - 2u);
+    CHECK(full.journalCount() == kJournalSlots - 2u);
+    CHECK(full.journal(0).id.source_sequence == 100u);
+    CHECK(full.journal(kJournalSlots - 3u).id.source_sequence == 100u + kJournalSlots - 3u);
+    CHECK(full.journalHighWatermark() == watermark);
+    CHECK(full.acceptObservation(overflow, 6100100u, 1u, 7u) == AcceptStatus::kAccepted);
+    CHECK(full.journal(kJournalSlots - 2u).journal_sequence == watermark);
 }
 
 void test_checkpoint_selection_and_imu_ring() {
     InsHistory history;
-    const QuadConfig config = make_config();
+    QuadConfig config = make_config();
+    /* Ring/order semantics are independent of the CR cadence: run the legacy
+     * per-IMU covariance path (N=1) so every step is a legal boundary. */
+    config.covariance_decimation_steps = 1u;
     const QuadInitState init = make_init();
     QuadCore core;
     CHECK(core.initialize(config, init) == kOk);
+    CHECK(core.covarianceDecimationSteps() == 1u);
 
     for (std::uint32_t step = 1u; step <= 20u; ++step) {
         const std::uint64_t time_us = static_cast<std::uint64_t>(step) * 1000u;
@@ -400,6 +428,159 @@ void test_checkpoint_selection_and_imu_ring() {
     CHECK(history.checkpoint(index).imu_sequence == 300u + kCheckpointSlots);
 }
 
+/*
+ * CR covariance decimation: a checkpoint is only valid on a covariance
+ * boundary. The accumulator phase and the interval start state are not part of
+ * the 2304 B checkpoint schema, so a mid-interval snapshot cannot be replayed
+ * consistently. This must fail closed, not silently persist a snapshot whose
+ * restored shadow re-groups the Phi/Q intervals.
+ */
+void test_checkpoint_requires_covariance_boundary() {
+    QuadConfig config = make_config();
+    CHECK(config.covariance_decimation_steps == kCovarianceDecimationSteps);
+
+    QuadCore core;
+    CHECK(core.initialize(config, make_init()) == kOk);
+    CHECK(core.covarianceDecimationSteps() == kCovarianceDecimationSteps);
+    CHECK(core.covariancePropagationCount() == 0u);
+    CHECK(core.atCovarianceBoundary());
+
+    QuadCheckpoint checkpoint;
+    for (std::uint32_t step = 1u; step <= kCovarianceDecimationSteps; ++step) {
+        CHECK(core.propagate(static_increment(core.nominal(), 0.001)) == kOk);
+        const bool boundary = (step % kCovarianceDecimationSteps) == 0u;
+        CHECK(core.atCovarianceBoundary() == boundary);
+        CHECK(core.checkpointAllowed() == boundary);
+        CHECK(core.covariancePhase() ==
+              static_cast<std::uint8_t>(boundary ? 0u : step));
+        const Status status = core.saveCheckpoint(
+            &checkpoint, 1u, 0u, 1u, static_cast<std::uint64_t>(step) * 1000u, step);
+        if (boundary) {
+            CHECK(status == kOk);
+            CHECK(core.covariancePropagationCount() == 1u);
+        } else {
+            CHECK(status == kErrArgument); /* fail-closed */
+        }
+    }
+
+    /* A restored checkpoint resumes with the empty phase of the saving core. */
+    QuadCore restored;
+    CHECK(restored.initialize(config, make_init()) == kOk);
+    CHECK(restored.restoreCheckpoint(checkpoint) == kOk);
+    CHECK(restored.atCovarianceBoundary());
+    CHECK(restored.covariancePhase() == 0u);
+
+    /* 0 keeps the compiled CR default (zeroed/marshalled config), > max is
+     * refused instead of silently saturating. */
+    QuadConfig zero = make_config();
+    zero.covariance_decimation_steps = 0u;
+    QuadCore defaulted;
+    CHECK(defaulted.initialize(zero, make_init()) == kOk);
+    CHECK(defaulted.covarianceDecimationSteps() == kCovarianceDecimationSteps);
+    CHECK(defaulted.config().covariance_decimation_steps == kCovarianceDecimationSteps);
+
+    QuadConfig too_large = make_config();
+    too_large.covariance_decimation_steps =
+        static_cast<std::uint8_t>(kMaxCovarianceDecimationSteps + 1u);
+    QuadCore rejected;
+    CHECK(rejected.initialize(too_large, make_init()) == kErrArgument);
+
+    /* N=1 restores the per-IMU baseline: every step is a boundary. */
+    QuadConfig single = make_config();
+    single.covariance_decimation_steps = 1u;
+    QuadCore every_step;
+    CHECK(every_step.initialize(single, make_init()) == kOk);
+    for (std::uint32_t step = 0u; step < 3u; ++step) {
+        CHECK(every_step.propagate(static_increment(every_step.nominal(), 0.001)) == kOk);
+        CHECK(every_step.atCovarianceBoundary());
+    }
+    CHECK(every_step.covariancePropagationCount() == 3u);
+}
+
+/* A replay target that is not a covariance boundary cannot produce a replayable
+ * candidate; the engine must refuse it instead of returning a mid-interval
+ * checkpoint that restoreCheckpoint() would silently clear. */
+void test_replay_rejects_non_boundary_target() {
+    QuadConfig config = make_config();
+    const QuadInitState init = make_init();
+    QuadCore core;
+    CHECK(core.initialize(config, init) == kOk);
+    InsHistory history;
+    for (std::uint32_t step = 1u; step <= 25u; ++step) {
+        const std::uint64_t time_us = static_cast<std::uint64_t>(step) * 1000u;
+        const ImuIncrement increment = static_increment(core.nominal(), 0.001);
+        CHECK(core.propagate(increment) == kOk);
+        CHECK(history.pushImu(time_us, increment, step));
+        if (step == 20u) {
+            QuadCheckpoint checkpoint;
+            CHECK(core.saveCheckpoint(&checkpoint, 1u, 0u, 1u, time_us, step) == kOk);
+            CHECK(history.pushCheckpoint(checkpoint));
+        }
+    }
+    std::uint32_t index = 0u;
+    CHECK(history.findCheckpoint(20000u, &index));
+    QuadCore shadow;
+    CHECK(shadow.initialize(config, init) == kOk);
+    ReplayEngine engine;
+    ReplayCandidate candidate;
+    CHECK(engine.replay(history, index, 25000u, 25u, 1u, shadow, &candidate) ==
+          kErrTimeDiscontinuity);
+}
+
+/*
+ * Root-cause characterisation for the bench replay starvation (M3-REPLAY-COMMIT
+ * analysis, not a fix): a commit calls invalidateAfter(base, revision), which
+ * destroys every checkpoint created while that replay was in flight; only the
+ * commit boundary is re-saved. This leaves a hole in the history between 'base'
+ * and the commit boundary, and any later job whose search start falls inside
+ * that hole silently selects the old base checkpoint, which re-inflates the
+ * replay span (observed max_begin_gap_us = 75,003 on the H723 bench).
+ * The caller must therefore reject observations whose quantized IMU boundary is
+ * already committed instead of replaying them from the hole; see the CR report
+ * for the minimal kf_gins_ins.cpp patch.
+ */
+void test_invalidate_after_creates_replay_hole() {
+    InsHistory history;
+    QuadConfig config = make_config();
+    config.covariance_decimation_steps = 1u; /* checkpoint every step */
+    QuadCore core;
+    CHECK(core.initialize(config, make_init()) == kOk);
+    for (std::uint32_t step = 1u; step <= 80u; ++step) {
+        const std::uint64_t time_us = static_cast<std::uint64_t>(step) * 1000u;
+        CHECK(core.propagate(static_increment(core.nominal(), 0.001)) == kOk);
+        if ((step % 10u) == 0u) {
+            QuadCheckpoint checkpoint;
+            CHECK(core.saveCheckpoint(&checkpoint, 1u, 0u, 1u, time_us, step) == kOk);
+            CHECK(history.pushCheckpoint(checkpoint));
+        }
+    }
+    std::uint32_t index = 0u;
+    CHECK(history.findCheckpoint(79000u, &index));
+    CHECK(history.checkpoint(index).sample_time_us == 70000u); /* no hole yet */
+
+    /* Same sequence as a commit: invalidate every checkpoint after the replay
+     * base, then save the commit boundary under the new revision. */
+    history.invalidateAfter(20000u, 2u);
+    QuadCheckpoint committed;
+    CHECK(core.saveCheckpoint(&committed, 2u, 0u, 1u, 80000u, 80u) == kOk);
+    CHECK(history.pushCheckpoint(committed));
+
+    /* 10 ms / 20 ms survive; 30..70 were created during the replay and are
+     * gone; 80 ms is newer than the 79 ms search. The next job can only start
+     * at 20 ms, i.e. with a 60 ms span instead of the 10 ms cadence. */
+    CHECK(history.findCheckpoint(79000u, &index));
+    CHECK(history.checkpoint(index).sample_time_us == 20000u);
+    CHECK(history.checkpoint(index).fusion_revision == 2u);
+    CHECK(history.findCheckpoint(15000u, &index));
+    CHECK(history.checkpoint(index).sample_time_us == 10000u);
+    CHECK(history.findCheckpoint(80000u, &index));
+    CHECK(history.checkpoint(index).sample_time_us == 80000u);
+
+    /* The 60 ms span is exactly the max_begin_gap class measured on target. */
+    const std::uint64_t span_us = 80000u - 20000u;
+    CHECK(span_us > kCheckpointIntervalUs * 5u);
+}
+
 } // namespace
 
 int main() {
@@ -407,6 +588,9 @@ int main() {
     test_replay_equivalence();
     test_acceptance_rules();
     test_checkpoint_selection_and_imu_ring();
+    test_checkpoint_requires_covariance_boundary();
+    test_replay_rejects_non_boundary_target();
+    test_invalidate_after_creates_replay_hole();
     std::printf("test_replay: %d checks, %d failures\n", g_checks, g_failures);
     return (g_failures == 0) ? 0 : 1;
 }

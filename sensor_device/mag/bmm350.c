@@ -2109,6 +2109,7 @@ static struct rt_mutex g_mag_lock;
 static rt_device_t g_timebase;
 static struct mag_stats g_mag_stats;
 static uint32_t g_mag_sequence;
+static rt_tick_t g_mag_status_tick;
 static uint8_t g_mag_ready;  /* part configured, bus and timebase held */
 static uint8_t g_mag_opened; /* single owner currently holds the device open */
 
@@ -2288,6 +2289,7 @@ static rt_err_t mag_control(rt_device_t dev, int cmd, void *args)
     {
         struct bmm350_mag_temp_data value;
         struct magnetometer_compensated *out = args;
+        uint8_t ready;
         int result;
         if (!out)
         {
@@ -2298,11 +2300,35 @@ static rt_err_t mag_control(rt_device_t dev, int cmd, void *args)
             return -RT_EIO;
         }
         rt_mutex_take(&g_mag_lock, RT_WAITING_FOREVER);
-        result = bmm350_get_compensated_mag_xyz_temp_data(&value, &g_bmm);
+        const rt_tick_t now = rt_tick_get();
+        if (rt_pin_read(MAG_DATA_READY_PIN) != PIN_HIGH &&
+            (rt_tick_t)(now - g_mag_status_tick) < rt_tick_from_millisecond(10))
+        {
+            rt_mutex_release(&g_mag_lock);
+            return -RT_EEMPTY;
+        }
+        g_mag_status_tick = now;
+        result = bmm350_get_interrupt_status(&ready, &g_bmm);
+        if (!result && !ready)
+        {
+            rt_mutex_release(&g_mag_lock);
+            return -RT_EEMPTY;
+        }
+        if (!result)
+        {
+            result = bmm350_get_compensated_mag_xyz_temp_data(&value, &g_bmm);
+        }
+        if (!result)
+        {
+            g_mag_stats.samples++;
+        }
+        else
+        {
+            g_mag_stats.errors++;
+        }
         rt_mutex_release(&g_mag_lock);
         if (result)
         {
-            g_mag_stats.errors++;
             return -RT_EIO;
         }
         out->xyz_ut[0] = value.x;

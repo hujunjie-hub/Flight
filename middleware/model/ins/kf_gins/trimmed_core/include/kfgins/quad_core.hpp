@@ -68,6 +68,42 @@ constexpr std::size_t kQuadCheckpointBytes = 2304u;
 static_assert(sizeof(QuadCheckpoint) == kQuadCheckpointBytes,
               "checkpoint must fit the fixed 2304-byte slot");
 
+/*
+ * Covariance decimation (CR approved for the H723 bench bring-up).
+ *
+ * The H723 Cortex-M7 double-precision FPU measures ~4-5 cycles/operation, so a
+ * full 22x22 covariance propagation costs >300 us and cannot meet the M3 P9
+ * replay budget at the 1 kHz IMU rate. The nominal state still propagates on
+ * every IMU increment; the covariance transition and process noise are
+ * aggregated over `config.covariance_decimation_steps` increments and evaluated
+ * once per interval at the interval start state.
+ *
+ * A checkpoint is a delta_x = 0 feedback boundary AND a covariance boundary:
+ * saveCheckpoint() refuses a mid-interval snapshot. This is what makes shadow
+ * replay exact up to IMU-slot float quantization: the restored core starts with
+ * an empty accumulator, and the replayed increments are grouped from the same
+ * interval start state as the active filter used, so no accumulation phase has
+ * to be serialized. kCovarianceDecimationSteps / kMaxCovarianceDecimationSteps
+ * are defined in quad_types.hpp next to QuadConfig.
+ */
+
+/*
+ * Interval-start state subset used by buildPhi()/propagateCovariance(). Only
+ * these fields are read, so the accumulator does not need a full QuadNominal
+ * (keeps QuadCore inside the 14 KiB active arena of spec 07 §6.4).
+ */
+struct CovarianceIntervalStart {
+    Vec3 pos; /* geodetic LLH at the interval start */
+    Vec3 vel; /* NED velocity at the interval start */
+    Mat3 cbn; /* body FRD -> nav NED at the interval start */
+};
+
+/* Interval accumulator for the decimated covariance propagation. */
+struct CovarianceAccumulator {
+    CovarianceIntervalStart start{}; /* interval start, needed by Phi/Q */
+    ImuIncrement sum{};              /* aggregated compensated IMU increment */
+    std::uint32_t steps = 0u;
+};
 
 class QuadCore {
 public:
@@ -82,9 +118,32 @@ public:
     /*
      * One INS propagation step over one IMU increment.  The increment is
      * compensated with the current bias/scale estimates exactly like the
-     * upstream GIEngine::insPropagation() does for 'imucur'.
+     * upstream GIEngine::insPropagation() does for 'imucur'.  The nominal state
+     * advances every call; the covariance advances only on a decimation
+     * boundary (see kCovarianceDecimationSteps).
      */
     Status propagate(const ImuIncrement &increment);
+
+    /* True when the covariance accumulator is empty, i.e. the current state is
+     * a legal checkpoint / replay-commit boundary. */
+    bool atCovarianceBoundary() const { return covariance_accumulator_.steps == 0u; }
+    /* Steps accumulated since the last covariance boundary (0 at a boundary).
+     * The serialized owner uses it to target the latest completed boundary
+     * instead of the newest IMU (spec 05 §5.3 step 4). */
+    std::uint32_t covarianceSteps() const { return covariance_accumulator_.steps; }
+
+    /* True when a checkpoint can be saved at the current state. */
+    bool checkpointAllowed() const { return atCovarianceBoundary(); }
+
+    /* Decimation interval in IMU increments (1 = per-IMU baseline). */
+    std::uint8_t covarianceDecimationSteps() const { return decimation_steps_; }
+    /* Increments aggregated into the pending covariance interval (0 at a
+     * boundary). Exposed so the CR validation test can prove the grouping. */
+    std::uint8_t covariancePhase() const {
+        return static_cast<std::uint8_t>(covariance_accumulator_.steps);
+    }
+    /* Number of completed 22x22 covariance propagations, for cost accounting. */
+    std::uint32_t covariancePropagationCount() const { return covariance_propagations_; }
 
     /*
      * GNSS antenna position update (upstream gnssUpdate plus NIS gate).
@@ -130,17 +189,22 @@ public:
     Status setCovarianceForTest(const Mat22 &cov);
 
     /*
-     * Checkpoint on the current delta_x = 0 boundary (spec 05 §5.2).  The
-     * metadata owned by M3 is passed through so the checkpoint is
-     * self-describing for replay (fusion revision, origin/state epoch, IMU
-     * boundary and sequence).
+     * Checkpoint on the current delta_x = 0 feedback AND covariance boundary
+     * (spec 05 §5.2).  A mid-interval call is refused with kErrArgument: the
+     * accumulator phase and the interval-start state are what make the
+     * decimated covariance sequence reproducible, and neither is serialized, so
+     * a mid-interval snapshot could not be replayed consistently.  The metadata
+     * owned by M3 is passed through so the checkpoint is self-describing for
+     * replay (fusion revision, origin/state epoch, IMU boundary and sequence).
      */
     Status saveCheckpoint(QuadCheckpoint *out, std::uint32_t fusion_revision, std::uint32_t origin_id,
                           std::uint32_t state_epoch, std::uint64_t sample_time_us,
                           std::uint32_t imu_sequence) const;
 
     /* Restores a checkpoint into this core; the error state is reset to zero
-     * because checkpoints only exist on a feedback boundary. */
+     * because checkpoints only exist on a feedback boundary, and the covariance
+     * accumulator is empty because checkpoints only exist on a covariance
+     * boundary. */
     Status restoreCheckpoint(const QuadCheckpoint &in);
 
 private:
@@ -149,15 +213,24 @@ private:
     struct Workspace {
         Mat22 phi;     /* state transition, then reused as K*H*P during updates */
         Mat22 scratch; /* temporary product / covariance backup */
-        Mat22x3 k;     /* Kalman gain (22x3) */
-        Mat22x3 ks;    /* K*S (22x3) */
-        Mat3x22 hp;    /* H*P (3x22) */
+        /*
+         * P H^T (22x3) and H P (3x22) are 66 doubles each and are never live at
+         * the same time inside applyUpdate(): P H^T is consumed into ks before
+         * H P is formed, and the buffer is reused for K*S afterwards. Sharing
+         * the storage keeps the core within the 14 KiB arena (spec 07 §6.4)
+         * without any dynamic allocation.
+         */
+        union GainBuffer {
+            Mat22x3 k;  /* P H^T, then K*S in the KSK^T product */
+            Mat3x22 hp; /* H P in the KHP product */
+        } gain;
+        Mat22x3 ks;    /* K*S */
         Mat3 s;        /* innovation covariance */
         Mat3 l;        /* Cholesky factor of s */
     };
 
-    Status propagateCovariance(const QuadNominal &pre, const ImuIncrement &compensated);
-    void buildPhi(const QuadNominal &pre, const ImuIncrement &compensated);
+    Status propagateCovariance(const CovarianceIntervalStart &pre, const ImuIncrement &compensated);
+    void buildPhi(const CovarianceIntervalStart &pre, const ImuIncrement &compensated);
     Status applyUpdate(int m, const double *dz, const double *h, const double *r_noise, int dof,
                        UpdateKind kind);
 
@@ -171,8 +244,22 @@ private:
     QuadDiagnostics diagnostics_;
     std::uint8_t gnss_position_nis_reject_streak_ = 0u;
     std::uint8_t gnss_velocity_nis_reject_streak_ = 0u;
+    std::uint8_t decimation_steps_ = static_cast<std::uint8_t>(kCovarianceDecimationSteps);
+    std::uint32_t covariance_propagations_ = 0u;
+    CovarianceAccumulator covariance_accumulator_;
     Workspace workspace_;
 };
+
+/*
+ * Fixed-memory budget (spec 07 §6.4): one QuadCore (nominal state + P + the
+ * numeric scratch workspace) must fit the 14,104 B per-instance core budget of
+ * the M3 active/shadow estimator arenas. The ARM compile check in
+ * tests/navigation/run_host_tests.ps1 compiles this header for Cortex-M7, so
+ * the budget is enforced on the target ABI too, not only on the Host.
+ */
+constexpr std::size_t kQuadCoreBudgetBytes = 14104u;
+static_assert(sizeof(QuadCore) <= kQuadCoreBudgetBytes,
+              "QuadCore exceeds the spec 07 §6.4 M3 core arena budget");
 
 } // namespace kfg
 

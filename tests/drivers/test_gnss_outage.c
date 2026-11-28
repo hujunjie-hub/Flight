@@ -59,6 +59,17 @@ int main(void)
     for(i=1;i<=9;i++) CHECK(edge((uint64_t)i*HZ,i,TIMER_CAPTURE_VALID)==STATUS_OK);
     CHECK(utc(9,9)==STATUS_OK); s=status(); CHECK(s.state==TIME_QUALITY_LOCKED);
     mapping=s.utc_mapping_epoch;
+    /* At 10 ppm, 250 ms adds 2.5 us of uncertainty, even between PPS edges. */
+    raw=9ull*HZ+HZ/4u;
+    s=status();
+    CHECK(s.state==TIME_QUALITY_LOCKED && s.utc_uncertainty_ns==52500u);
+    {
+        ClockDomainMappingStatus m;
+        CHECK(time_get_mapping_status(CLOCK_DOMAIN_UTC_POSIX,&m)==STATUS_OK);
+        CHECK(m.mapping_state==CLOCK_MAPPING_LOCKED && m.uncertainty_ns==52500u);
+        CHECK(m.valid_until_local_us==m.anchor_local_time_us+
+              (TIME_UTC_MAX_UNCERTAINTY_NS-50000ull)*1000000ull/10000ull);
+    }
 
     /* Receiving a packet/no Fix is not hardware removal and is not a valid
      * horizontal observation. Old measurement epochs remain stale. */
@@ -83,6 +94,11 @@ int main(void)
     for(i=11;i<=13;i++) CHECK(edge((uint64_t)i*HZ,i,TIMER_CAPTURE_VALID)==STATUS_OK);
     s=status(); d=discipline(); CHECK(s.state==TIME_QUALITY_HOLDOVER);
     CHECK(d.discipline_state==LOCAL_TIMEBASE_LOCKED);
+    {
+        ClockDomainMappingStatus m;
+        CHECK(time_get_mapping_status(CLOCK_DOMAIN_UTC_POSIX,&m)==STATUS_OK);
+        CHECK(m.mapping_state==CLOCK_MAPPING_HOLDOVER);
+    }
     CHECK(utc(13,13)==STATUS_OK); s=status(); CHECK(s.state==TIME_QUALITY_LOCKED);
     last_valid=s.last_valid_pps_us; previous=s.monotonic_now_us;
 
@@ -113,6 +129,36 @@ int main(void)
     CHECK(edge(raw,25u,TIMER_CAPTURE_VALID)==STATUS_STALE_DATA);
     CHECK(edge(raw+HZ,26u,TIMER_CAPTURE_OVERCAPTURE)==STATUS_OUT_OF_RANGE);
     s=status(); CHECK(s.last_valid_pps_us==last_valid && s.local_clock_valid);
+    CHECK(systime_stop()==STATUS_OK);
+
+    /* A new reference does not make the smoothed UTC offset exact. */
+    raw=0u;
+    CHECK(systime_init(&config,tick)==STATUS_OK);
+    for(i=1;i<=9;i++) CHECK(edge((uint64_t)i*HZ,i,TIMER_CAPTURE_VALID)==STATUS_OK);
+    CHECK(utc(9,9)==STATUS_OK);
+    CHECK(edge(10ull*HZ,10u,TIMER_CAPTURE_VALID)==STATUS_OK);
+    {
+        const GnssTimeObservation shifted = {
+            .utc_time_ns=UTC_BASE+10000100000ull,
+            .paired_pps_tick64=10ull*HZ, .pps_edge_sequence=10u, .time_epoch=1u,
+            .receiver_accuracy_ns=50000u, .time_scale=TIME_SCALE_UTC,
+            .validity_flags=GNSS_TIME_UTC_VALID|GNSS_TIME_PPS_PAIRED,
+        };
+        ClockDomainMappingStatus m, previous_mapping;
+        uint64_t pps_us=0u;
+        CHECK(time_get_mapping_status(CLOCK_DOMAIN_UTC_POSIX,&previous_mapping)==STATUS_OK);
+        CHECK(clock_ticks_to_mono_us(shifted.paired_pps_tick64,shifted.time_epoch,&pps_us)==STATUS_OK);
+        const uint64_t predicted=previous_mapping.anchor_source_time_ns+
+            (pps_us-previous_mapping.anchor_local_time_us)*1000u;
+        CHECK(shifted.utc_time_ns>predicted);
+        const uint64_t correction=shifted.utc_time_ns-predicted;
+        const uint64_t expected=shifted.receiver_accuracy_ns+correction-correction/8u;
+        CHECK(time_submit_gnss_time(&shifted)==STATUS_OK);
+        CHECK(time_get_mapping_status(CLOCK_DOMAIN_UTC_POSIX,&m)==STATUS_OK);
+        CHECK(m.uncertainty_ns==expected && m.mapping_state==CLOCK_MAPPING_DEGRADED);
+        s=status();
+        CHECK(s.state==TIME_QUALITY_DEGRADED && s.utc_uncertainty_ns==expected);
+    }
     CHECK(systime_stop()==STATUS_OK);
     printf("GNSS runtime loss/recovery: %u checks, %u failures\n",checks,failures);
     return failures ? 1 : 0;

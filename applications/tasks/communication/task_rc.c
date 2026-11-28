@@ -20,32 +20,40 @@ enum {
 
 static uint32_t received_frames;
 static uint16_t channels[16];
-static uint32_t last_frame_us;
+static uint64_t last_frame_us;
 static uint8_t link_quality;
+static bool received_frame;
+
+static uint64_t rc_frame_age_us(uint64_t now_us)
+{
+    if (!received_frame || now_us < last_frame_us)
+        return UINT64_MAX;
+    return now_us - last_frame_us;
+}
 
 void comm_rc_poll(void)
 {
     uint16_t latest[16];
     uint8_t quality = 0;
     const uint32_t frames = telemetry_link_poll_rc_channels(latest, &quality);
+    uint64_t now_us;
+    if (clock_now_us(&now_us) != STATUS_OK)
+        return;
     if (frames) {
         memcpy(channels, latest, sizeof(channels));
-        const uint64_t now_us = runtime_now_us();
-        last_frame_us = (uint32_t)now_us;
+        last_frame_us = now_us;
+        received_frame = true;
         received_frames += frames;
         sensor_calibration_feed_rc(channels, now_us);
     }
-    if (quality)
-        link_quality = quality;
-    else if (last_frame_us && (uint32_t)runtime_now_us() - last_frame_us > RC_LINK_TIMEOUT_US)
-        link_quality = 0;
+    link_quality = rc_frame_age_us(now_us) <= RC_LINK_TIMEOUT_US ? quality : 0u;
 }
 
 int comm_rc_status(uint64_t now_us)
 {
-    if (!last_frame_us)
+    if (!received_frame)
         return 0;
-    return (uint32_t)now_us - last_frame_us <= RC_LINK_TIMEOUT_US ? 1 : 2;
+    return rc_frame_age_us(now_us) <= RC_LINK_TIMEOUT_US ? 1 : 2;
 }
 
 static uint16_t raw_to_us(uint16_t raw)
@@ -119,11 +127,11 @@ static void write_standard_rc_channels(uint8_t *payload, uint32_t now_ms,
 
 void comm_rc_publish_status(uint8_t *payload)
 {
-    const uint32_t now = (uint32_t)runtime_now_us();
-    const uint32_t age = last_frame_us ? now - last_frame_us : UINT32_MAX;
-    const bool fresh = last_frame_us != 0u && age <= RC_LINK_TIMEOUT_US;
+    const uint64_t now = runtime_now_us();
+    const uint64_t age = rc_frame_age_us(now);
+    const bool fresh = age <= RC_LINK_TIMEOUT_US;
 
-    wire_u32(payload + FCU_RC_INPUT_STATUS_AGE_US, fresh ? age : UINT32_MAX);
+    wire_u32(payload + FCU_RC_INPUT_STATUS_AGE_US, fresh ? (uint32_t)age : UINT32_MAX);
     payload[FCU_RC_INPUT_STATUS_RECEIVER_FAILSAFE] = fresh ? 0u : 1u;
     payload[FCU_RC_INPUT_STATUS_LINK_STATE] = fresh ? LINK_STATE_HEALTHY : LINK_STATE_UNKNOWN;
     wire_u32(payload + FCU_RC_INPUT_STATUS_VALID_AXES_MASK, fresh ? 0x0fu : 0u);
@@ -142,15 +150,16 @@ void comm_rc_publish_status(uint8_t *payload)
      * in the 1000..2000 us domain QGC expects; the calibration page works with
      * the raw CRSF counts stored in RC_MIN_n/RC_MAX_n. */
     uint8_t p[42];
-    write_standard_rc_channels(p, now / 1000u, channels, fresh ? 16u : 0u,
+    write_standard_rc_channels(p, (uint32_t)(now / 1000u), channels, fresh ? 16u : 0u,
                                fresh ? link_quality : UINT8_MAX);
     telemetry_link_send(RC_CHANNELS, RC_CHANNELS_CRC, p, sizeof(p));
 }
 
 void comm_rc_print_diagnostics(void)
 {
-    const uint32_t age = last_frame_us ? (uint32_t)runtime_now_us() - last_frame_us : UINT32_MAX;
+    const uint64_t age = rc_frame_age_us(runtime_now_us());
     const uint32_t mapping = age <= RC_LINK_TIMEOUT_US ? comm_rc_mapped_mode(channels) : 0u;
     rt_kprintf("RC frames=%u quality=%u last_age_us=%u mode_switch=0x%x\n",
-               received_frames, link_quality, age, mapping);
+               received_frames, link_quality,
+               age < UINT32_MAX ? (uint32_t)age : UINT32_MAX, mapping);
 }

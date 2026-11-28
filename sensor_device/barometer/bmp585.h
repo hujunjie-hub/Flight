@@ -21,11 +21,17 @@ sensor_status_t bmp585_decode_payload(const uint8_t data[6], BarometerReading *r
 
 #define BAROMETER_CTRL_GET_STATS (RT_DEVICE_CTRL_BASE(Sensor) + 0x10)
 
+/* capture_tick was captured on the DRDY edge (EXTI1) instead of the I2C read
+ * completion; the M2 timestamp may use it as a hardware capture time. */
+#define BAROMETER_SAMPLE_DRDY_CAPTURED 0x01u
+
 struct barometer_raw_sample
 {
     uint64_t capture_tick;
     uint32_t sequence;
     uint16_t length;
+    uint8_t flags; /* BAROMETER_SAMPLE_* */
+    uint8_t reserved;
     uint8_t data[6];
 };
 
@@ -33,6 +39,8 @@ struct barometer_stats
 {
     uint32_t samples;
     uint32_t errors;
+    uint32_t drdy_captures; /* samples stamped with a captured DRDY edge */
+    uint32_t drdy_missed;   /* additional DRDY edges not consumed by a read */
 };
 #endif
 

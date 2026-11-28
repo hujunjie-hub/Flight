@@ -1,4 +1,5 @@
 """Build the entry point, application tasks and runtime."""
+import os
 from building import *
 
 cwd = GetCurrentDir()
@@ -9,8 +10,11 @@ tasks = Glob('tasks/task_manager.c') + [
 group = []
 group.extend(DefineGroup('Applications', ['main.c'], depend=[''], CPPPATH=paths,
     LOCAL_CFLAGS=' -std=c99 -fno-short-enums'))
+# TEMPORARY H723 bring-up FDIR recovery probe (env opt-in; see task_sensor.c).
+probe = " -DFLIGHT_M3_COST_PROBE" if os.environ.get("FLIGHT_M3_COST_PROBE") else ""
 group.extend(DefineGroup('FlightApplication', tasks + Glob('runtime/*.c'),
-    depend=['FLIGHT_RUNTIME_ENABLE'], CPPPATH=paths, LOCAL_CFLAGS=' -std=c99 -fno-short-enums'))
+    depend=['FLIGHT_RUNTIME_ENABLE'], CPPPATH=paths,
+    LOCAL_CFLAGS=' -std=c99 -fno-short-enums' + probe))
 group.extend(DefineGroup('FlightSimulation', ['tasks/communication/task_sim.c'],
     depend=['FLIGHT_SIM_LINK'], CPPPATH=paths, LOCAL_CFLAGS=' -std=c99 -fno-short-enums'))
 group.extend(DefineGroup('FlightLogger', Glob('tasks/logger/*.c'),

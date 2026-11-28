@@ -4,6 +4,10 @@
 #include "ports/port_api.h"
 #include <string.h>
 
+/* F1: must stay below the 11 ms minimum receiver Output Delay; see time_worker.
+ * The Host runner pins this budget (tests/time/run_host_tests.py). */
+#define TIME_PPS_DRAIN_INTERVAL_MS 2u
+
 static struct rt_mutex g_time_mutex;
 static struct rt_thread g_time_thread;
 static uint8_t g_time_stack[1536] __attribute__((aligned(RT_ALIGN_SIZE)));
@@ -53,7 +57,18 @@ static void time_worker(void *parameter)
             TimeServiceStatus status;
             (void)time_get_status(&status);
         }
-        rt_thread_mdelay(100);
+        /* F1: the 1 Hz RECTIMEA log is processed 11..45 ms after its PPS edge
+         * (receiver Output Delay + 460800-baud transport), and sensor_gnss.c
+         * rejects a log whose newest submitted edge is one second old
+         * (now - mono > 200 ms). A 100 ms drain therefore turned a
+         * deterministic pairing into a race: whenever the drain phase missed
+         * the edge, RECTIME saw the previous second and every epoch was
+         * dropped (GNSS_ANALYSIS.md RC2). Keep the capture drain well below
+         * the minimum output delay so the current edge is always submitted
+         * first. The capture ring is drained per wake, so a scheduling delay
+         * loses no edge; the ISR still only records the capture and this
+         * thread never submits PPS from interrupt context. */
+        rt_thread_mdelay(TIME_PPS_DRAIN_INTERVAL_MS);
     }
 }
 

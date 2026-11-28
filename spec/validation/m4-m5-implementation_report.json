@@ -11,12 +11,12 @@
       "name": "all_markdown_fences_and_local_links",
       "status": "PASS",
       "files": 14,
-      "links": 63
+      "links": 64
     },
     {
       "name": "dialect_schema_and_private_ids",
       "status": "PASS",
-      "messages": 13,
+      "messages": 14,
       "common_merge_and_production_generation": "NOT_RUN"
     },
     {
@@ -245,33 +245,33 @@
     {
       "name": "dialect_report",
       "status": "PASS",
-      "sha256": "882145b1782eeb45dd064be462c63f88b4d37d7e4876f9353f39333ad0ba545b"
+      "sha256": "bc6d5c63ba812d64ed062e996ea0cb0f5210666750ffeaea7e3bef80e37d543f"
     }
   ],
   "inputs_sha256": {
     "spec/00_工程基线与唯一权威规范.md": "a020610c8e7a4e8f639b48ad6a5d33955ca691d9b7768baf1c2bd1b3974d8dd9",
     "spec/01_系统总体架构与设计决议.md": "8344ff9497e3b7ce7a98d286ee5c35bc5036498fe9dbbfda00f8e543bb19f0a8",
-    "spec/02_接口契约与公共数据规范.md": "bd76fa776c2620f6bbf6496d4551bae9fc14d8a370b4a4b6817489aac7ce59fc",
+    "spec/02_接口契约与公共数据规范.md": "448a482f99de3a807e153803f60d324a3a7e74e8b9550ffaebc5b99af0a80043",
     "spec/03_平台软件架构与驱动设计.md": "07ea0bbf1ee3856d40d79e15ab49d939b60100c554ba089665cce92bb4657fdd",
     "spec/04_飞控核心模块与控制系统设计.md": "e6fde4fcbfdd26385e37af414ddad6d4724f95fef1e0e6fc96b7bf3467ad73c7",
-    "spec/05_传感器采集时间基准与GNSS独立运行.md": "dff1ef239a01b6d4877742c344a76caedae5d83b4087246a52d4306ac344c003",
-    "spec/06_FMS通信与系统安全设计.md": "ab98d34c9c95bb4eecf81bc7be1e894f2e90586a1483c567e245877e5ac71f76",
+    "spec/05_传感器采集时间基准与GNSS独立运行.md": "8fa3b398e4006a85bc44ff5366b39740523e08a81919010d2fef30411e07095c",
+    "spec/06_FMS通信与系统安全设计.md": "cc7b79777051f599d31343d5e2b4887d964a110980472626d5949f18a015cf2a",
     "spec/07_实时调度与板级硬件资源设计.md": "daa963e43052ca98fb532441974597805923b75970d629420762a505f12ce33d",
     "spec/08_产品配置插件与参数管理.md": "990787de51c9bdb96260a54781c1233db9116695fb93d40114218758bd876fad",
-    "spec/09_需求验证实施与发布管理.md": "7c1511b9b5a4f96594917135aa698c61d834e4328d7e113385fc09f75551ddbb",
+    "spec/09_需求验证实施与发布管理.md": "6e52c02da451f44d02889623b9412746e19181d311c9dadaecb5016baa6b7003",
     "spec/AGENT-操作指南.md": "99ae0c42d08e75d4f1144a32d2a63ed25ba0acbcab822071568579341c60d66e",
     "spec/Flight-验收与结果提交.md": "3ce4313280b1262ad6168c3bf4ae857350aea90bccd2f66ba0492358833133e4",
     "spec/qgc遗留问题.md": "0b501abcfa956253251412ac7c0412578297d0dbe69f12609b1c231b2c3d1bba",
     "spec/README.md": "28dc26039875cc39a4673028adaa0d5659a15aa891099a325aafa252c76793a9",
-    "spec/contracts/FCU.xml": "17d6e980731244852e415eb7cb7a124033160ccd7119f751c0dbe52078ce4321",
+    "spec/contracts/FCU.xml": "7947c2f4a5c5e1d98a5baec41e7e67342a3766894385086e975b06ba1d6d6b29",
     "spec/contracts/message_registry.json": "27738a85e59d7232256158fe9ce70563e41c35fb074c2f2c0871eea1b678c148",
     "spec/history/board_template.md": "d091e87ad3cb9e4a4e21c7cf559d6a920ace3b0862a8ece29d1e3c387ba7d9b4",
     "spec/quality/AGENT_SESSION_HANDOVER.md": "14d0fd573403b638124d023fb99a4f4b379c8efc434f77ccee897b8baa112690",
-    "spec/quality/ARCHIVE_METADATA_PROTOCOL.md": "7bd0f70a7ff6e50fa5e4ae64f8578d03acd429f856e3b24e6f617731918aa69e",
-    "spec/quality/BLOCKER_BOARD.md": "a05dfa33daf06b7f9e729d7901ce11eb18bb42fcbe8ea80a2f7c968c6f8264af",
+    "spec/quality/ARCHIVE_METADATA_PROTOCOL.md": "03660ff12e2e3a7823f9935676712028d9318e522a9dded6a56a8cf74869491d",
+    "spec/quality/BLOCKER_BOARD.md": "751bf92f1ad05261bf8b786ed52689f3380c833096895824715a205a3a593c24",
     "spec/quality/issue-workflow.json": "7667acff3a8f0f3bbbf50f22e38e11efbb86e719f45de961ef64c69c7bcf56f5",
     "spec/quality/ISSUE_CLOSURE_CHECKLIST.md": "e269ed31dd645d633ec5d7ef8685057ce6b0bfe9d832e689012c5ac7ab0404e2",
-    "spec/quality/ISSUE_REGISTER.md": "4601109d1e1c74481aef24925e6de659d0971861ea05f6223edb94036cb7ee89",
+    "spec/quality/ISSUE_REGISTER.md": "e53dd6bb8a1a41438d79eb2e7fdf781ee0365cd691a3ad594573030129fe8ea1",
     "spec/quality/ISSUE_WORKFLOW.md": "9d66d0ecd1affb3e23ae54980b27bc165f47b96a5701dacf73dea882c0256580",
     "spec/quality/R24_ISSUE_DETAILS.md": "edbba6f1586e06a50d85a928b312f97d4fa0221827092171466583eeaf119c86",
     "spec/quality/R25_ISSUE_DETAILS.md": "8e0214c4c5c50ea3735a842a12dc42d2c17620202a5de70b595339bc220211cb",
@@ -279,12 +279,12 @@
     "spec/quality/R28_ISSUE_DETAILS.md": "af8ba6fb5af82683072a4c161e0b11759e35c5c71798c4ada5299f2d18332a1a",
     "spec/quality/R29_ISSUE_DETAILS.md": "be391399dee61061b4d106dc49f66ef142ca3a24e0700d27991543e4ce5ec790",
     "spec/quality/README.md": "bfb4f90e977fbf8bbc91d78bb897575584fca7544e80381ef7a42dbca0d50d5e",
-    "spec/tools/audit_spec.py": "39908b96306f9d76d925ce08ed570549c97e4d584ab86f64fa6a8fe50cf81306",
-    "spec/tools/check_dialect.py": "4e7b88f161be3d47628c42fe5cd719040b78005b78b0aa3e63f84e0424671342",
+    "spec/tools/audit_spec.py": "3c416fb01db0a40ab2ef53dbc067e577d9670d755b542771734636e736188fb7",
+    "spec/tools/check_dialect.py": "2cfacf5bac65007807606f261bb3e442d437a5b76f35ff395cf0513bd787e2f9",
     "spec/tools/check_reference_models.py": "2729e07b37fb9a5831d6b8cabc360b07cae0cb210fb79410c9283574f96a2123",
-    "spec/quality/owner_approval/FLIGHT-14/CR_ENUM_ABI.md": "e273560ae3e66bda527feca9e3184739dcc38f4b1849057b857346d5e605e03f",
-    "spec/quality/owner_approval/FLIGHT-26/CR_CONTROLLER_DAMPING.md": "8d8a35ebaa0c2fc546b8df8a8781f51c4e009ff68c3d3f98f88b6ad428113575",
-    "spec/quality/owner_approval/FLIGHT-29/CR_NAV_HEALTH.md": "e67488824e9cf16638533040dcd72cf5e808e3d5da12a37e96498aa7e242d0dd",
+    "spec/quality/owner_approval/FLIGHT-14/CR_ENUM_ABI.md": "629269146e51f353b00301f6df6c95e4b3724b5d5a3597b62f1adf6b66e259d4",
+    "spec/quality/owner_approval/FLIGHT-26/CR_CONTROLLER_DAMPING.md": "1b84b588ea9e6eea04805f1dcb48a168c531129854b176cb5147a150b2e47fcc",
+    "spec/quality/owner_approval/FLIGHT-29/CR_NAV_HEALTH.md": "967b0d9812f22fb04b7184ef06ee0f4cba7690b58e11db404dc5c9d9f88c6790",
     "spec/quality/owner_approval/R29/01_SPEC_EOL_REBASELINE_APPROVAL.md": "26683e7905e2e3b60561fc23dd8187f85d286b88aa9b1a9d93fc3d1db7f5434f",
     "spec/quality/owner_approval/R29/02_ABI_REGISTRY_EOL_REBASELINE_APPROVAL.md": "d3891188b826588aaf69d6c06a84bc8f2ecd40d095de5c88cf7f64211e554c61",
     "spec/quality/owner_approval/R29/03_RTTHREAD_PACKAGE_LOCK_APPROVAL.md": "62762daeb9b727afba56c34bbbdd374cfae6b6950b9ecda4dbd9582a89e85c11",
@@ -342,6 +342,6 @@
     "spec/history/implementation/abi/reviews/c_contract_diff_check.json": "102018eeb25c5b58a56b7ef1625b80ce9bee4c265da25545d83856ae7bdf7991",
     "spec/history/implementation/abi/reviews/c_contract_diff_check.py": "43ab39cffc2605184347e13b93fe41348b1d4c9c65e2621b658046f2666dba0e"
   },
-  "abi_layout_sha256": "24756e40b75ca620684d44cfe8d1729ddc830bcb7da1a08b29531bb7876342a2",
+  "abi_layout_sha256": "cedf64ad8e021be57de5976b40920dd3b43417f5ce480ed791ba14a1c7a58e61",
   "abi_artifact": "spec/validation/m4-m5-implementation_abi_layout.json"
 }

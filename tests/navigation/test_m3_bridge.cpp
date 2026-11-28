@@ -165,7 +165,7 @@ void test_replay_with_bridge_records(void) {
     ReplayEngine engine;
     ReplayCandidate candidate;
 
-    for (std::uint32_t step = 1u; step <= 16u; ++step) {
+    for (std::uint32_t step = 1u; step <= 20u; ++step) {
         const std::uint64_t time_us = (std::uint64_t)step * 1000u;
         const Vec3 f_nav = vec3(0.0, 0.0, -gravity(core.nominal().pos));
         const Vec3 f_body = matvecTransposed(core.nominal().cbn, f_nav);
@@ -178,7 +178,7 @@ void test_replay_with_bridge_records(void) {
         CHECK(core.propagate(increment) == kOk);
         CHECK(history.pushImu(time_us, increment, step));
 
-        if (step == 8u) {
+        if (step == 10u) {
             CHECK(acceptBaroSample(history, baroSample(0xB00B00ULL, step, time_us), time_us + 100u,
                                    1u, 1u) == AcceptStatus::kAccepted);
             /* Apply the same baro to the active core as the forward run. */
@@ -186,6 +186,9 @@ void test_replay_with_bridge_records(void) {
             obs.height = 0.6;
             obs.std = 0.3;
             CHECK(core.updateBaro(obs) == kOk);
+            /* CR covariance decimation: the checkpoint must be a covariance
+             * boundary (10 ms with the default N=10), not the old 8 ms slot. */
+            CHECK(core.checkpointAllowed());
             QuadCheckpoint checkpoint;
             CHECK(core.saveCheckpoint(&checkpoint, 1u, 0u, 1u, time_us, step) == kOk);
             CHECK(history.pushCheckpoint(checkpoint));
@@ -193,10 +196,10 @@ void test_replay_with_bridge_records(void) {
     }
 
     std::uint32_t index = 0;
-    CHECK(history.findCheckpoint(8000u, &index));
+    CHECK(history.findCheckpoint(10000u, &index));
     QuadCore shadow;
     CHECK(shadow.initialize(config, init) == kOk);
-    CHECK(engine.replay(history, index, 16000u, 16u, 1u, shadow, &candidate) == kOk);
+    CHECK(engine.replay(history, index, 20000u, 20u, 1u, shadow, &candidate) == kOk);
     CHECK(candidate.applied_observations == 0u); /* the only observation is before the checkpoint */
 
     double worst = 0.0;
@@ -271,7 +274,7 @@ void test_replay_preserves_nis_streak_and_latches_capability() {
     ReplayEngine engine;
     ReplayCandidate candidate;
 
-    for (std::uint32_t step = 1u; step <= 16u; ++step) {
+    for (std::uint32_t step = 1u; step <= 20u; ++step) {
         const std::uint64_t time_us = static_cast<std::uint64_t>(step) * 1000u;
         const Vec3 f_nav = vec3(0.0, 0.0, -gravity(active.nominal().pos));
         const Vec3 f_body = matvecTransposed(active.nominal().cbn, f_nav);
@@ -285,13 +288,15 @@ void test_replay_preserves_nis_streak_and_latches_capability() {
         CHECK(active.propagate(increment) == kOk);
         CHECK(history.pushImu(time_us, increment, step));
 
-        if (step == 8u) {
+        /* CR covariance decimation: checkpoint on a covariance boundary. */
+        if (step == 10u) {
+            CHECK(active.checkpointAllowed());
             QuadCheckpoint checkpoint;
             CHECK(active.saveCheckpoint(&checkpoint, 1u, 1u, 1u, time_us, step) == kOk);
             CHECK(history.pushCheckpoint(checkpoint));
         }
 
-        if (step >= 9u && step <= 13u) {
+        if (step >= 11u && step <= 20u) {
             GnssSample displaced = gnssSample(0xB00B00ULL, 100u + step, time_us);
             displaced.quality_flags =
                 GNSS_Q_POSITION_VALID | GNSS_Q_POSITION_COV_VALID;
@@ -303,14 +308,14 @@ void test_replay_preserves_nis_streak_and_latches_capability() {
     }
 
     std::uint32_t checkpoint_index = 0u;
-    CHECK(history.findCheckpoint(8000u, &checkpoint_index));
+    CHECK(history.findCheckpoint(10000u, &checkpoint_index));
     QuadCore shadow;
     CHECK(shadow.initialize(config, init) == kOk);
-    CHECK(engine.replay(history, checkpoint_index, 16000u, 16u, 1u,
+    CHECK(engine.replay(history, checkpoint_index, 20000u, 20u, 1u,
                         shadow, &candidate) == kOk);
     CHECK(shadow.gnssPositionNisRejectStreak() == kNisConsecutiveRejectLimit);
 
-    CHECK(engine.commit(active, candidate, 1u, 16u) == kOk);
+    CHECK(engine.commit(active, candidate, 1u, 20u) == kOk);
     CHECK(active.gnssPositionNisRejectStreak() == kNisConsecutiveRejectLimit);
 
     NisCapabilityLatch latch;

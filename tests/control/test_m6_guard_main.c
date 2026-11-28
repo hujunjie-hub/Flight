@@ -312,6 +312,11 @@ int main(void) {
     CHECK(epoch == 7u && mode == GUIDANCE_REFERENCE_TRAJECTORY,
           "validate_input returned epoch=%u mode=%u", epoch, mode);
 
+    build_context(&c, g_now, GUIDANCE_REFERENCE_TRAJECTORY);
+    c.view.linear_model.sample_time_s = NAN;
+    CHECK(validate(&c) == STATUS_MODEL_OUT_OF_DOMAIN,
+          "M6 model accepted a non-finite sample period");
+
     /* M6-08: a control instant that aged past 5 ms is stale. */
     build_context(&c, g_now, GUIDANCE_REFERENCE_TRAJECTORY);
     c.in.evaluation_time_us = c.in.control_time_us + 6000u;

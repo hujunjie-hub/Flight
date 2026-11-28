@@ -24,6 +24,20 @@ void wire_altitude(uint8_t p[MAVLINK_ALTITUDE_LEN], uint64_t sample_us,
   wire_float(p + 24, -1001.0f); /* Terrain altitude unknown. */
   wire_float(p + 28, -1.0f); /* No bottom clearance measurement. */
 }
+size_t wire_encode_full(uint32_t id,uint8_t extra,const uint8_t *payload,size_t n,
+                        uint8_t seq,uint8_t *out,size_t cap) {
+  size_t i; uint16_t c=0xffff;
+  if(!out || !payload || !n || n>255 || id>0xffffff) return 0;
+  const size_t data_size=MAVLINK_V2_HEADER_SIZE+n;
+  if(cap<data_size+MAVLINK_CRC_SIZE) return 0;
+  out[0]=MAVLINK_V2_MAGIC; out[1]=(uint8_t)n; out[2]=out[3]=0; out[4]=seq;
+  out[5]=1; out[6]=1; out[7]=(uint8_t)id; out[8]=(uint8_t)(id>>8); out[9]=(uint8_t)(id>>16);
+  memcpy(out+MAVLINK_V2_HEADER_SIZE,payload,n);
+  for(i=1;i<data_size;++i) c=mavlink_crc_accumulate(c,out[i]);
+  c=mavlink_crc_accumulate(c,extra);
+  wire_u16(out+data_size,c);
+  return data_size+MAVLINK_CRC_SIZE;
+}
 size_t wire_encode(uint32_t id,uint8_t extra,const uint8_t *payload,size_t n,
                        uint8_t seq,uint8_t *out,size_t cap) {
   size_t i; uint16_t c=0xffff;

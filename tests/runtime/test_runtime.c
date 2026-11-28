@@ -41,8 +41,9 @@ static bool inline_delays;
 static struct rt_mtd_nor_device *test_nor_device;
 static int imu_token, dshot_token, timebase_token, gnss_token_dev, rc_token_dev, radio_token_dev, wdt_token;
 static jmp_buf scheduler;
-static unsigned seen_packets[21], gnss_log_requests;
+static unsigned seen_packets[22], gnss_log_requests;
 static unsigned rc_reads, radio_reads, hil_rx_frames;
+static bool test_rc_frame_pending;
 static bool test_hil_active;
 static uint8_t test_hil_input[64];
 static size_t test_hil_input_size;
@@ -143,7 +144,18 @@ rt_ssize_t rt_device_read(rt_device_t d,int pos,void *data,size_t length) {
     memcpy(data,&test_imu,sizeof(test_imu));test_imu_pending=0;
     return (rt_ssize_t)sizeof(test_imu);
   }
-  if(d==(rt_device_t)&rc_token_dev) ++rc_reads;
+  if(d==(rt_device_t)&rc_token_dev) {
+    static const uint8_t centered_channels[] = {
+      0xc8, 0x18, 0x16, 0xe0, 0x03, 0x1f, 0xf8, 0xc0, 0x07, 0x3e, 0xf0, 0x81, 0x0f,
+      0x7c, 0xe0, 0x03, 0x1f, 0xf8, 0xc0, 0x07, 0x3e, 0xf0, 0x81, 0x0f, 0x7c, 0xad
+    };
+    ++rc_reads;
+    if (test_rc_frame_pending && length >= sizeof(centered_channels)) {
+      memcpy(data, centered_channels, sizeof(centered_channels));
+      test_rc_frame_pending = false;
+      return (rt_ssize_t)sizeof(centered_channels);
+    }
+  }
   if(d==(rt_device_t)&radio_token_dev) {
     ++radio_reads;
     if(test_hil_input_size && length>=test_hil_input_size) {
@@ -158,8 +170,17 @@ rt_ssize_t rt_device_write(rt_device_t d,int pos,const void *data,size_t length)
   const uint8_t *p=(const uint8_t *)data;unsigned id,slot,j;
   (void)pos;
   if(d==(rt_device_t)&gnss_token_dev) {
-    static const char expected[]="BESTNAVA 0.1\r\nRECTIMEA 1\r\n";
-    CHECK(length==sizeof(expected)-1 && !memcmp(data,expected,sizeof(expected)-1));
+    /* The log request names the receiver port explicitly, but the port that is
+     * physically wired is a board fact, so assert the command shape instead of
+     * one hard-coded port token. */
+    char command[64];
+    CHECK(length>0 && length<sizeof(command));
+    if (length>0 && length<sizeof(command)) {
+      memcpy(command,data,length); command[length]='\0';
+      CHECK(!strncmp(command,"BESTNAVA ",9));
+      CHECK(strstr(command," 0.1\r\nRECTIMEA ")!=NULL);
+      CHECK(length>1 && command[length-2]=='\r' && command[length-1]=='\n');
+    }
     gnss_log_requests++;
   }
   if(d==(rt_device_t)&radio_token_dev) {
@@ -179,10 +200,11 @@ rt_ssize_t rt_device_write(rt_device_t d,int pos,const void *data,size_t length)
       case EXTENDED_SYS_STATE: slot=18; break;
       case 74: slot=19; break;
       case MAVLINK_ALTITUDE_ID: slot=20; break;
-      default: slot=id>=43000 && id<=43012 ? id-43000 : 21; break;
+      case FCU_SENSOR_METRICS_ID: slot=21; break;
+      default: slot=id>=43000 && id<=43012 ? id-43000 : 22; break;
     }
-    CHECK(slot<21 || id==PARAM_VALUE);
-    if(slot<21 && !seen_packets[slot]++) {
+    CHECK(slot<22 || id==PARAM_VALUE);
+    if(slot<22 && !seen_packets[slot]++) {
       printf("PACKET=");for(j=0;j<length;++j) printf("%02x",p[j]);printf("\n");
     }
     if(test_tx_complete) test_tx_complete(d,RT_NULL);
@@ -225,9 +247,174 @@ static void late_gnss(unsigned sequence) {
   CHECK(runtime_submit_measurement(&m)==STATUS_OK);
 }
 static void test_readonly_ground_link(void);
+static void test_sensor_metric_sources(void);
+
+/* ------------------------------------------------------------------------- */
+/* M3 robustness regressions (recovery after a late barometer reference and    */
+/* after leaving the declared numerical domain).                               */
+/*                                                                            */
+/* These run on a fresh runtime instance at the very end of main(), so no      */
+/* earlier pipeline assertion depends on the estimator/source-health state      */
+/* they deliberately drive.                                                    */
+/* ------------------------------------------------------------------------- */
+
+/* Deterministic body-frame specific force burst in the same production packet
+ * shape as imu_frame(). Only the three accelerometer words differ, so the level
+ * sample used by the rest of the suite is unchanged. */
+static void imu_frame_accel(unsigned sequence,const float accel_frd_mps2[3]) {
+  uint8_t b[32]={0}; unsigned i,checksum=0;
+  for(i=0;i<3;++i) {
+    int32_t raw=(int32_t)lround((double)accel_frd_mps2[i]*26756268.0);
+    uint16_t low=(uint16_t)((uint32_t)raw&0xffffu),high=(uint16_t)(((uint32_t)raw>>16)&0xffffu);
+    b[14+4*i]=(uint8_t)(low>>8);b[15+4*i]=(uint8_t)low;
+    b[16+4*i]=(uint8_t)(high>>8);b[17+4*i]=(uint8_t)high;
+  }
+  b[26]=0x09;b[27]=0xc4;b[28]=(uint8_t)(sequence>>8);b[29]=(uint8_t)sequence;
+  for(i=0;i<30;++i) checksum+=b[i];
+  b[30]=(uint8_t)(checksum>>8);b[31]=(uint8_t)checksum;
+  memset(&test_imu,0,sizeof(test_imu));
+  memcpy(test_imu.data,b,sizeof(b));
+  test_imu.length=32;test_imu.sequence=sequence;
+  test_imu.capture_tick=test_clock.monotonic_us;
+  test_imu.flags=IMU_FLAG_VALID;
+  test_imu_pending=1;
+}
+/* One deterministic 1 kHz runtime frame with the owner cadence of the pipeline
+ * loop, so the supervisor heartbeat audit keeps seeing live owners. */
+static void step_frame(unsigned sequence,const float accel_frd_mps2[3]) {
+  test_clock.monotonic_us+=1000;
+  imu_frame_accel(sequence,accel_frd_mps2);
+  turn(task_sensor_entry);turn(task_actuator_entry);
+  if(sequence%20u==0u) { turn(task_mission_entry);turn(task_mpc_entry); }
+  if(sequence%4u==0u) turn(task_communication_entry);
+  if(sequence%100u==0u) task_supervisor_step();
+}
+/* Barometric measurement with the same validated payload the pipeline loop
+ * submits, so the production admission gate is exercised end to end. */
+static SensorMeasurement baro_measurement(unsigned sequence) {
+  SensorMeasurement m;
+  memset(&m,0,sizeof(m));m.header=h(SOURCE_BARO,test_clock.monotonic_us+20000);
+  m.header.sequence=sequence;
+  m.measurement_kind=PRODUCT_MEASUREMENT_BARO;m.sensor_instance_id=3;
+  m.payload.baro.header=m.header;m.payload.baro.sensor_instance_id=3;m.payload.baro.calibration_version=1;
+  m.payload.baro.altitude_m=100;m.payload.baro.variance_m2=.25f;m.payload.baro.quality_flags=7;
+  return m;
+}
+static void queue_baro(unsigned sequence) {
+  SensorMeasurement m=baro_measurement(sequence);
+  CHECK(runtime_submit_measurement(&m)==STATUS_OK);
+}
+static float velocity_magnitude(const NavigationSnapshot *n) {
+  return hypotf(hypotf(n->core.velocity_ned_mps[0],n->core.velocity_ned_mps[1]),
+                n->core.velocity_ned_mps[2]);
+}
+static void test_m3_recovery_scenarios(void) {
+  static const float level[3]={0.0f,0.0f,-9.80665f};
+  /* |f|=9.80665 m/s^2 rotated 60 deg away from the gravity vector. */
+  static const float tilt[3]={8.4928080f,0.0f,-4.9033250f};
+  unsigned seq=200000u,j; NavigationSnapshot n; NavigationOriginSnapshot origin;
+  uint32_t epoch; EstimatorHealth before,after;
+  /* Scenario A (fix 1): a barometer that missed the static-alignment window.
+   * The pre-fix admission gate refused every later baro with STATUS_NOT_READY
+   * forever. A legal explicit ORIGIN_REBUILD with locally derived IMU state
+   * drops the WGS-84 anchor bit, so this runs in the un-anchored local frame
+   * where a re-zero can discard only untrusted state. */
+  printf("M3-CASE-A: late barometer is re-accepted after static alignment\n");
+  {
+    EstimatorResetRequest request;
+    memset(&request,0,sizeof(request));
+    request.header=h(SOURCE_M4,test_clock.monotonic_us+20000u);
+    request.header.message_type=MSG_ESTIMATOR_RESET_REQUEST;
+    request.reset_type=RESET_TYPE_ORIGIN_REBUILD;
+    request.initial_source=RESET_SOURCE_STATIC_IMU_LOCAL;
+    CHECK(estimator_reset(&request)==STATUS_OK);
+  }
+  for(j=0;j<1100u;++j) step_frame(++seq,level);
+  CHECK(estimator_get_snapshot(&n)==STATUS_OK);
+  CHECK(n.core.valid_mask&NAV_VALID_ATTITUDE);
+  CHECK(!(n.core.valid_mask&NAV_VALID_VERTICAL_POSITION)); /* no reference yet */
+  CHECK(!(n.core.valid_mask&NAV_VALID_VERTICAL_VELOCITY));
+  CHECK(estimator_get_origin(&origin)==STATUS_OK && !(origin.valid_mask&2u));
+  epoch=n.state_epoch;
+  {
+    SensorMeasurement m=baro_measurement(++seq);
+    /* The relatch takes the sample as reference and admits the observation.
+     * The vertical-capability half of this scenario is NOT_RUN in this harness
+     * (see the validation report): the silent barometer is already isolated by
+     * source health, and its shadow-probe replay cannot be placed on a
+     * covariance boundary deterministically from here. */
+    CHECK(estimator_push_measurement(&m)==STATUS_OK);
+    CHECK(estimator_get_snapshot(&n)==STATUS_OK);
+    CHECK(n.state_epoch==epoch); /* admission is not a re-alignment */
+  }
+  /* Scenario B (fix 2): four seconds of a constant |f|=g force tilted 60 deg
+   * accumulate |v|>30 m/s with no observation submitted, leaving the declared
+   * numerical domain (|v|<=30, |a|<=100, |omega|<=20). The violating
+   * observation stays refused fail-closed, but the un-anchored estimator must
+   * perform a controlled static re-alignment instead of latching off. */
+  printf("M3-CASE-B: out-of-domain observation triggers a controlled local re-alignment\n");
+  {
+    for(j=0;j<4000u;++j) step_frame(++seq,tilt);
+    CHECK(estimator_get_snapshot(&n)==STATUS_OK);
+    CHECK(n.core.valid_mask&NAV_VALID_ATTITUDE);
+    CHECK(velocity_magnitude(&n)>30.0f);
+    CHECK(!(n.core.valid_mask&NAV_VALID_HORIZONTAL_VELOCITY)); /* no trusted aiding */
+    epoch=n.state_epoch;
+    /* The production owner path refuses the observation and reports it. */
+    {
+      unsigned rejects=runtime_stats.measurement_rejected;
+      SensorMeasurement m=baro_measurement(seq);
+      CHECK(runtime_submit_measurement(&m)==STATUS_OK);
+      turn(task_sensor_entry);
+      CHECK(runtime_stats.measurement_rejected==rejects+1u);
+      CHECK(estimator_get_snapshot(&n)==STATUS_NOT_READY); /* controlled re-alignment */
+      CHECK(n.state_epoch==epoch+1u);
+    }
+    /* Recover inside the domain, leave it again and inspect the exact admission
+     * status plus the emitted reset event. */
+    for(j=0;j<1100u;++j) step_frame(++seq,level);
+    CHECK(estimator_get_snapshot(&n)==STATUS_OK);
+    CHECK(n.core.valid_mask&NAV_VALID_ATTITUDE);
+    for(j=0;j<4000u;++j) step_frame(++seq,tilt);
+    CHECK(estimator_get_snapshot(&n)==STATUS_OK);
+    CHECK(velocity_magnitude(&n)>30.0f);
+    epoch=n.state_epoch;
+    {
+      SensorMeasurement m=baro_measurement(seq);
+      StateResetEvent event;
+      CHECK(estimator_get_health(&before)==STATUS_OK);
+      CHECK(estimator_push_measurement(&m)==STATUS_MODEL_OUT_OF_DOMAIN);
+      CHECK(estimator_get_health(&after)==STATUS_OK);
+      CHECK(after.rejected_measurement_count==before.rejected_measurement_count+1u);
+      CHECK(estimator_get_snapshot(&n)==STATUS_NOT_READY);
+      CHECK(n.state_epoch==epoch+1u);
+      CHECK(ins_take_reset_event(&event)==STATUS_OK);
+      CHECK(event.reset_type==RESET_TYPE_INITIALIZE);
+      CHECK(event.old_state_epoch==epoch && event.new_state_epoch==epoch+1u);
+    }
+  }
+  /* Restore the un-anchored, freshly aligned state the pipeline's next step
+   * (GNSS origin staging) depends on. */
+  {
+    EstimatorResetRequest request;
+    memset(&request,0,sizeof(request));
+    request.header=h(SOURCE_M4,test_clock.monotonic_us+20000u);
+    request.header.message_type=MSG_ESTIMATOR_RESET_REQUEST;
+    request.reset_type=RESET_TYPE_ORIGIN_REBUILD;
+    request.initial_source=RESET_SOURCE_STATIC_IMU_LOCAL;
+    CHECK(estimator_reset(&request)==STATUS_OK);
+  }
+  for(j=0;j<1100u;++j) step_frame(++seq,level);
+  CHECK(estimator_get_snapshot(&n)==STATUS_OK);
+  CHECK(n.core.valid_mask&NAV_VALID_ATTITUDE);
+  CHECK(!(n.core.valid_mask&NAV_VALID_HORIZONTAL_POSITION));
+  CHECK(!(n.core.valid_mask&NAV_VALID_VERTICAL_POSITION));
+  CHECK(estimator_get_origin(&origin)==STATUS_OK && !(origin.valid_mask&2u));
+}
 
 static void test_pipeline(void) {
   unsigned i; RuntimeStats s; NavigationSnapshot n; NavigationCapability c;
+  bool saw_replay_deadline=false;
   { int result=runtime_start(); CHECK(result==RT_EOK); if(result) return; }
   {
     const unsigned kp = (unsigned)parameter_store_find("CTL_RATE_KP_X");
@@ -253,9 +440,16 @@ static void test_pipeline(void) {
   (void)rt_sem_release(&runtime_data.plan_event);
   CHECK(runtime_data.plan_event.value==1u);
   for(i=1;i<=1250;++i) {
+    if(i==1060) CHECK(ins_set_replay_budget(1u,1000000u)==STATUS_OK);
+    if(i==1150) CHECK(ins_set_replay_budget(400u,5000u)==STATUS_OK);
     test_clock.monotonic_us+=1000;imu_frame(i);turn(task_sensor_entry);turn(task_actuator_entry);
-    if(i==990) {
+    if(runtime_stats.navigation_status==STATUS_DEADLINE_MISSED) saw_replay_deadline=true;
+    if(i==990 || i==1000 || (i>=1010 && i%10==0)) {
       SensorMeasurement m;memset(&m,0,sizeof(m));m.header=h(SOURCE_BARO,test_clock.monotonic_us+20000);
+      m.header.sequence=i;
+      /* A delayed observation spans the first real checkpoint. It must not
+       * pin the pending replay and suppress all later barometer data. */
+      if(i==1000) m.header.timestamp_sample_us-=3000;
       m.measurement_kind=PRODUCT_MEASUREMENT_BARO;m.sensor_instance_id=3;
       m.payload.baro.header=m.header;m.payload.baro.sensor_instance_id=3;m.payload.baro.calibration_version=1;
       m.payload.baro.altitude_m=100;m.payload.baro.variance_m2=.25f;m.payload.baro.quality_flags=7;
@@ -270,6 +464,15 @@ static void test_pipeline(void) {
   CHECK(gnss_log_requests==1);
   CHECK(s.nav_updates==1250);CHECK(s.planning_updates==62);CHECK(s.mpc_updates==62);
   CHECK(runtime_get_navigation(&n,&c)==0);CHECK(n.core.valid_mask & NAV_VALID_ATTITUDE);
+  CHECK(c.active_source_mask & (1u << SOURCE_BARO));
+  /* A baro observation only becomes aiding evidence after the shadow replay
+   * commits. These bits therefore also cover the metered-replay commit path:
+   * a replay that reaches its target but never completes on a covariance
+   * boundary leaves the vertical channel invalid (H723 bench 2026-11-28). */
+  CHECK(n.core.valid_mask & NAV_VALID_VERTICAL_POSITION);
+  CHECK(n.core.valid_mask & NAV_VALID_VERTICAL_VELOCITY);
+  CHECK(s.navigation_status==STATUS_OK);
+  CHECK(saw_replay_deadline);
   CHECK(s.control_updates==0);CHECK(s.control_rejected==1250);CHECK(commits==0);
   CHECK(runtime_data.actuator.available_mask==0);CHECK(runtime_data.actuator.feedback_valid_mask==0);
   CHECK(runtime_data.prearm.state!=PREARM_READY);
@@ -300,6 +503,7 @@ static void test_pipeline(void) {
     CHECK(saw_probation);CHECK(saw_degraded);CHECK(si_state(&integrity,3)==SI_SOURCE_OK);
     CHECK(commits==0);
   }
+  test_m3_recovery_scenarios();
   /* GNSS/PPS becomes available after local IMU alignment. M3 may stage a
    * candidate but only M4's fresh, disarmed authorization changes origin. */
   {
@@ -349,7 +553,7 @@ static void test_pipeline(void) {
   test_clock.monotonic_us+=501000;task_supervisor_step();
   runtime_get_stats(&s);CHECK(s.deadline_misses==1);CHECK(s.last_error==STATUS_DEADLINE_MISSED);
   for(i=0;i<17;++i) CHECK(seen_packets[i]>0);
-  CHECK(seen_packets[19]>0 && seen_packets[20]>0);
+  CHECK(seen_packets[19]>0 && seen_packets[20]>0 && seen_packets[21]>0);
   {
     RuntimeSensorHealth health={0}; RuntimeEvent event={0}; uint32_t previous=0;
     CHECK(runtime_get_sensor_health(1,&health)==0);
@@ -375,6 +579,7 @@ static void test_pipeline(void) {
     m.header=h(SOURCE_GNSS,test_clock.monotonic_us+1000);m.header.timestamp_quality=UINT8_MAX;
     CHECK(runtime_submit_measurement(&m)==STATUS_INVALID_ARGUMENT); }
   test_readonly_ground_link();
+  test_sensor_metric_sources();
   running=0;CHECK(actuator_stop()==0);CHECK(controller_stop()==0);CHECK(estimator_stop()==0);
   CHECK(fms_policy_stop()==0);CHECK(guidance_stop()==0);
 }
@@ -471,8 +676,14 @@ static void test_native(void) {
     const char *rectime="#RECTIMEA,97,GPS,FINE,2190,365121000,0,0,18,12;VALID,3.580410506e-04,0.000000000e+00,-18.00000000000,2021,12,30,5,25,3000,VALID*7e364e74\r\n";
     result=0;
     for(i=0;rectime[i];++i) { int r=unicore_ascii_feed(&parser,(uint8_t)rectime[i],&msg);if(r)result=r; }
-    CHECK(result==1);CHECK(msg.kind==UNICORE_ASCII_RECTIME);CHECK(msg.receiver_accuracy_ns>=358041);
+    CHECK(result==1);CHECK(msg.kind==UNICORE_ASCII_RECTIME);
+    CHECK(msg.receiver_clock_offset_ns==358041);CHECK(msg.receiver_accuracy_ns==1000);
     CHECK(msg.utc_time_ns==1640841903000000000ULL);
+    const char *board_rectime="#RECTIMEA,86,GPS,FINE,2446,521402000,18975,0,18,26;VALID,2.468210342e-04,3.992625328e-08,-18.00000000000,2026,11,28,0,49,44000,VALID*2fcd0cbf\r\n";
+    result=0;
+    for(i=0;board_rectime[i];++i) { int r=unicore_ascii_feed(&parser,(uint8_t)board_rectime[i],&msg);if(r)result=r; }
+    CHECK(result==1);CHECK(msg.kind==UNICORE_ASCII_RECTIME);
+    CHECK(msg.receiver_clock_offset_ns==246821);CHECK(msg.receiver_accuracy_ns==1120);
   }
   unicore_ascii_feed(&parser,'#',&msg);for(i=0;i<1000;++i)unicore_ascii_feed(&parser,'x',&msg);CHECK(parser.overflows==1);
   /* An arbitrary byte stream cannot write past the bounded parser state. */
@@ -804,6 +1015,65 @@ static void test_telemetry_hil_handoff(void)
   CHECK(stats.tx_frames==1u && stats.tx_dropped==0u);
 }
 
+static void test_sensor_metric_sources(void)
+{
+  RuntimeSensorMetrics input = {0}, actual = {0};
+  const ClockInstant saved_clock = test_clock;
+  const uint64_t now = test_clock.monotonic_us;
+  printf("SENSOR-METRICS-SOURCES: isolate validity and expire absent producers\n");
+  runtime_update_gnss_constellations(3u, 6u, 8u, 0u, 0u, now);
+  input.updated_us = now;
+  input.validity_mask = RUNTIME_METRIC_ATTITUDE_ERROR;
+  input.attitude_error_deg = 2.0f;
+  runtime_merge_sensor_metrics(&input);
+  CHECK(runtime_get_sensor_metrics(&actual) == STATUS_OK);
+  CHECK(actual.validity_mask == (RUNTIME_METRIC_ATTITUDE_ERROR |
+                                  RUNTIME_METRIC_GNSS_CONSTELLATIONS));
+  CHECK(actual.attitude_error_deg == 2.0f && actual.gps_sats == 6u);
+
+  input.validity_mask = 0u;
+  runtime_merge_sensor_metrics(&input);
+  CHECK(runtime_get_sensor_metrics(&actual) == STATUS_OK);
+  CHECK(actual.validity_mask == RUNTIME_METRIC_GNSS_CONSTELLATIONS);
+
+  test_clock.monotonic_us = now + 1000001u;
+  input.updated_us = test_clock.monotonic_us;
+  input.validity_mask = RUNTIME_METRIC_VIBRATION;
+  runtime_merge_sensor_metrics(&input);
+  CHECK(runtime_get_sensor_metrics(&actual) == STATUS_OK);
+  CHECK(actual.validity_mask == RUNTIME_METRIC_VIBRATION);
+
+  test_clock.monotonic_us += 1000001u;
+  CHECK(runtime_get_sensor_metrics(&actual) == STATUS_OK);
+  CHECK(actual.validity_mask == 0u);
+  test_clock = saved_clock;
+}
+
+static void test_rc_link_age(void)
+{
+  const uint64_t wrap = UINT64_C(1) << 32;
+  const uint64_t received_us = test_clock.monotonic_us;
+  printf("RC-LINK-AGE-64: channel freshness across the 32-bit counter span\n");
+  CHECK(comm_rc_status(received_us) == 0);
+  test_rc_frame_pending = true;
+  comm_rc_poll();
+  CHECK(!test_rc_frame_pending);
+  CHECK(comm_rc_status(received_us) == 1);
+  CHECK(comm_rc_status(received_us + 500000u) == 1);
+  CHECK(comm_rc_status(received_us + 500001u) == 2);
+  CHECK(comm_rc_status(received_us + wrap) == 2);
+  CHECK(comm_rc_status(received_us - 1u) == 2);
+
+  const ClockInstant saved_clock = test_clock;
+  test_clock.monotonic_us = wrap;
+  test_rc_frame_pending = true;
+  comm_rc_poll();
+  CHECK(!test_rc_frame_pending);
+  CHECK(comm_rc_status(wrap) == 1);
+  CHECK(comm_rc_status(wrap + 500001u) == 2);
+  test_clock = saved_clock;
+}
+
 /* Memory-backed DFS boundary. The production recorder and RT message queues
  * remain in use while mount, name collisions and short writes are injected. */
 static struct {
@@ -1020,5 +1290,6 @@ static void test_event_journal(void)
 int main(void) {
   test_pipeline();test_calibration_service();test_actuator();test_native();test_wire();
   test_telemetry_hil_handoff();test_flight_logger();test_event_journal();
+  test_rc_link_age();
   printf("firmware_runtime: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

@@ -641,7 +641,7 @@ MAVProxy只转发原始签名帧，不修改签名内容、不代替FCU重新签
 | AUTOPILOT_VERSION | 连接时/请求时 | 固件、能力和版本 |
 | STATUSTEXT | 事件触发 | 人类可读告警/诊断摘要 |
 
-FCU Dialect 定义 13 个私有消息：`FCU_OPERATION_STATUS`、`FCU_NAV_STATUS`、`FCU_SENSOR_HEALTH`、`FCU_CONTROL_STATUS`、`FCU_ACTUATOR_STATUS`、`FCU_LINK_STATUS`、`FCU_STORAGE_STATUS`、`FCU_RESOURCE_STATUS`、`FCU_TIME_STATUS`、`FCU_EVENT`、`FCU_PREARM_STATUS`、`FCU_RC_INPUT_STATUS`、`FCU_BUILD_INFO`。其中PREARM_STATUS提供逐项检查ID/结果/原因/检查版本；RC_INPUT_STATUS提供帧新鲜度、质量和failsafe；BUILD_INFO提供Firmware/ABI/Profile/参数集标识。网络定义来自 `spec/contracts/FCU.xml`，消息 ID 为 43000–43012。固定版本 mavgen 与 common.xml 一起生成字段布局和 CRC_EXTRA，来源与验证记录见 09。
+FCU Dialect 定义 14 个私有消息：`FCU_OPERATION_STATUS`、`FCU_NAV_STATUS`、`FCU_SENSOR_HEALTH`、`FCU_CONTROL_STATUS`、`FCU_ACTUATOR_STATUS`、`FCU_LINK_STATUS`、`FCU_STORAGE_STATUS`、`FCU_RESOURCE_STATUS`、`FCU_TIME_STATUS`、`FCU_EVENT`、`FCU_PREARM_STATUS`、`FCU_RC_INPUT_STATUS`、`FCU_BUILD_INFO`、`FCU_SENSOR_METRICS`。其中PREARM_STATUS提供逐项检查ID/结果/原因/检查版本；RC_INPUT_STATUS提供帧新鲜度、质量和failsafe；BUILD_INFO提供Firmware/ABI/Profile/参数集标识。SENSOR_METRICS 提供逐字段有效的衍生诊断，GNSS 星座计数来自 SIL。网络定义来自 `spec/contracts/FCU.xml`，消息 ID 为 43000–43013。固定版本 mavgen 与 common.xml 一起生成字段布局和 CRC_EXTRA，来源与验证记录见 09。
 
 原始1kHz IMU、KF-GINS_QUAD内部协方差、MPC矩阵、完整地图Cell和高频调试数据默认写SD，按需导出，不持续通过115200链路发送。
 

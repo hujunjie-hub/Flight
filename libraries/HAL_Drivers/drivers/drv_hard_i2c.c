@@ -228,6 +228,65 @@ static rt_err_t stm32_i2c_configure(struct rt_i2c_bus_device *bus)
     return stm32_i2c_init(i2c_drv);
 }
 
+#if defined(STM32H723xx) && defined(BSP_USING_HARD_I2C4) && defined(BSP_I2C_USING_IRQ)
+#define STM32_I2C4_IRQ_RECOVERY
+
+static rt_err_t stm32_i2c4_reinitialize(struct stm32_i2c *i2c_obj)
+{
+    const struct stm32_i2c_config *cfg = i2c_obj->config;
+    I2C_HandleTypeDef *handle = &i2c_obj->handle;
+
+    /* The RT-Thread bus mutex is held. Stop stale I2C IRQs before clearing
+     * the HAL handle, whose transfer buffer may already be out of scope. */
+    HAL_NVIC_DisableIRQ(cfg->evirq_type);
+    HAL_NVIC_DisableIRQ(cfg->erirq_type);
+    __HAL_RCC_I2C4_FORCE_RESET();
+    __HAL_RCC_I2C4_RELEASE_RESET();
+    HAL_NVIC_ClearPendingIRQ(cfg->evirq_type);
+    HAL_NVIC_ClearPendingIRQ(cfg->erirq_type);
+    rt_completion_init(&i2c_obj->completion);
+
+    if (stm32_i2c_init(i2c_obj) != RT_EOK)
+    {
+        /* Leave RESET visible so a subsequent transfer can try again. */
+        (void)HAL_I2C_DeInit(handle);
+        LOG_E("I2C[%s] controller reinitialization failed", cfg->name);
+        return -RT_EFAULT;
+    }
+
+    LOG_W("I2C[%s] controller reinitialized", cfg->name);
+    return RT_EOK;
+}
+
+static void stm32_i2c4_finish_failed_transfer(struct stm32_i2c *i2c_obj,
+                                              uint16_t address, rt_uint32_t timeout)
+{
+    I2C_HandleTypeDef *handle = &i2c_obj->handle;
+    /* Keep the BUSY test and abort request atomic against I2C IRQ handling.
+     * With the wire idle there may never be another STOP interrupt. */
+    rt_base_t level = rt_hw_interrupt_disable();
+    const rt_bool_t wait_for_abort =
+        __HAL_I2C_GET_FLAG(handle, I2C_FLAG_BUSY) &&
+        (HAL_I2C_Master_Abort_IT(handle, address) == HAL_OK);
+    rt_hw_interrupt_enable(level);
+
+    if (wait_for_abort)
+    {
+        while ((HAL_I2C_GetState(handle) != HAL_I2C_STATE_READY) && (timeout > 0U))
+        {
+            rt_thread_mdelay(1);
+            timeout--;
+        }
+    }
+
+    if ((HAL_I2C_GetState(handle) != HAL_I2C_STATE_READY) ||
+        __HAL_I2C_GET_FLAG(handle, I2C_FLAG_BUSY))
+    {
+        (void)stm32_i2c4_reinitialize(i2c_obj);
+    }
+}
+#endif /* STM32_I2C4_IRQ_RECOVERY */
+
 /**
  * @brief Per-message I2C transfer route context.
  */
@@ -526,6 +585,19 @@ static rt_ssize_t stm32_i2c_master_xfer(struct rt_i2c_bus_device *bus,
     const rt_bool_t irq_disabled = rt_hw_interrupt_is_disabled();
     const rt_bool_t async_allowed = (scheduler_available && !irq_disabled);
 
+#if defined(STM32_I2C4_IRQ_RECOVERY)
+    const rt_bool_t recover_i2c4 = (handle->Instance == I2C4) &&
+        !(i2c_obj->i2c_dma_flag & (RT_DEVICE_FLAG_DMA_RX | RT_DEVICE_FLAG_DMA_TX));
+
+    if (recover_i2c4 && (HAL_I2C_GetState(handle) != HAL_I2C_STATE_READY))
+    {
+        if (!async_allowed || (stm32_i2c4_reinitialize(i2c_obj) != RT_EOK))
+        {
+            return 0;
+        }
+    }
+#endif /* STM32_I2C4_IRQ_RECOVERY */
+
     LOG_D("xfer start %d megs", num);
 
     /*
@@ -661,6 +733,13 @@ out:
 #endif /* defined(STM32_I2C_TIMINGR_IP) */
     }
 #if defined(BSP_I2C_USING_IRQ)
+#if defined(STM32_I2C4_IRQ_RECOVERY)
+    if (recover_i2c4 && async_allowed)
+    {
+        stm32_i2c4_finish_failed_transfer(i2c_obj, (uint16_t)(msg->addr << 1), route.timeout);
+        return ret;
+    }
+#endif /* STM32_I2C4_IRQ_RECOVERY */
     if (need_abort && (msg != RT_NULL))
     {
         if (HAL_I2C_Master_Abort_IT(handle, (msg->addr << 1)) != HAL_OK)
@@ -903,7 +982,8 @@ void HAL_I2C_ErrorCallback(I2C_HandleTypeDef *hi2c)
 {
     struct stm32_i2c *i2c_drv = rt_container_of(hi2c, struct stm32_i2c, handle);
 
-    LOG_W("%s error code 0x%08x", i2c_drv->config->name, hi2c->ErrorCode);
+    /* The waiting transfer logs ErrorCode in thread context. Ulog on this
+     * target has no interrupt-context buffer. */
 #if defined(STM32_I2C_TIMINGR_IP)
     /*
      * Trigger STOP handling immediately in IRQ context so the peripheral can

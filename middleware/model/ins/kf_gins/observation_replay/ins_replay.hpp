@@ -132,10 +132,16 @@ public:
 
     /* Journal insertion with validation and de-duplication.  A rejected
      * observation is not stored: this is the arrival-side gate (age, epoch,
-     * payload validity).  'now_us' is the arrival time used only for age. */
+     * payload validity).  'now_us' is the arrival time used only for age.
+     * 'max_age_us' is the producer-declared event TTL for this source: an
+     * EXTERNAL_MAPPED observation (GNSS) reaches the FCU after the receiver
+     * Output Delay, so its intrinsic event age already exceeds the 20 ms
+     * native-sample budget. The TTL is per source (spec 05 section 11 /
+     * CR-GNSS-TIME-01), never a second private 20 ms gate for every source. */
     AcceptStatus acceptObservation(const ObservationRecord &observation, std::uint64_t arrival_us,
                                    std::uint32_t current_policy_epoch,
-                                   std::uint32_t current_mapping_epoch);
+                                   std::uint32_t current_mapping_epoch,
+                                   std::uint32_t max_age_us = kMaxObservationAgeUs);
 
     std::uint32_t imuCount() const { return imu_count_; }
     std::uint32_t checkpointCount() const { return checkpoint_count_; }
@@ -156,7 +162,10 @@ public:
     bool findCheckpoint(std::uint64_t sample_time_us, std::uint32_t *index) const;
     void invalidateAfter(std::uint64_t correction_start_us, std::uint32_t revision);
     void retireJournal();
+    void discardJournalFrom(std::uint32_t first_sequence);
     bool nearestImuTime(std::uint64_t raw_time_us, std::uint64_t *boundary_us) const;
+    bool nextImuAfter(std::uint64_t time_us, std::uint32_t *index,
+                      std::uint64_t *sample_time_us) const;
 
 private:
     void advanceCheckpoint();
@@ -166,6 +175,7 @@ private:
     /* Spec 07 §6.4: the ring stores only a base sample time and reconstructs
      * every epoch from dt_us, so no per-slot absolute time is kept. */
     std::uint64_t imu_base_time_us_;
+    std::uint64_t imu_newest_time_us_;
     std::uint32_t imu_head_;
     std::uint32_t imu_count_;
 
@@ -210,12 +220,24 @@ public:
                       std::uint32_t revision, kfg::QuadCore &shadow,
                       const ObservationRecord *probes=nullptr, unsigned probe_count=0,
                       std::uint64_t target_time=UINT64_MAX);
+    /* 'allow_complete=false' keeps the cursor resumable when it reaches the
+     * target mid-interval; the caller completes only on a covariance boundary
+     * so the candidate target is the last committed IMU boundary. */
     kfg::Status step(const InsHistory &history, std::uint64_t target_time,
                      std::uint32_t target_sequence, kfg::QuadCore &shadow,
-                     ReplayCandidate *candidate, bool *done);
+                     ReplayCandidate *candidate, bool *done,
+                     bool allow_complete=true);
     void cancel() { active_ = false; }
     bool active() const { return active_; }
     std::uint64_t baseTime() const { return base_time_; }
+    /* Current replayed epoch; the serialized owner uses it to tell whether the
+     * cursor already sits on the replay target (commit-boundary check). */
+    std::uint64_t replayTimeUs() const { return time_; }
+#if defined(FLIGHT_M3_COST_PROBE)
+    /* TEMPORARY H723 bring-up diagnostics (see ins_replay.cpp). */
+    std::uint32_t probeCount() const { return count_; }
+    std::uint32_t probeNext() const { return next_; }
+#endif
 private:
     const ObservationRecord &record(const InsHistory &h,unsigned index) const {
         return index<kJournalSlots ? h.journal(index) : probes_[index-kJournalSlots];

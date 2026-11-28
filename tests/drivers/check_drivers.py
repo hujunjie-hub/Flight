@@ -24,6 +24,13 @@ def main():
     run([HOST,'-std=c11','-Wall','-Wextra','-Werror','-Isensor_device/actuator',
          'tests/drivers/test_driver_codec.c','-o',exe],'codec_build.log')
     host=run([exe],'codec_test.log').strip()
+    um982_exe=OUT/'test_um982_transport.exe'
+    run([HOST,'-std=c11','-Wall','-Wextra','-Werror','-Itests/runtime/stubs',
+         '-Iboard','-Isensor_device/gnss','-Imiddleware/protocol','-Imiddleware/contracts',
+         'tests/drivers/test_um982_transport.c','sensor_device/gnss/um982.c',
+         'middleware/protocol/unicore_ascii/unicore_ascii.c','-lm','-o',um982_exe],
+        'um982_transport_build.log')
+    um982=run([um982_exe],'um982_transport_test.log').strip()
     hooks_exe=OUT/'test_time_hooks.exe'
     run([HOST,'-std=c11','-Wall','-Wextra','-Werror',
          '-Imiddleware/contracts','-Isensor_device/time_base',
@@ -114,7 +121,7 @@ def main():
     if usb_enabled:
         assert 'drv_usbd.o' in linked_objects
     result={'scope':'HOST_GOLDEN + STRICT_ARM_COMPILE + FULL_FIRMWARE_LINK_RESOURCE_AUDIT',
-      'host':host,'time_hooks':hooks,'gnss_runtime_loss_recovery':outage,
+      'host':host,'um982_transport':um982,'time_hooks':hooks,'gnss_runtime_loss_recovery':outage,
       'gnss_required':True,'gnss_pps_capture_enabled':True,
       'strict_arm_sources':[str(s.relative_to(ROOT)).replace('\\','/') for s in sources],
       'strong_irq_handlers':handlers,'dma_arena_bytes':dma_end-dma_begin,

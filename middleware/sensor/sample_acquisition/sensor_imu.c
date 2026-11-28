@@ -2,6 +2,15 @@
 #include "adis16505.h"
 #include "ports/port_api.h"
 
+/* TEMPORARY DIAGNOSTIC (H723 M3 replay bring-up): IMU acquisition age probe.
+ * [0] arrival - sample_time for the last decoded sample, [1] its maximum,
+ * [2] decoded count, [3] low bits of the last sample time. This separates an
+ * IMU timestamp-mapping offset (large age at acquisition) from an estimator
+ * consumption backlog (age stays small here). Removed with FLIGHT_M3_COST_PROBE. */
+#if defined(FLIGHT_M3_COST_PROBE)
+volatile int32_t m3_imu_age_probe[8];
+#endif
+
 static rt_device_t imu;
 static void (*imu_notify)(void);
 
@@ -150,6 +159,18 @@ Status sensor_imu_read(const sensor_imu_config_t *config, sensor_context_t *cont
         /* Keep the 32-bit DRDY sequence and its gaps across DATA_CNTR wrap. */
         out->sample_sequence = raw.sequence;
         out->header.event_time_uncertainty_us += 1u;
+#if defined(FLIGHT_M3_COST_PROBE)
+        {
+            const int64_t age_us =
+                (int64_t)(*arrival_us - out->header.timestamp_sample_us);
+            m3_imu_age_probe[0] = (int32_t)age_us;
+            if (age_us > (int64_t)m3_imu_age_probe[1])
+                m3_imu_age_probe[1] = (int32_t)age_us;
+            ++m3_imu_age_probe[2];
+            m3_imu_age_probe[3] =
+                (int32_t)(out->header.timestamp_sample_us & 0x7fffffffu);
+        }
+#endif
     }
     return result;
 }

@@ -10,6 +10,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+from importlib.metadata import version
 import shutil
 import subprocess
 import sys
@@ -102,13 +103,19 @@ def main():
                     require((list(actual) if isinstance(value,list) else actual) == value)
                 cases.append({'message':message.attrib['name'],'boundary':'MAX_INT_NEGATIVE_SIGNED_EXACT_FLOAT' if boundary else 'ZERO_TRUNCATION','frame_bytes_unsigned':len(packet),'status':'PASS'})
         fixture = stage/'compile.c'
-        fixture.write_text('#include "FCU/mavlink.h"\n_Static_assert(MAVLINK_MSG_ID_FCU_OPERATION_STATUS==43000,"id");\n_Static_assert(MAVLINK_MSG_ID_FCU_BUILD_INFO==43012,"id");\nvoid spec_encode(mavlink_message_t*m,mavlink_fcu_prearm_status_t*p){mavlink_msg_fcu_prearm_status_encode(1,1,m,p);}\n',encoding='utf-8')
+        fixture.write_text(
+            '#include "FCU/mavlink.h"\n'
+            '_Static_assert(MAVLINK_MSG_ID_FCU_OPERATION_STATUS==43000,"id");\n'
+            '_Static_assert(MAVLINK_MSG_ID_FCU_BUILD_INFO==43012,"id");\n'
+            '_Static_assert(MAVLINK_MSG_ID_FCU_SENSOR_METRICS==43013,"id");\n'
+            'void spec_encode(mavlink_message_t*m,mavlink_fcu_prearm_status_t*p){'
+            'mavlink_msg_fcu_prearm_status_encode(1,1,m,p);}\n', encoding='utf-8')
         flags = ['-std=c11','-mcpu=cortex-m7','-mthumb','-mfpu=fpv5-d16','-mfloat-abi=hard','-Werror=implicit-function-declaration']
         proc = subprocess.run([args.cc,*flags,'-I',str(stage/'generated'),'-c',str(fixture),'-o',str(stage/'compile.o')],capture_output=True,text=True)
         require(proc.returncode == 0, proc.stderr)
-        report = {'scope':'SPEC_DIALECT_CODEGEN','status':'PASS','pymavlink_version':pymavlink.__version__,'spec_xml_sha256':hashlib.sha256(source.read_bytes()).hexdigest(),'inputs_sha256':{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in stage.glob('*.xml')},'wire_protocol':'2.0','language':['C','Python3'],'strict_units':True,'roundtrip_cases':cases,'arm_generated_header_compile':'PASS','compile_flags':flags,'compiler_diagnostics':proc.stderr,'log':log.getvalue(),'production_integration':'NOT_RUN','tool_scope':'temporary spec generation outside project'}
+        report = {'scope':'SPEC_DIALECT_CODEGEN','status':'PASS','pymavlink_version':version('pymavlink'),'spec_xml_sha256':hashlib.sha256(source.read_bytes()).hexdigest(),'inputs_sha256':{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in stage.glob('*.xml')},'wire_protocol':'2.0','language':['C','Python3'],'strict_units':True,'roundtrip_cases':cases,'arm_generated_header_compile':'PASS','compile_flags':flags,'compiler_diagnostics':proc.stderr,'log':log.getvalue(),'production_integration':'NOT_RUN','tool_scope':'temporary spec generation outside project'}
     (ROOT/'spec/validation/dialect_report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
-    print('PASS: 13 private messages, 26 roundtrips, ARM generated-header compile')
+    print(f'PASS: {len(cases) // 2} private messages, {len(cases)} roundtrips, ARM generated-header compile')
 
 
 if __name__ == '__main__':
