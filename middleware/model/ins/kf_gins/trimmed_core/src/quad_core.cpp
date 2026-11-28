@@ -599,13 +599,14 @@ Status QuadCore::propagateCovariance(const CovarianceIntervalStart &pre, const I
     }
     {
     M3_COST_SCOPE(21);
-    /* work = work * Phi^T, row by row (row i is read and then overwritten). */
+    /* P is symmetric, so Phi * P * Phi^T is symmetric too. Evaluate the
+     * upper triangle. Each source row is consumed before it is overwritten. */
     for (int i = 0; i < kRank22; ++i) {
         double row[kRank22];
         for (int j = 0; j < kRank22; ++j) {
             row[j] = work(i, j);
         }
-        for (int k = 0; k < kRank22; ++k) {
+        for (int k = i; k < kRank22; ++k) {
             double sum = 0.0;
             for (int n = 0; n < column_count[k]; ++n) {
                 const int j = columns[k][n];
@@ -678,10 +679,10 @@ Status QuadCore::propagateCovariance(const CovarianceIntervalStart &pre, const I
             }
         }
 
-        /* work += 0.5 * t * Phi[:, offset:offset+3]^T */
+        /* Accumulate the upper triangle of the symmetric process noise. */
         for (int r = 0; r < row_count; ++r) {
             const int i = rows[r];
-            for (int s = 0; s < row_count; ++s) {
+            for (int s = r; s < row_count; ++s) {
                 const int j = rows[s];
                 double sum = 0.0;
                 for (int c = 0; c < 3; ++c) {
@@ -692,7 +693,7 @@ Status QuadCore::propagateCovariance(const CovarianceIntervalStart &pre, const I
         }
 
         for (int r = 0; r < 3; ++r) {
-            for (int c = 0; c < 3; ++c) {
+            for (int c = r; c < 3; ++c) {
                 work(offset + r, offset + c) += 0.5 * q0(r, c);
             }
         }
@@ -704,7 +705,9 @@ Status QuadCore::propagateCovariance(const CovarianceIntervalStart &pre, const I
     /* Barometer bias random walk: Phi(21,21) = 1, so Qd(21,21) = q_bh * dt. */
     work(kIdxBh, kIdxBh) += config_.imunoise.baro_bias_walk * dt;
 
-    symmetrize(work);
+    for (int row = 0; row < kRank22; ++row)
+        for (int col = row + 1; col < kRank22; ++col)
+            work(col, row) = work(row, col);
 
     if (!allFinite(work)) {
         return kErrNonFinite;

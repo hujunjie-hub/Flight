@@ -28,6 +28,21 @@ volatile long long m3_cursor_probe[8];
 }
 #endif
 
+/* TEMPORARY H723 clinic (probe builds only): DWT cost of observation applies.
+ * [0] cursor cycles [1] cursor applies [2] probe cycles [3] probe applies
+ * [4] baro cycles [5] baro applies [6] gnss cycles [7] gnss applies. */
+#if defined(__arm__) && defined(FLIGHT_M3_COST_PROBE)
+extern "C" {
+volatile long long m3_apply_probe[8];
+}
+static inline unsigned m3_ap_cyc() { return *(volatile unsigned *)0xE0001004u; }
+#define M3_AP_BEGIN() const unsigned _m3_ap0 = m3_ap_cyc()
+#define M3_AP_END(slot, kind)                                                       do {                                                                                const unsigned _m3_apd = m3_ap_cyc() - _m3_ap0;                                 m3_apply_probe[slot] += _m3_apd;                                                ++m3_apply_probe[slot + 1];                                                     const unsigned _k = static_cast<unsigned>(kind);                                if (_k == 2u) { m3_apply_probe[4] += _m3_apd; ++m3_apply_probe[5]; }            if (_k == 0u || _k == 1u) { m3_apply_probe[6] += _m3_apd;                                                   ++m3_apply_probe[7]; }                          } while (0)
+#else
+#define M3_AP_BEGIN() do {} while (0)
+#define M3_AP_END(slot, kind) do {} while (0)
+#endif
+
 namespace ins {
 namespace {
 
@@ -286,6 +301,7 @@ AcceptStatus InsHistory::acceptObservation(const ObservationRecord &observation,
     }
 
     ObservationRecord stored = observation;
+    stored.pending_since_us = arrival_us;
     stored.journal_sequence = journal_sequence_;
     stored.result = ObservationResult::kAccepted;
     journal_[journal_head_] = stored;
@@ -336,7 +352,7 @@ void InsHistory::retireJournal() {
     std::uint32_t count=0;
     for(std::uint32_t i=0;i<journal_count_;++i) {
         const auto record=journal(i);
-        if(oldest==UINT64_MAX || record.sample_time_us+550u>=oldest) {
+        if(record.pending_since_us || oldest==UINT64_MAX || record.sample_time_us+550u>=oldest) {
             const auto slot=(journal_head_+kJournalSlots-journal_count_+count)%kJournalSlots;
             journal_[slot]=record; ++count;
         }
@@ -353,6 +369,34 @@ void InsHistory::discardJournalFrom(std::uint32_t first_sequence) {
         --journal_count_;
     }
     /* Keep the next sequence monotonic even when a pending replay is dropped. */
+}
+PendingReplay InsHistory::finishReplayThrough(std::uint64_t target_us, bool committed,
+                                              std::uint64_t discard_arrivals_through_us) {
+    PendingReplay pending;
+    const auto first = (journal_head_ + kJournalSlots - journal_count_) % kJournalSlots;
+    std::uint32_t kept = 0;
+    for (std::uint32_t i = 0; i < journal_count_; ++i) {
+        auto &record = journal_[(first + i) % kJournalSlots];
+        if (record.pending_since_us && record.sample_time_us <= target_us &&
+            (committed || record.pending_since_us <= discard_arrivals_through_us)) {
+            if (!committed) continue;
+            record.pending_since_us = 0;
+        }
+        if (record.pending_since_us) {
+            if (record.sample_time_us < pending.earliest_sample_us)
+                pending.earliest_sample_us = record.sample_time_us;
+            if (record.sample_time_us > pending.latest_sample_us)
+                pending.latest_sample_us = record.sample_time_us;
+            if (record.pending_since_us < pending.earliest_arrival_us)
+                pending.earliest_arrival_us = record.pending_since_us;
+        }
+        if (kept != i)
+            journal_[(first + kept) % kJournalSlots] = record;
+        ++kept;
+    }
+    journal_count_ = kept;
+    journal_head_ = (first + kept) % kJournalSlots;
+    return pending;
 }
 bool InsHistory::nextImuAfter(std::uint64_t time_us, std::uint32_t *index,
                              std::uint64_t *sample_time_us) const {
@@ -496,11 +540,13 @@ kfg::Status ReplayEngine::replay(const InsHistory &history, std::uint32_t checkp
                     record.omega[axis]=(increment.dtheta(axis,0)/increment.dt-shadow.nominal().gyrbias(axis,0))/
                         (1.0+shadow.nominal().gyrscale(axis,0));
             }
+            M3_AP_BEGIN();
 #ifdef FLIGHT_HOST_SIL
             const auto observation_status = applyObservationWithTrace(shadow, record, "full", sample_time_us);
 #else
             const auto observation_status = applyObservation(shadow, record);
 #endif
+            M3_AP_END(0, record.id.kind);
             if(observation_status!=kfg::kOk && observation_status!=kfg::kErrNisRejected)
                 return observation_status;
             {
@@ -563,7 +609,7 @@ kfg::Status ReplayCursor::begin(const InsHistory &h, std::uint32_t index,
     for(std::uint32_t i=0;i<h.journalCount()+probe_count;++i) {
         unsigned slot=i<h.journalCount() ? i : kJournalSlots+i-h.journalCount();
         const auto &r=record(h,slot);
-        if(r.sample_time_us<=base_time_) continue;
+        if(r.sample_time_us<=base_time_ || r.sample_time_us>target) continue;
         if(!imu_count || r.sample_time_us>imu_end)
             return kfg::kErrTimeDiscontinuity;
         std::uint64_t endpoint=0;
@@ -606,11 +652,18 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
         for(std::uint32_t i=0;i<h.journalCount();++i) {
             const ObservationRecord &r=h.journal(i);
             if(r.journal_sequence < watermark_ || r.journal_sequence >= high) continue;
-            if(r.sample_time_us<=base_time_) return kfg::kErrTimeDiscontinuity;
+            if(r.sample_time_us>target) continue;
+            if(r.sample_time_us<=base_time_) {
+                restart_required_=true;
+                return kfg::kErrTimeDiscontinuity;
+            }
             std::uint64_t endpoint=0;
             if(!h.nearestImuTime(r.sample_time_us,&endpoint) || endpoint<=base_time_)
                 return kfg::kErrTimeDiscontinuity;
-            if(endpoint<=time_) return kfg::kErrTimeDiscontinuity;
+            if(endpoint<=time_) {
+                restart_required_=true;
+                return kfg::kErrTimeDiscontinuity;
+            }
             /* Observations beyond this candidate's target stay in the journal
              * for the next replay; they are not part of the current candidate. */
             if(endpoint>target) continue;
@@ -639,11 +692,13 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
             for(unsigned axis=0;axis<3;++axis)
                 observation.omega[axis]=(increment_.dtheta(axis,0)/increment_.dt-shadow.nominal().gyrbias(axis,0))/
                     (1.0+shadow.nominal().gyrscale(axis,0));
+        M3_AP_BEGIN();
 #ifdef FLIGHT_HOST_SIL
         auto result=applyObservationWithTrace(shadow,observation,probe_count_ ? "probe" : "cursor",time_);
 #else
         auto result=applyObservation(shadow,observation);
 #endif
+        M3_AP_END(probe_count_ ? 2 : 0, observation.id.kind);
         if(result!=kfg::kOk && result!=kfg::kErrNisRejected) return result;
         const auto kind=static_cast<unsigned>(observation.id.kind);
         if(kind>=1 && kind<=4) latest_evaluation_[kind-1]={observation.id.source_id,
@@ -671,20 +726,24 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
 #endif
             return kfg::kErrTimeDiscontinuity;
         }
-        /* CR covariance decimation: only a covariance boundary yields a
-         * replayable checkpoint (see ReplayEngine::replay). */
-        if(!shadow.atCovarianceBoundary()) {
+        /* A consistency probe returns evidence only. A correction needs a
+         * complete covariance boundary to yield a replayable checkpoint. */
+        if (probe_count_ != 0u) {
+            out->checkpoint.magic = 0;
+        } else {
+            if(!shadow.atCovarianceBoundary()) {
 #if defined(FLIGHT_M3_COST_PROBE)
-            ++m3_cursor_probe[5];
+                ++m3_cursor_probe[5];
 #endif
-            return kfg::kErrTimeDiscontinuity;
-        }
-        auto result=shadow.saveCheckpoint(&out->checkpoint,revision_,origin_,state_,time_,sequence_);
-        if(result!=kfg::kOk) {
+                return kfg::kErrTimeDiscontinuity;
+            }
+            const auto result=shadow.saveCheckpoint(&out->checkpoint,revision_,origin_,state_,time_,sequence_);
+            if(result!=kfg::kOk) {
 #if defined(FLIGHT_M3_COST_PROBE)
-            ++m3_cursor_probe[5];
+                ++m3_cursor_probe[5];
 #endif
-            return result;
+                return result;
+            }
         }
         out->base_fusion_revision=revision_; out->journal_high_watermark=watermark_;
         out->applied_observations=applied_; out->target_imu_sequence=sequence_;

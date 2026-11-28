@@ -15,7 +15,9 @@
  * Not part of the firmware build: requires the upstream checkout.
  */
 
-#include <cmath>\n#include <cstdlib>\n#include <cstring>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <cstdio>
 #include <iostream>
 #include <sstream>
@@ -64,6 +66,7 @@ QuadInitState make_quad_init() {
 
 QuadConfig make_quad_config() {
     QuadConfig cfg;
+    cfg.covariance_decimation_steps = 1; /* The reference predicts P on every IMU increment. */
     cfg.imunoise.gyr_arw = vec3(0.0015, 0.0015, 0.0015);
     cfg.imunoise.acc_vrw = vec3(0.025, 0.025, 0.025);
     cfg.imunoise.gyrbias_std = vec3(5.0e-4, 5.0e-4, 5.0e-4);

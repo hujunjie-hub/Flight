@@ -27,6 +27,8 @@
 extern "C" {
 volatile long long m3_time_probe[192];
 extern volatile long long m3_cursor_probe[8]; /* defined in ins_replay.cpp */
+extern volatile long long m3_apply_probe[8];  /* defined in ins_replay.cpp */
+extern volatile uint32_t SystemCoreClock;
 }
 #endif
 
@@ -64,10 +66,12 @@ __attribute__((section(".estimator_cores")))
 alignas(EstimatorCores) unsigned char core_storage[sizeof(EstimatorCores)];
 
 struct Estimator {
-  explicit Estimator(EstimatorCores &cores) : active(cores.active), shadow(cores.shadow) {}
+  explicit Estimator(EstimatorCores &cores) : active_core(&cores.active), shadow_core(&cores.shadow) {}
 
   ProductEstimatorConfig config{};
-  kfg::QuadCore &active, &shadow;
+  kfg::QuadCore *active_core, *shadow_core;
+  kfg::QuadCore &active() { return *active_core; }
+  kfg::QuadCore &shadow() { return *shadow_core; }
   kfg::ImuIncrementBuilder builder;
   ins::InsHistory history;
   ins::ReplayEngine replay;
@@ -85,6 +89,9 @@ struct Estimator {
   Source source[8];
   ClockInstant clock{};
   NavigationSnapshot snapshot{};
+  uint64_t kinematics_time = 0;
+  uint32_t kinematics_revision = 0, kinematics_epoch = 0;
+  bool kinematics_cached = false, cg_acceleration_valid = false;
   NavigationOriginSnapshot origin{};
   NavigationCapability capability{};
   EstimatorHealth health{};
@@ -112,11 +119,13 @@ struct Estimator {
        heading_observed = false;
   double baro_sum = 0;
   unsigned baro_count = 0;
-  uint32_t pending_journal_start = 0;
   uint64_t pending_deadline = 0;
-  /* Shadow replay finished but the commit waits for a covariance boundary. */
+  /* Once observations are evaluated, the shadow only propagates retained IMU
+   * increments. The active core keeps publishing throughout this phase. */
   bool candidate_ready = false;
   uint64_t candidate_base_time = 0;
+  uint64_t candidate_live_time = 0;
+  uint32_t candidate_live_sequence = 0;
   /* Newest committed state time; observations at or before it (plus the 550 us
    * quantization margin) cannot start from a corrected checkpoint. */
   uint64_t last_commit_time = 0;
@@ -134,13 +143,47 @@ struct Estimator {
 alignas(Estimator) unsigned char nav_storage[sizeof(Estimator)];
 Estimator *nav_ptr = nullptr;
 uint32_t replay_budget_us=0, replay_period_us=5000, replay_spent_us=0;
+/* P9 replay supply is a budget server: the configured rate (default 400 us per
+ * 5 ms = 8%) is replenished as credit and may be spent in bounded bursts (max 4
+ * periods). A fixed per-slice cap smaller than one replay job made every job
+ * miss its 60 ms deadline (measured 30 failures/s, ~13% CPU thrash, valid
+ * sensor observations discarded), while the average supply stayed unchanged. */
+uint32_t replay_credit_us=0;
+uint64_t replay_credit_last_us=0;
+static void replay_credit_refill(uint64_t now) {
+  if (!replay_budget_us) return;
+  const uint64_t period = replay_period_us ? replay_period_us : 5000u;
+  if (replay_credit_last_us == 0) {
+    replay_credit_last_us = now;
+    replay_credit_us = replay_budget_us;
+    return;
+  }
+  if (now < replay_credit_last_us || now - replay_credit_last_us < period) return;
+  const uint64_t periods = (now - replay_credit_last_us) / period;
+  replay_credit_last_us += periods * period;
+  const uint64_t cap = static_cast<uint64_t>(replay_budget_us) * 4u;
+  uint64_t credit = static_cast<uint64_t>(replay_credit_us) + periods * replay_budget_us;
+  replay_credit_us = static_cast<uint32_t>(credit > cap ? cap : credit);
+}
+static void replay_credit_spend(uint64_t elapsed) {
+  if (!replay_budget_us) return;
+  replay_spent_us += static_cast<uint32_t>(std::min<uint64_t>(UINT32_MAX - replay_spent_us,
+      std::max<uint64_t>(1u, elapsed)));
+  replay_credit_us = (static_cast<uint64_t>(replay_credit_us) > elapsed)
+      ? static_cast<uint32_t>(static_cast<uint64_t>(replay_credit_us) - elapsed) : 0u;
+}
+static bool replay_budget_available() {
+  return !replay_budget_us || replay_credit_us > 0u;
+}
 /* Shadow-probe supply: a dedicated bounded slice so degraded-source recovery
  * evidence cannot be starved by the active replay stream (CR: M3 probe supply).
  * 200 us / 5 ms = 4% CPU ceiling, and only while a source is isolated. */
 uint32_t probe_budget_us=400, probe_spent_us=0;
 uint64_t probe_period_start=0;
 uint64_t replay_period_start=0;
+#if defined(FLIGHT_M3_COST_PROBE)
 volatile uint32_t replay_bench_timing[8];
+#endif
 #define nav (*nav_ptr)
 constexpr double kD2R = 0.017453292519943295;
 constexpr uint64_t kReplayDeadlineUs = 60000u;
@@ -228,6 +271,13 @@ long long m3_gnss_pos_var_cm2[3] = {0, 0, 0};
 long long m3_gnss_vel_var_cm2[3] = {0, 0, 0};
 long long m3_gnss_fix_type = 0;
 long long m3_gnss_quality = 0;
+long long m3_baro_span_reject = 0;
+long long m3_baro_journal_full = 0;
+long long m3_baro_accept_reject = 0;
+long long m3_mag_span_reject = 0;
+long long m3_mag_journal_full = 0;
+long long m3_mag_accept_reject = 0;
+long long m3_future_clamped = 0;
 /* Observation-admission probe: separates the baro-reference latch from the
  * estimator journal so the host can tell "no baro was admitted at all" from
  * "baro was admitted but the replay never committed". */
@@ -295,8 +345,8 @@ void m3_probe_write(long long result) {
                           ? static_cast<long long>(nav.cursor.probeCount()) : 0;
   m3_time_probe[36] = cursor_active
                           ? static_cast<long long>(nav.cursor.probeNext()) : 0;
-  m3_time_probe[37] = nav.active.atCovarianceBoundary() ? 1 : 0;
-  m3_time_probe[38] = nav.shadow.atCovarianceBoundary() ? 1 : 0;
+  m3_time_probe[37] = nav.active().atCovarianceBoundary() ? 1 : 0;
+  m3_time_probe[38] = nav.shadow().atCovarianceBoundary() ? 1 : 0;
   m3_time_probe[39] = m3_cursor_probe[0];
   m3_time_probe[40] = m3_cursor_probe[1];
   m3_time_probe[41] = m3_cursor_probe[2];
@@ -360,7 +410,7 @@ void m3_probe_write(long long result) {
   m3_time_probe[79] = m3_probe_replay_deadline;
   m3_time_probe[80] = m3_probe_replay_numeric;
   {
-    const auto &diag = nav.active.diagnostics();
+    const auto &diag = nav.active().diagnostics();
     m3_time_probe[81] = static_cast<long long>(diag.gnss_pos_updates);
     m3_time_probe[82] = static_cast<long long>(diag.gnss_vel_updates);
     m3_time_probe[83] = static_cast<long long>(diag.baro_updates);
@@ -369,9 +419,9 @@ void m3_probe_write(long long result) {
     m3_time_probe[86] = static_cast<long long>(diag.spd_failures);
   }
   m3_time_probe[87] =
-      static_cast<long long>(nav.active.gnssPositionNisRejectStreak());
+      static_cast<long long>(nav.active().gnssPositionNisRejectStreak());
   m3_time_probe[88] =
-      static_cast<long long>(nav.active.gnssVelocityNisRejectStreak());
+      static_cast<long long>(nav.active().gnssVelocityNisRejectStreak());
   m3_time_probe[89] = m3_probe_gnss_gate_reject;
   m3_time_probe[90] = m3_probe_gnss_map_reject;
   m3_time_probe[91] = m3_probe_gnss_span_reject;
@@ -422,8 +472,8 @@ void m3_probe_write(long long result) {
     m3_time_probe[147] = static_cast<long long>(c.valid_mask);
     m3_time_probe[148] = static_cast<long long>(nav.capability.solution_state);
   }
-  m3_time_probe[149] = static_cast<long long>(nav.active.gnssPositionNisRejectStreak());
-  m3_time_probe[150] = static_cast<long long>(nav.active.gnssVelocityNisRejectStreak());
+  m3_time_probe[149] = static_cast<long long>(nav.active().gnssPositionNisRejectStreak());
+  m3_time_probe[150] = static_cast<long long>(nav.active().gnssVelocityNisRejectStreak());
   m3_time_probe[151] = static_cast<long long>(nav.last_baro);
   m3_time_probe[152] = static_cast<long long>(nav.baro_count);
   for (int i = 153; i < 160; ++i) m3_time_probe[i] = 0;
@@ -444,6 +494,29 @@ void m3_probe_write(long long result) {
     m3_time_probe[161] = 0;
     m3_time_probe[168] = static_cast<long long>(origin(0, 0) * 1.0e6f);
     for (int i = 169; i < 192; ++i) m3_time_probe[i] = 0;
+    m3_time_probe[169] = m3_apply_probe[0];  /* cursor apply cycles */
+    m3_time_probe[170] = m3_apply_probe[1];  /* cursor applies */
+    m3_time_probe[171] = m3_apply_probe[2];  /* probe apply cycles */
+    m3_time_probe[172] = m3_apply_probe[3];  /* probe applies */
+    m3_time_probe[173] = m3_apply_probe[4];  /* baro apply cycles */
+    m3_time_probe[174] = m3_apply_probe[5];  /* baro applies */
+    m3_time_probe[175] = m3_apply_probe[6];  /* gnss apply cycles */
+    m3_time_probe[176] = m3_apply_probe[7];  /* gnss applies */
+    m3_time_probe[177] = static_cast<long long>(SystemCoreClock);
+    m3_time_probe[178] = m3_baro_span_reject;
+    m3_time_probe[179] = m3_baro_journal_full;
+    m3_time_probe[180] = m3_baro_accept_reject;
+    m3_time_probe[181] = m3_mag_span_reject;
+    m3_time_probe[182] = m3_mag_journal_full;
+    m3_time_probe[183] = m3_mag_accept_reject;
+    m3_time_probe[184] = static_cast<long long>(nav.history.journalCount());
+    m3_time_probe[185] = static_cast<long long>(nav.pending ? 1 : 0);
+    m3_time_probe[186] = static_cast<long long>(replay_credit_us);
+    m3_time_probe[187] = static_cast<long long>(replay_spent_us);
+    m3_time_probe[188] = m3_future_clamped;
+    m3_time_probe[189] = nav.pending ? static_cast<long long>(nav.pending_start) : -1;
+    m3_time_probe[190] = static_cast<long long>(nav.pending_last_sample);
+    m3_time_probe[191] = static_cast<long long>(nav.pending_target_time);
   }
 }
 #endif
@@ -613,8 +686,8 @@ void restart_local_alignment(uint64_t now_us) {
   nav.imu_pair_armed = false;
   nav.last_gnss = nav.last_mag = nav.last_baro = 0;
   nav.pending = false;
-  nav.pending_start = UINT64_MAX;
   nav.candidate_ready = false;
+  nav.pending_start = UINT64_MAX;
   nav.state_time = 0;
   nav.last_checkpoint = 0;
 }
@@ -713,11 +786,11 @@ Status initialize_core(const NavStateCore &state, bool provided) {
   }
   init.baro_bias_std = std_at(21);
   const auto c = core_config();
-  if (nav.shadow.initialize(c, init) != kfg::kOk ||
-      nav.shadow.setInitialCovariance(upper, heading_floor) != kfg::kOk)
+  if (nav.shadow().initialize(c, init) != kfg::kOk ||
+      nav.shadow().setInitialCovariance(upper, heading_floor) != kfg::kOk)
     return STATUS_NUMERIC_ERROR;
-  if (nav.active.initialize(c, init) != kfg::kOk ||
-      nav.active.setInitialCovariance(upper, heading_floor) != kfg::kOk)
+  if (nav.active().initialize(c, init) != kfg::kOk ||
+      nav.active().setInitialCovariance(upper, heading_floor) != kfg::kOk)
     return STATUS_NUMERIC_ERROR;
   nav.ready = true;
   nav.lost = false;
@@ -733,6 +806,7 @@ Status initialize_core(const NavStateCore &state, bool provided) {
   nav.cursor.cancel();
   nav.probe_cursor.cancel(); nav.probe.queued=false;
   nav.pending = false;
+  nav.candidate_ready = false;
   nav.pending_start = UINT64_MAX;
   nav.last_checkpoint = 0;
   return STATUS_OK;
@@ -741,9 +815,9 @@ void checkpoint() {
   /* Covariance decimation (CR): a checkpoint must be a decimation boundary so
    * that a restored core resumes with an empty accumulator and the shadow
    * replay reproduces the active covariance sequence exactly. */
-  if (!nav.active.atCovarianceBoundary())
+  if (!nav.active().atCovarianceBoundary())
     return;
-  if (nav.history.pushCheckpoint(nav.active, nav.fusion_revision, nav.origin_id,
+  if (nav.history.pushCheckpoint(nav.active(), nav.fusion_revision, nav.origin_id,
                                  nav.state_epoch, nav.state_time, nav.last_imu.sample_sequence)) {
     nav.last_checkpoint = nav.state_time;
     if(!nav.cursor.active() && !nav.probe_cursor.active()) nav.history.retireJournal();
@@ -776,6 +850,76 @@ void publish_cg_uncertainty(const kfg::QuadNominal &nominal,
   }
 }
 
+bool compute_kinematics(NavStateCore &out) {
+  const auto &n = nav.active().nominal();
+  const auto &cov = nav.active().covariance();
+  const auto origin = kfg::vec3(nav.origin.latitude_deg * kD2R,
+                                nav.origin.longitude_deg * kD2R,
+                                nav.origin.ellipsoid_height_m);
+  auto geodetic_delta = n.pos - origin;
+  geodetic_delta(1, 0) = std::remainder(geodetic_delta(1, 0), 2 * kfg::kPi);
+  const auto dp = kfg::matvec(kfg::earthDR(origin), geodetic_delta);
+  const auto lever =
+      kfg::vec3(nav.config.payload.imu_to_vehicle_reference_frd_m[0],
+                nav.config.payload.imu_to_vehicle_reference_frd_m[1],
+                nav.config.payload.imu_to_vehicle_reference_frd_m[2]);
+  const auto offset = kfg::matvec(n.cbn, lever);
+  kfg::Vec3 omega, force;
+  for (int i = 0; i < 3; ++i) {
+    omega(i, 0) = (nav.last_imu.gyro_frd_radps[i] - n.gyrbias(i, 0)) /
+                  (1 + n.gyrscale(i, 0));
+    force(i, 0) = (nav.last_imu.accel_frd_mps2[i] - n.accbias(i, 0)) /
+                  (1 + n.accscale(i, 0));
+  }
+  const auto gyro = kfg::vec3(nav.last_imu.gyro_frd_radps[0],
+                              nav.last_imu.gyro_frd_radps[1],
+                              nav.last_imu.gyro_frd_radps[2]);
+  const bool has_lever = kfg::norm(lever) > ins::kLeverEpsilonM;
+  const auto velocity = has_lever ?
+      kfg::pointVelocityPrediction(n, lever, gyro) : n.vel;
+  /* spec 02 §1.4 and spec 05 §9: the public acceleration is the CG
+   * acceleration. The IMU-centre specific force needs the lever-arm terms
+   * and a time aligned angular acceleration; when that is not provable the
+   * vector is published as zero and NAV_VALID_ACCELERATION is withheld
+   * instead of mislabelling the IMU centre as the CG. */
+  ins::CgAccelerationInput cg_input{};
+  cg_input.cbn = n.cbn;
+  cg_input.omega_body = omega;
+  cg_input.specific_force_body = force;
+  cg_input.lever_body = lever;
+  cg_input.latitude_rad = n.pos(0, 0);
+  cg_input.gravity_mps2 = kfg::gravity(n.pos);
+  if (nav.prev_gyro_valid) {
+    kfg::Vec3 omega_prev;
+    for (int i = 0; i < 3; ++i)
+      omega_prev(i, 0) = (nav.prev_gyro_frd_radps[i] - n.gyrbias(i, 0)) /
+                         (1 + n.gyrscale(i, 0));
+    cg_input.alpha_valid = ins::angularAccelerationAvailable(
+        omega, omega_prev, nav.state_time, nav.prev_gyro_time_us,
+        cg_input.alpha_body);
+  }
+  const ins::CgAccelerationResult cg = ins::computeCgAcceleration(cg_input);
+  for (int i = 0; i < 3; ++i) {
+    out.position_ned_m[i] = static_cast<float>(dp(i, 0) + offset(i, 0));
+    out.velocity_ned_mps[i] = static_cast<float>(velocity(i, 0));
+    out.acceleration_ned_mps2[i] = static_cast<float>(cg.ned(i, 0));
+    out.body_rate_frd_radps[i] = static_cast<float>(omega(i, 0));
+    if (!has_lever) {
+      out.position_std_m[i] = static_cast<float>(std::sqrt(cov(i, i)));
+      out.velocity_std_mps[i] = static_cast<float>(std::sqrt(cov(i + 3, i + 3)));
+    }
+    out.attitude_std_rad[i] =
+        static_cast<float>(std::sqrt(cov(i + 6, i + 6)));
+  }
+  if (has_lever)
+    publish_cg_uncertainty(n, cov, lever, offset, gyro, out);
+  out.q_nb_wxyz[0] = static_cast<float>(n.qbn.w);
+  out.q_nb_wxyz[1] = static_cast<float>(n.qbn.x);
+  out.q_nb_wxyz[2] = static_cast<float>(n.qbn.y);
+  out.q_nb_wxyz[3] = static_cast<float>(n.qbn.z);
+  return cg.valid;
+}
+
 void publish(uint64_t now) {
   auto h = base_header(nav.state_time, now);
   nav.snapshot.header = h;
@@ -789,72 +933,17 @@ void publish(uint64_t now) {
   nav.origin.origin_id = nav.origin_id;
   nav.origin.state_epoch = nav.state_epoch;
   if (nav.ready) {
-    const auto &n = nav.active.nominal();
-    const auto &cov = nav.active.covariance();
-    const auto origin = kfg::vec3(nav.origin.latitude_deg * kD2R,
-                                  nav.origin.longitude_deg * kD2R,
-                                  nav.origin.ellipsoid_height_m);
-    auto geodetic_delta = n.pos - origin;
-    geodetic_delta(1, 0) = std::remainder(geodetic_delta(1, 0), 2 * kfg::kPi);
-    const auto dp = kfg::matvec(kfg::earthDR(origin), geodetic_delta);
-    const auto lever =
-        kfg::vec3(nav.config.payload.imu_to_vehicle_reference_frd_m[0],
-                  nav.config.payload.imu_to_vehicle_reference_frd_m[1],
-                  nav.config.payload.imu_to_vehicle_reference_frd_m[2]);
-    const auto offset = kfg::matvec(n.cbn, lever);
-    kfg::Vec3 omega, force;
-    for (int i = 0; i < 3; ++i) {
-      omega(i, 0) = (nav.last_imu.gyro_frd_radps[i] - n.gyrbias(i, 0)) /
-                    (1 + n.gyrscale(i, 0));
-      force(i, 0) = (nav.last_imu.accel_frd_mps2[i] - n.accbias(i, 0)) /
-                    (1 + n.accscale(i, 0));
+    /* A snapshot read refreshes freshness and capability at the current time.
+     * The geometry and covariance projection only change at a new state. */
+    if (!nav.kinematics_cached || nav.kinematics_time != nav.state_time ||
+        nav.kinematics_revision != nav.fusion_revision ||
+        nav.kinematics_epoch != nav.state_epoch) {
+      nav.cg_acceleration_valid = compute_kinematics(out);
+      nav.kinematics_time = nav.state_time;
+      nav.kinematics_revision = nav.fusion_revision;
+      nav.kinematics_epoch = nav.state_epoch;
+      nav.kinematics_cached = true;
     }
-    const auto gyro = kfg::vec3(nav.last_imu.gyro_frd_radps[0],
-                                nav.last_imu.gyro_frd_radps[1],
-                                nav.last_imu.gyro_frd_radps[2]);
-    const bool has_lever = kfg::norm(lever) > ins::kLeverEpsilonM;
-    const auto velocity = has_lever ?
-        kfg::pointVelocityPrediction(n, lever, gyro) : n.vel;
-    /* spec 02 §1.4 and spec 05 §9: the public acceleration is the CG
-     * acceleration. The IMU-centre specific force needs the lever-arm terms
-     * and a time aligned angular acceleration; when that is not provable the
-     * vector is published as zero and NAV_VALID_ACCELERATION is withheld
-     * instead of mislabelling the IMU centre as the CG. */
-    ins::CgAccelerationInput cg_input{};
-    cg_input.cbn = n.cbn;
-    cg_input.omega_body = omega;
-    cg_input.specific_force_body = force;
-    cg_input.lever_body = lever;
-    cg_input.latitude_rad = n.pos(0, 0);
-    cg_input.gravity_mps2 = kfg::gravity(n.pos);
-    if (nav.prev_gyro_valid) {
-      kfg::Vec3 omega_prev;
-      for (int i = 0; i < 3; ++i)
-        omega_prev(i, 0) = (nav.prev_gyro_frd_radps[i] - n.gyrbias(i, 0)) /
-                           (1 + n.gyrscale(i, 0));
-      cg_input.alpha_valid = ins::angularAccelerationAvailable(
-          omega, omega_prev, nav.state_time, nav.prev_gyro_time_us,
-          cg_input.alpha_body);
-    }
-    const ins::CgAccelerationResult cg = ins::computeCgAcceleration(cg_input);
-    for (int i = 0; i < 3; ++i) {
-      out.position_ned_m[i] = static_cast<float>(dp(i, 0) + offset(i, 0));
-      out.velocity_ned_mps[i] = static_cast<float>(velocity(i, 0));
-      out.acceleration_ned_mps2[i] = static_cast<float>(cg.ned(i, 0));
-      out.body_rate_frd_radps[i] = static_cast<float>(omega(i, 0));
-      if (!has_lever) {
-        out.position_std_m[i] = static_cast<float>(std::sqrt(cov(i, i)));
-        out.velocity_std_mps[i] = static_cast<float>(std::sqrt(cov(i + 3, i + 3)));
-      }
-      out.attitude_std_rad[i] =
-          static_cast<float>(std::sqrt(cov(i + 6, i + 6)));
-    }
-    if (has_lever)
-      publish_cg_uncertainty(n, cov, lever, offset, gyro, out);
-    out.q_nb_wxyz[0] = static_cast<float>(n.qbn.w);
-    out.q_nb_wxyz[1] = static_cast<float>(n.qbn.x);
-    out.q_nb_wxyz[2] = static_cast<float>(n.qbn.y);
-    out.q_nb_wxyz[3] = static_cast<float>(n.qbn.z);
     const bool fresh =
         now >= nav.state_time &&
         now - nav.state_time + h.event_time_uncertainty_us <= 5000;
@@ -862,7 +951,7 @@ void publish(uint64_t now) {
         std::hypot(out.position_ned_m[0], out.position_ned_m[1]) <=
             nav.origin.local_radius_limit_m) {
       out.valid_mask = NAV_VALID_ATTITUDE | NAV_VALID_BODY_RATE;
-      if (cg.valid)
+      if (nav.cg_acceleration_valid)
         out.valid_mask |= NAV_VALID_ACCELERATION;
       if (nav.heading_observed && out.attitude_std_rad[2] < .5f)
         out.valid_mask |= NAV_VALID_HEADING;
@@ -877,6 +966,8 @@ void publish(uint64_t now) {
             NAV_VALID_VERTICAL_POSITION | NAV_VALID_VERTICAL_VELOCITY;
     }
   }
+  if (!nav.ready)
+    nav.kinematics_cached = false;
   nav.capability = {};
   nav.capability.header = h;
   nav.capability.header.message_type = MSG_NAVIGATION_CAPABILITY;
@@ -1101,7 +1192,7 @@ extern "C" Status ins_model_init(const ProductEstimatorConfig *config) {
     if (!(lever_norm <= ins::kMaxImuToCgLeverM))
       return STATUS_INVALID_ARGUMENT;
   }
-  if (!nav.shadow.validateInitialCovariance(p.initial_covariance_upper))
+  if (!nav.shadow().validateInitialCovariance(p.initial_covariance_upper))
     return STATUS_INVALID_ARGUMENT;
   ClockInstant clock{};
   if (clock_read(&clock) || !clock.boot_id)
@@ -1124,6 +1215,7 @@ extern "C" Status ins_model_init(const ProductEstimatorConfig *config) {
   nav.origin.local_radius_limit_m = p.local_radius_limit_m;
   nav.origin.valid_mask = p.initial_origin_valid_mask;
   nav.snapshot = {};
+  nav.kinematics_cached = false;
   nav.capability = {};
   nav.health = {};
   nav.nis_health.reset();
@@ -1247,7 +1339,7 @@ extern "C" Status ins_model_push_imu(const ImuSample *sample) {
   if (!nav.ready)
     return align_sample(in, now);
   if (result == kfg::kAdapterIncrement) {
-    if (nav.active.propagate(increment) != kfg::kOk) {
+    if (nav.active().propagate(increment) != kfg::kOk) {
       ++nav.health.covariance_fault_count;
       nav.lost = true;
       publish(now.monotonic_us);
@@ -1496,6 +1588,18 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
        (GNSS_Q_POSITION_VALID|GNSS_Q_POSITION_COV_VALID)) nav.initial_gnss=measurement->payload.gnss;
     return STATUS_NOT_READY;
   }
+  /* Defensive: never queue an observation whose sample time is ahead of its
+   * arrival. An upstream (mapping) skew would otherwise make the replay wait
+   * for a boundary that does not exist yet and expire every queued batch. */
+  ContractHeader clamped_header{};
+  if (h && h->timestamp_sample_us > now.monotonic_us) {
+    clamped_header = *h;
+    clamped_header.timestamp_sample_us = now.monotonic_us;
+    h = &clamped_header;
+#if defined(FLIGHT_M3_COST_PROBE)
+    ++m3_future_clamped;
+#endif
+  }
   if(probe_allowed && (!nav.ready || nav.lost)) {
 #if defined(FLIGHT_M3_COST_PROBE)
     if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS)
@@ -1557,6 +1661,10 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
 #if defined(FLIGHT_M3_COST_PROBE)
     if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS)
       ++m3_gnss_journal_full;
+    else if (measurement->measurement_kind == PRODUCT_MEASUREMENT_BARO)
+      ++m3_baro_journal_full;
+    else if (measurement->measurement_kind == PRODUCT_MEASUREMENT_MAG)
+      ++m3_mag_journal_full;
 #endif
     reject(STATUS_BUFFER_FULL);
     return STATUS_BUFFER_FULL;
@@ -1566,11 +1674,11 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
    * state, instead of being NIS-rejected straight back into isolation. */
   auto compute_gnss_recovery_sigma = [&]() {
     const auto &gnss = measurement->payload.gnss;
-    const auto &nominal = nav.active.nominal();
+    const auto &nominal = nav.active().nominal();
     const kfg::Vec3 measured_blh =
         kfg::vec3(gnss.latitude_deg * kD2R, gnss.longitude_deg * kD2R, gnss.altitude_m);
     const kfg::Vec3 predicted_blh =
-        kfg::gnssPositionPrediction(nominal, nav.active.config());
+        kfg::gnssPositionPrediction(nominal, nav.active().config());
     const kfg::Vec3 dz_pos =
         kfg::matvec(kfg::earthDR(nominal.pos), predicted_blh - measured_blh);
     kfg::Vec3 omega{};
@@ -1578,7 +1686,7 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
       omega(i, 0) = (nav.last_imu.gyro_frd_radps[i] - nominal.gyrbias(i, 0)) /
                     (1.0 + nominal.gyrscale(i, 0));
     const kfg::Vec3 predicted_vel =
-        kfg::gnssVelocityPrediction(nominal, nav.active.config(), omega);
+        kfg::gnssVelocityPrediction(nominal, nav.active().config(), omega);
     const kfg::Vec3 dz_vel =
         predicted_vel - kfg::vec3(gnss.velocity_ned_mps[0], gnss.velocity_ned_mps[1],
                                   gnss.velocity_ned_mps[2]);
@@ -1765,6 +1873,10 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
     if (span > kMaxReplaySpanUs) {
 #if defined(FLIGHT_M3_COST_PROBE)
       ++m3_probe_span_rejects;
+      if (measurement->measurement_kind == PRODUCT_MEASUREMENT_BARO)
+        ++m3_baro_span_reject;
+      else if (measurement->measurement_kind == PRODUCT_MEASUREMENT_MAG)
+        ++m3_mag_span_reject;
       if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS)
         ++m3_probe_gnss_span_reject;
 #endif
@@ -1782,6 +1894,10 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
 #if defined(FLIGHT_M3_COST_PROBE)
       if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS)
         ++m3_probe_gnss_accept_reject;
+      else if (measurement->measurement_kind == PRODUCT_MEASUREMENT_BARO)
+        ++m3_baro_accept_reject;
+      else if (measurement->measurement_kind == PRODUCT_MEASUREMENT_MAG)
+        ++m3_mag_accept_reject;
 #endif
       nav.history.discardJournalFrom(batch_start);
       reject(STATUS_STALE_DATA);
@@ -1793,8 +1909,8 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
     ++m3_probe_gnss_journal;
 #endif
   if (!nav.pending) {
-    nav.pending_journal_start = batch_start;
     nav.pending_deadline = now.monotonic_us + kReplayDeadlineUs;
+    nav.pending_target_valid = false;
   }
 #if defined(FLIGHT_M3_COST_PROBE)
   ++m3_push_accept_total;
@@ -1803,16 +1919,28 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
 #endif
   nav.pending = true;
   nav.pending_start = std::min(nav.pending_start, h->timestamp_sample_us);
+  if (nav.candidate_ready && h->timestamp_sample_us <= nav.pending_target_time)
+    nav.candidate_ready = false; /* Re-evaluate a late in-window observation. */
   if (h->timestamp_sample_us > nav.pending_last_sample)
     nav.pending_last_sample = h->timestamp_sample_us;
   return STATUS_OK;
 }
+static bool next_imu_due(uint64_t now) {
+  const auto &stamp = nav.last_imu.header;
+  /* A pipeline-corrected event time can precede the DRDY edge by more than
+   * one sample period. Its ingest publication time bounds this work turn. */
+  const uint64_t reference = (stamp.timestamp_flags & TIMESTAMP_FLAG_PIPELINE_CORRECTED) ?
+      stamp.timestamp_publish_us : nav.state_time;
+  return replay_budget_us != 0u && now >= reference &&
+         now - reference >= static_cast<uint64_t>(kfg::kImuDtMinUs);
+}
+
 static void run_probe(uint64_t now) {
   /* The active replay always runs first in an update. The probe then gets its
    * own small, dedicated supply (probe_budget_us / replay_period_us), so a
    * continuous active stream cannot starve degraded-source recovery evidence.
    * Probe candidates are shadow-only and can never be committed. */
-  if(!nav.probe.queued || nav.cursor.active()) return;
+  if(!nav.probe.queued || nav.cursor.active() || nav.candidate_ready) return;
   Source *source=find_source(nav.probe.sensor_id);
   if(!source || nav.lost || !nav.ready || now>=nav.probe.expires ||
      source->policy.policy_epoch!=nav.probe.policy_epoch || nav.state_epoch!=nav.probe.state_epoch ||
@@ -1839,12 +1967,6 @@ static void run_probe(uint64_t now) {
   };
   const uint32_t limit=probe_budget_us;
   if(!nav.probe_cursor.active() && probe_spent_us<limit) {
-    /* The probe candidate must finish on a covariance boundary: checkpoints are
-     * fail-closed off-boundary after the CR decimation change, and the shadow
-     * grouping only matches the active sequence at a boundary. The boundary
-     * window is one IMU period wide and probe.expires spans several, so waiting
-     * here is bounded. */
-    if(!nav.active.atCovarianceBoundary()) return;
     uint32_t index=0;
     const uint64_t start=nav.probe.records[0].sample_time_us>551 ? nav.probe.records[0].sample_time_us-551 : 0;
     if(!nav.history.findCheckpoint(start,&index)) {
@@ -1857,8 +1979,8 @@ static void run_probe(uint64_t now) {
     nav.probe.target_sequence=nav.last_imu.sample_sequence;
     nav.probe.watermark=nav.history.journalHighWatermark();
     ClockInstant before{},after{};
-    if(!clock_now(before)) return;
-    auto result=nav.probe_cursor.begin(nav.history,index,nav.fusion_revision,nav.shadow,
+    if(!clock_now(before) || next_imu_due(before.monotonic_us)) return;
+    auto result=nav.probe_cursor.begin(nav.history,index,nav.fusion_revision,nav.shadow(),
         nav.probe.records,nav.probe.count,nav.probe.target_time);
     if(!clock_now(after) || after.monotonic_us<before.monotonic_us) return;
     charge(before.monotonic_us,after.monotonic_us);
@@ -1874,9 +1996,9 @@ static void run_probe(uint64_t now) {
   }
   for(unsigned steps=0;nav.probe_cursor.active() && steps<12 && probe_spent_us<limit;++steps) {
     bool done=false; ClockInstant before{},after{};
-    if(!clock_now(before)) return;
+    if(!clock_now(before) || next_imu_due(before.monotonic_us)) return;
     auto result=nav.probe_cursor.step(nav.history,nav.probe.target_time,nav.probe.target_sequence,
-        nav.shadow,&nav.candidate,&done);
+        nav.shadow(),&nav.candidate,&done);
     if(!clock_now(after) || after.monotonic_us<before.monotonic_us) return;
     charge(before.monotonic_us,after.monotonic_us);
     if(result!=kfg::kOk) {
@@ -1914,6 +2036,48 @@ static void run_probe(uint64_t now) {
     }
   }
 }
+static Status catch_up_candidate() {
+  for (unsigned n = 0; n < 16u && nav.candidate_live_time < nav.state_time; ++n) {
+    if (!replay_budget_available())
+      return STATUS_NOT_READY;
+    ClockInstant before{}, after{};
+    if (!clock_now(before))
+      return STATUS_STALE_DATA;
+    if (before.monotonic_us >= nav.pending_deadline)
+      return STATUS_DEADLINE_MISSED;
+    if (next_imu_due(before.monotonic_us))
+      return STATUS_NOT_READY;
+    uint32_t index = 0;
+    uint64_t time_us = 0;
+    if (!nav.history.nextImuAfter(nav.candidate_live_time, &index, &time_us) ||
+        time_us > nav.state_time)
+      return STATUS_STALE_DATA;
+    const auto &slot = nav.history.imuSlot(index);
+    if (time_us - nav.candidate_live_time != slot.dt_us ||
+        slot.sequence != nav.candidate_live_sequence + 1u)
+      return STATUS_STALE_DATA;
+    kfg::ImuIncrement increment{};
+    increment.dt = slot.dt_us * 1e-6;
+    increment.dtheta = kfg::vec3(slot.dtheta[0], slot.dtheta[1], slot.dtheta[2]);
+    increment.dvel = kfg::vec3(slot.dvel[0], slot.dvel[1], slot.dvel[2]);
+    const auto status = nav.shadow().propagate(increment);
+    if (!clock_now(after) || after.monotonic_us < before.monotonic_us)
+      return STATUS_STALE_DATA;
+#if defined(FLIGHT_M3_COST_PROBE)
+    const auto elapsed = static_cast<uint32_t>(after.monotonic_us - before.monotonic_us);
+    ++replay_bench_timing[3];
+    replay_bench_timing[4] += elapsed;
+    if (elapsed > replay_bench_timing[5])
+      replay_bench_timing[5] = elapsed;
+#endif
+    replay_credit_spend(std::max<uint64_t>(1u, after.monotonic_us - before.monotonic_us));
+    if (status != kfg::kOk)
+      return STATUS_NUMERIC_ERROR;
+    nav.candidate_live_time = time_us;
+    nav.candidate_live_sequence = slot.sequence;
+  }
+  return nav.candidate_live_time == nav.state_time ? STATUS_OK : STATUS_NOT_READY;
+}
 extern "C" Status ins_model_update(uint64_t now) {
   if (!nav_ptr || !nav.initialized)
     return STATUS_NOT_READY;
@@ -1922,63 +2086,37 @@ extern "C" Status ins_model_update(uint64_t now) {
       now < nav.clock.monotonic_us)
     return STATUS_STALE_DATA;
   Status result = STATUS_OK;
+  replay_credit_refill(now);
   if(replay_budget_us && now-replay_period_start>=replay_period_us) {
     replay_period_start=now; replay_spent_us=0;
   }
-  /* Shared commit bookkeeping: used both for an immediate boundary commit and
-   * for a candidate that completed mid-interval and waits for the next
-   * decimation boundary (CR: covariance decimation). */
+  /* The only live-state change here is exchanging the two fixed arenas after
+   * the private correction has reached the same IMU epoch as the active core. */
   auto commit_ready_candidate = [&](uint64_t base) -> Status {
+    ClockInstant commit_time{};
+    if (!clock_now(commit_time))
+      return STATUS_STALE_DATA;
+    if (commit_time.monotonic_us >= nav.pending_deadline)
+      return STATUS_DEADLINE_MISSED;
+    if (nav.candidate.shadow_only || nav.candidate.base_fusion_revision != nav.fusion_revision ||
+        nav.candidate.checkpoint.origin_id != nav.origin_id ||
+        nav.candidate.checkpoint.state_epoch != nav.state_epoch ||
+        nav.candidate_live_time != nav.state_time ||
+        nav.candidate_live_sequence != nav.last_imu.sample_sequence) {
 #if defined(FLIGHT_M3_COST_PROBE)
-    if (nav.candidate.journal_high_watermark != nav.history.journalHighWatermark())
       ++m3_probe_commit_stale;
 #endif
-    if (nav.replay.commit(nav.active, nav.candidate, nav.fusion_revision,
-                          nav.last_imu.sample_sequence) != kfg::kOk) {
-#if defined(FLIGHT_M3_COST_PROBE)
-      ++m3_probe_commit_numeric;
-#endif
-      return STATUS_NUMERIC_ERROR;
+      return STATUS_STALE_DATA;
     }
+    std::swap(nav.active_core, nav.shadow_core);
 #if defined(FLIGHT_M3_COST_PROBE)
     ++m3_probe_commit_ok;
 #endif
-    /* Spec 05 §5.3 step 4: the candidate targets a completed boundary that may
-     * be behind the newest IMU. Propagate the active core forward from that
-     * boundary with the stored increments so the published state stays at the
-     * newest IMU (no rewind escapes to a consumer). */
     const uint64_t committed_time = nav.candidate.checkpoint.sample_time_us;
-    if (nav.candidate.target_imu_sequence != nav.last_imu.sample_sequence) {
-      std::uint32_t target_index = UINT32_MAX;
-      for (std::uint32_t i = 0; i < nav.history.imuCount(); ++i)
-        if (nav.history.imuSequence(i) == nav.candidate.target_imu_sequence) {
-          target_index = i;
-          break;
-        }
-      if (target_index == UINT32_MAX) {
-#if defined(FLIGHT_M3_COST_PROBE)
-        ++m3_probe_commit_numeric;
-#endif
-        return STATUS_STALE_DATA;
-      }
-      for (std::uint32_t i = target_index + 1u; i < nav.history.imuCount(); ++i) {
-        const auto &slot = nav.history.imuSlot(i);
-        kfg::ImuIncrement increment{};
-        increment.dt = slot.dt_us * 1e-6;
-        increment.dtheta = kfg::vec3(slot.dtheta[0], slot.dtheta[1], slot.dtheta[2]);
-        increment.dvel = kfg::vec3(slot.dvel[0], slot.dvel[1], slot.dvel[2]);
-        if (nav.active.propagate(increment) != kfg::kOk) {
-#if defined(FLIGHT_M3_COST_PROBE)
-          ++m3_probe_commit_numeric;
-#endif
-          return STATUS_NUMERIC_ERROR;
-        }
-      }
-    }
     nav.last_commit_time = committed_time;
     const std::uint8_t newly_latched = nav.nis_health.update(
-        nav.active.gnssPositionNisRejectStreak(),
-        nav.active.gnssVelocityNisRejectStreak());
+        nav.active().gnssPositionNisRejectStreak(),
+        nav.active().gnssVelocityNisRejectStreak());
     if (newly_latched != 0u) {
       nav.health.common.last_error_code = static_cast<std::uint32_t>(STATUS_NUMERIC_ERROR);
       if (newly_latched & ins::NisCapabilityLatch::kPositionLatched)
@@ -2017,9 +2155,11 @@ extern "C" Status ins_model_update(uint64_t now) {
     /* Publish the corrected completed boundary into the checkpoint ring so the
      * next replay can start from it instead of falling back behind the commit
      * hole (spec 05 §5.3 step 5). */
+    nav.candidate.checkpoint.fusion_revision = nav.fusion_revision;
     nav.history.pushCheckpoint(nav.candidate.checkpoint);
     nav.last_checkpoint = committed_time;
-    checkpoint();
+    if (nav.state_time - committed_time >= ins::kCheckpointIntervalUs)
+      checkpoint();
     /* Only report source observability after a successful numerical
        update; a queued or NIS-rejected sample is not aiding evidence. */
     const auto *accepted = nav.candidate.accepted_sample_time_us;
@@ -2042,19 +2182,15 @@ extern "C" Status ins_model_update(uint64_t now) {
   if (nav.ready && !nav.lost && nav.pending) {
     const bool expired = now >= nav.pending_deadline;
     if (nav.candidate_ready) {
-      /* The shadow replay is complete; commit only on a decimation boundary so
-       * the saved history checkpoint is replayable. */
       if (expired) {
 #if defined(FLIGHT_M3_COST_PROBE)
         ++m3_probe_candidate_expired;
 #endif
         result = STATUS_DEADLINE_MISSED;
-      } else if (!nav.active.atCovarianceBoundary()) {
-        publish(now);
-        return STATUS_NOT_READY;
       } else {
-        result = commit_ready_candidate(nav.candidate_base_time);
-        nav.candidate_ready = false;
+        result = catch_up_candidate();
+        if (result == STATUS_OK)
+          result = commit_ready_candidate(nav.candidate_base_time);
       }
     } else if (!expired && nav.pending_start > nav.state_time) {
 #if defined(FLIGHT_M3_COST_PROBE)
@@ -2065,16 +2201,6 @@ extern "C" Status ins_model_update(uint64_t now) {
       return STATUS_NOT_READY;
     } else {
       nav.probe_cursor.cancel(); /* Active navigation always owns the budget first. */
-      /* A queued observation can be newer than the last consumed IMU. Wait
-       * for its real boundary; never quantize it backwards to the ring tail. */
-      for(uint32_t i=0;i<nav.history.journalCount();++i)
-        if(!expired && nav.history.journal(i).sample_time_us>nav.state_time) {
-#if defined(FLIGHT_M3_COST_PROBE)
-          ++m3_probe_journal_future_guard;
-          m3_probe_write(STATUS_NOT_READY);
-#endif
-          publish(now); return STATUS_NOT_READY;
-        }
       uint32_t index = 0;
       const uint64_t start =
           nav.pending_start > 550 ? nav.pending_start - 550 : 0;
@@ -2083,21 +2209,22 @@ extern "C" Status ins_model_update(uint64_t now) {
         ++m3_probe_replay_deadline;
 #endif
         result = STATUS_DEADLINE_MISSED;
-      } else if (!nav.history.findCheckpoint(start, &index))
+      } else if (!nav.cursor.active() && !nav.history.findCheckpoint(start, &index))
         result = STATUS_STALE_DATA;
-      else if (nav.state_time > nav.history.checkpoint(index).sample_time_us &&
+      else if (!nav.cursor.active() &&
+               nav.state_time > nav.history.checkpoint(index).sample_time_us &&
                nav.state_time - nav.history.checkpoint(index).sample_time_us >
                    kMaxReplaySpanUs) {
-        /* The span grew past the admission bound while the batch waited: this
-         * job cannot be replayed inside its 60 ms window, so report it as an
-         * overdue job (spec 05 §5.3) instead of spending the supply on it. */
+        /* Apply the span bound before restoring a checkpoint. A running
+         * cursor has already replayed part of that span and remains bounded
+         * by its original deadline, retained IMU history and measured supply. */
 #if defined(FLIGHT_M3_COST_PROBE)
         ++m3_probe_span_rejects;
         ++m3_probe_update_span_rejects;
 #endif
         result = STATUS_DEADLINE_MISSED;
       } else {
-        if (!replay_budget_us && !nav.active.atCovarianceBoundary()) {
+        if (!replay_budget_us && !nav.active().atCovarianceBoundary()) {
           /* The synchronous (unmetered) replay path also only produces a
            * valid candidate on a covariance boundary because checkpoints are
            * fail-closed off-boundary after the CR decimation change. Wait for
@@ -2113,7 +2240,7 @@ extern "C" Status ins_model_update(uint64_t now) {
          * deadline. The target boundary is fixed for the whole job. */
         if (!nav.pending_target_valid) {
           const std::uint32_t imu_count = nav.history.imuCount();
-          const std::uint32_t phase = nav.active.covarianceSteps();
+          const std::uint32_t phase = nav.active().covarianceSteps();
           if (imu_count == 0u || phase >= imu_count) {
             publish(now);
             return STATUS_NOT_READY;
@@ -2147,15 +2274,20 @@ extern "C" Status ins_model_update(uint64_t now) {
           if(now-replay_period_start>=replay_period_us) {
             replay_period_start=now; replay_spent_us=0;
           }
+          replay_credit_refill(now);
           /* The cursor itself merges observations that arrive while the replay
            * is in flight (spec 05 §5.3 step 4) and only restarts when an
            * observation epoch that was already replayed appears; do not cancel
            * on every journal insert, which would livelock at a ~10 ms
            * observation period. */
-          if(!nav.cursor.active() && replay_spent_us<replay_budget_us) {
+          if(!nav.cursor.active() && replay_budget_available()) {
             ClockInstant before{},after{};
             if(!clock_now(before)) return STATUS_STALE_DATA;
-            status=nav.cursor.begin(nav.history,index,nav.fusion_revision,nav.shadow, nullptr, 0u, nav.pending_target_time);
+            if(next_imu_due(before.monotonic_us)) {
+              publish(before.monotonic_us);
+              return STATUS_NOT_READY;
+            }
+            status=nav.cursor.begin(nav.history,index,nav.fusion_revision,nav.shadow(), nullptr, 0u, nav.pending_target_time);
             if(status==kfg::kOk) base=nav.cursor.baseTime();
 #if defined(FLIGHT_M3_COST_PROBE)
             if(status==kfg::kOk) {
@@ -2168,95 +2300,89 @@ extern "C" Status ins_model_update(uint64_t now) {
 #endif
             nav.candidate.journal_high_watermark=nav.history.journalHighWatermark();
             if(!clock_now(after) || after.monotonic_us<before.monotonic_us) return STATUS_STALE_DATA;
+#if defined(FLIGHT_M3_COST_PROBE)
             const auto elapsed=static_cast<uint32_t>(after.monotonic_us-before.monotonic_us);
             ++replay_bench_timing[0]; replay_bench_timing[1]+=elapsed;
             if(elapsed>replay_bench_timing[2]) replay_bench_timing[2]=elapsed;
-            replay_spent_us+=static_cast<uint32_t>(std::min<uint64_t>(UINT32_MAX-replay_spent_us,
-                std::max<uint64_t>(1,after.monotonic_us-before.monotonic_us)));
+#endif
+            replay_credit_spend(std::max<uint64_t>(1,after.monotonic_us-before.monotonic_us));
           }
           /* A hard operation count also bounds work with a broken/frozen clock. */
           for(unsigned steps=0;status==kfg::kOk && !done && steps<16 &&
-              replay_spent_us<replay_budget_us;++steps) {
+              replay_budget_available();++steps) {
             ClockInstant before{},after{};
             if(!clock_now(before)) { status=kfg::kErrTimeDiscontinuity; break; }
+            if(next_imu_due(before.monotonic_us)) break;
             status=nav.cursor.step(nav.history,nav.pending_target_time,
-                                   nav.pending_target_sequence,nav.shadow,
+                                   nav.pending_target_sequence,nav.shadow(),
                                    &nav.candidate,&done,true);
             if(!clock_now(after) || after.monotonic_us<before.monotonic_us) {
               status=kfg::kErrTimeDiscontinuity; break;
             }
+#if defined(FLIGHT_M3_COST_PROBE)
             const auto elapsed=static_cast<uint32_t>(after.monotonic_us-before.monotonic_us);
             ++replay_bench_timing[3]; replay_bench_timing[4]+=elapsed;
             if(elapsed>replay_bench_timing[5]) replay_bench_timing[5]=elapsed;
-            replay_spent_us+=static_cast<uint32_t>(std::min<uint64_t>(UINT32_MAX-replay_spent_us,
-                std::max<uint64_t>(1,after.monotonic_us-before.monotonic_us)));
-          }
-          /* Completion on the fixed target must never be hidden by the CPU
-           * budget: once the cursor already sits on the target the check is
-           * O(1) and the boundary is a fixed historical epoch, not a moving
-           * window. Measured overhead: ~20-60 us per completion. */
-          if(status==kfg::kOk && !done && nav.cursor.active() &&
-             nav.cursor.replayTimeUs()==nav.pending_target_time) {
-#if defined(FLIGHT_M3_COST_PROBE)
-            ++m3_probe_unmetered_calls;
 #endif
-            uint32_t block_us = 0;
-            for(unsigned k=0;k<4 && status==kfg::kOk && !done;++k) {
-              ClockInstant before{},after{};
-              if(!clock_now(before)) { status=kfg::kErrTimeDiscontinuity; break; }
-              status=nav.cursor.step(nav.history,nav.pending_target_time,
-                                     nav.pending_target_sequence,nav.shadow,
-                                     &nav.candidate,&done,true);
-              if(!clock_now(after) || after.monotonic_us<before.monotonic_us) {
-                status=kfg::kErrTimeDiscontinuity; break;
-              }
-              const auto elapsed=static_cast<uint32_t>(after.monotonic_us-before.monotonic_us);
-              block_us += elapsed;
-              ++replay_bench_timing[3]; replay_bench_timing[4]+=elapsed;
-              if(elapsed>replay_bench_timing[5]) replay_bench_timing[5]=elapsed;
-            }
-            /* Keep the server meter honest: the work above is outside the
-             * budget gate, so charge it to the current supply period. */
-            replay_spent_us += static_cast<uint32_t>(std::min<uint64_t>(
-                UINT32_MAX-replay_spent_us, std::max<uint64_t>(1, block_us)));
-#if defined(FLIGHT_M3_COST_PROBE)
-            m3_probe_unmetered_us_total += static_cast<long long>(block_us);
-            if (static_cast<long long>(block_us) > m3_probe_unmetered_us_max)
-              m3_probe_unmetered_us_max = static_cast<long long>(block_us);
-            if(done) ++m3_probe_unmetered_completions;
-#endif
+            replay_credit_spend(std::max<uint64_t>(1,after.monotonic_us-before.monotonic_us));
           }
         } else {
           status=nav.replay.replay(nav.history,index,nav.pending_target_time,
                                    nav.pending_target_sequence,nav.fusion_revision,
-                                   nav.shadow,&nav.candidate);
+                                   nav.shadow(),&nav.candidate);
         }
-        if (status != kfg::kOk) {
+        if (nav.cursor.restartRequired()) {
+          nav.cursor.cancel();
+          result = STATUS_NOT_READY;
+        } else if (status != kfg::kOk) {
 #if defined(FLIGHT_M3_COST_PROBE)
           ++m3_probe_replay_numeric;
 #endif
           result = STATUS_NUMERIC_ERROR;
         } else if(!done)
           result = STATUS_NOT_READY;
-        else
-          /* Observations newer than the fixed target stay in the journal for the
-           * next job, so a journal watermark change does not invalidate this
-           * candidate; the fusion revision check inside replay.commit protects
-           * against a newer correction. */
-          result = commit_ready_candidate(base);
+        else {
+          nav.candidate_ready = true;
+          nav.candidate_base_time = base;
+          nav.candidate_live_time = nav.candidate.checkpoint.sample_time_us;
+          nav.candidate_live_sequence = nav.candidate.target_imu_sequence;
+          result = catch_up_candidate();
+          if (result == STATUS_OK)
+            result = commit_ready_candidate(base);
+        }
       }
     }
     if(result!=STATUS_NOT_READY) {
+#if defined(FLIGHT_M3_COST_PROBE)
       ++replay_bench_timing[result==STATUS_OK ? 6 : 7];
-      nav.pending = false;
-      nav.pending_start = UINT64_MAX;
-    nav.pending_target_valid = false;
-    nav.pending_last_sample = 0;
+#endif
       nav.cursor.cancel();
-      if (result != STATUS_OK) {
-        nav.candidate_ready = false;
-        nav.history.discardJournalFrom(nav.pending_journal_start);
+      nav.probe_cursor.cancel();
+      nav.candidate_ready = false;
+      auto covered = result == STATUS_OK ? nav.candidate.checkpoint.sample_time_us :
+          (nav.pending_target_valid ? nav.pending_target_time : nav.pending_start);
+      uint64_t discard_arrivals_through = UINT64_MAX;
+      if (result == STATUS_DEADLINE_MISSED) {
+        ClockInstant finished{};
+        if (clock_now(finished) && finished.monotonic_us >= nav.pending_deadline) {
+          /* A late job must not discard younger observations with time left
+           * for a new replay, even if the expired job covered their epoch. */
+          covered = UINT64_MAX;
+          discard_arrivals_through = finished.monotonic_us - kReplayDeadlineUs;
+        } else {
+          /* The oldest epoch exceeded retained replay span. Try the rest
+           * from a newer checkpoint. */
+          covered = nav.pending_start;
+        }
       }
+      const auto pending = nav.history.finishReplayThrough(
+          covered, result == STATUS_OK, discard_arrivals_through);
+      nav.pending_start = pending.earliest_sample_us;
+      nav.pending_last_sample = pending.latest_sample_us;
+      nav.pending = pending.earliest_sample_us != UINT64_MAX;
+      if (nav.pending)
+        nav.pending_deadline = pending.earliest_arrival_us + kReplayDeadlineUs;
+      nav.pending_target_valid = false;
     }
     if (result && result!=STATUS_NOT_READY)
       reject(result);
@@ -2271,7 +2397,8 @@ extern "C" Status ins_model_update(uint64_t now) {
 }
 extern "C" Status ins_model_set_replay_budget(uint32_t budget,uint32_t period) {
   if(!period || budget>period) return STATUS_INVALID_ARGUMENT;
-  replay_budget_us=budget; replay_period_us=period; replay_spent_us=0; replay_period_start=0;
+  replay_budget_us=budget; replay_period_us=period; replay_spent_us=0;
+  replay_period_start=0; replay_credit_us=0; replay_credit_last_us=0;
   if(nav_ptr) nav.cursor.cancel();
   if(nav_ptr) nav.probe_cursor.cancel();
   return STATUS_OK;
@@ -2374,6 +2501,7 @@ extern "C" Status ins_model_push_gap(const SensorDataGapEvent *event) {
       nav.builder.reset();
     }
     nav.pending = false;
+    nav.candidate_ready = false;
     nav.pending_start = UINT64_MAX;
     nav.pending_target_valid = false;
     nav.pending_last_sample = 0;
@@ -2506,6 +2634,7 @@ extern "C" Status ins_model_reset(const EstimatorResetRequest *request) {
   nav.initial_mag = {};
   nav.last_gnss = nav.last_mag = nav.last_baro = 0;
   nav.pending = false;
+  nav.candidate_ready = false;
   nav.pending_start = UINT64_MAX;
   if (request->initial_source == RESET_SOURCE_PROVIDED_STATE) {
     Status status = initialize_core(request->initial_state, true);

@@ -46,6 +46,11 @@ namespace {
 
 QuadConfig make_config() {
     QuadConfig cfg;
+    /* These replay/bridge fixtures use 10 ms cadence timestamps; pin the
+     * decimation interval so the fixtures stay valid regardless of the
+     * production default. test_cov_decimation covers the default N and the
+     * full configurable range. */
+    cfg.covariance_decimation_steps = 10;
     cfg.imunoise.gyr_arw = vec3(0.0015, 0.0015, 0.0015);
     cfg.imunoise.acc_vrw = vec3(0.025, 0.025, 0.025);
     cfg.imunoise.gyrbias_std = vec3(5.0e-4, 5.0e-4, 5.0e-4);
@@ -437,7 +442,11 @@ void test_checkpoint_selection_and_imu_ring() {
  */
 void test_checkpoint_requires_covariance_boundary() {
     QuadConfig config = make_config();
-    CHECK(config.covariance_decimation_steps == kCovarianceDecimationSteps);
+    /* Exercise the production default decimation interval: make_config() pins
+     * the other fixtures to their historical 10 ms cadence. */
+    config.covariance_decimation_steps = 0;
+    CHECK(config.covariance_decimation_steps == 0);
+    CHECK(kCovarianceDecimationSteps == 20u);
 
     QuadCore core;
     CHECK(core.initialize(config, make_init()) == kOk);
@@ -525,6 +534,80 @@ void test_replay_rejects_non_boundary_target() {
     ReplayCandidate candidate;
     CHECK(engine.replay(history, index, 25000u, 25u, 1u, shadow, &candidate) ==
           kErrTimeDiscontinuity);
+    const auto probe = baro_record(24000u, 1u, 0.5);
+    ReplayCursor cursor;
+    CHECK(cursor.begin(history, index, 1u, shadow, &probe, 1u, 25000u) == kOk);
+    bool done = false;
+    for (unsigned step = 0; !done && step < 12u; ++step)
+        CHECK(cursor.step(history, 25000u, 25u, shadow, &candidate, &done) == kOk);
+    CHECK(done && candidate.shadow_only && candidate.checkpoint.magic == 0u);
+    CHECK(candidate.latest_evaluation[2].sample_time_us == 24000u);
+    CHECK(engine.commit(core, candidate, 1u, 25u) == kErrArgument);
+}
+
+void test_fixed_target_excludes_later_observation() {
+    const auto config = make_config();
+    const auto init = make_init();
+    QuadCore core, shadow;
+    CHECK(core.initialize(config, init) == kOk);
+    CHECK(shadow.initialize(config, init) == kOk);
+    InsHistory history;
+    for (std::uint32_t step = 1; step <= 32u; ++step) {
+        const auto increment = static_increment(core.nominal(), 0.001);
+        CHECK(core.propagate(increment) == kOk);
+        CHECK(history.pushImu(step * 1000u, increment, step));
+        if (step == 20u)
+            CHECK(history.pushCheckpoint(core, 1u, 0u, 1u, 20000u, step));
+    }
+    CHECK(history.acceptObservation(baro_record(25000u, 1u, 0.5), 27000u, 1u, 7u) ==
+          AcceptStatus::kAccepted);
+    ReplayCursor cursor;
+    std::uint32_t index = 0;
+    CHECK(history.findCheckpoint(20000u, &index));
+    CHECK(cursor.begin(history, index, 1u, shadow, nullptr, 0u, 30000u) == kOk);
+    CHECK(history.acceptObservation(baro_record(30200u, 2u, 0.5), 32000u, 1u, 7u) ==
+          AcceptStatus::kAccepted);
+    ReplayCandidate candidate{};
+    bool done = false;
+    for (unsigned i = 0; !done && i < 32u; ++i)
+        CHECK(cursor.step(history, 30000u, 30u, shadow, &candidate, &done) == kOk);
+    CHECK(done);
+    CHECK(candidate.applied_observations == 1u);
+    CHECK(candidate.accepted_sample_time_us[2] == 25000u);
+    auto pending = history.finishReplayThrough(30000u, true);
+    CHECK(pending.earliest_sample_us == 30200u && pending.latest_sample_us == 30200u);
+    CHECK(pending.earliest_arrival_us == 32000u);
+    CHECK(history.journalCount() == 2u && history.journal(0).pending_since_us == 0u);
+
+    /* A failed older job must preserve both the committed history and the
+       already-admitted sample deferred beyond its target. */
+    CHECK(history.acceptObservation(baro_record(28000u, 3u, 0.5), 33000u, 1u, 7u) ==
+          AcceptStatus::kAccepted);
+    pending = history.finishReplayThrough(30000u, false);
+    CHECK(pending.earliest_sample_us == 30200u && pending.earliest_arrival_us == 32000u);
+    CHECK(history.journalCount() == 2u && history.journalHighWatermark() == 3u);
+    CHECK(history.journal(0).id.source_sequence == 1u && history.journal(1).id.source_sequence == 2u);
+    for (std::uint32_t step = 33; step <= 40u; ++step) {
+        const auto increment = static_increment(core.nominal(), 0.001);
+        CHECK(core.propagate(increment) == kOk);
+        CHECK(history.pushImu(step * 1000u, increment, step));
+    }
+    CHECK(cursor.begin(history, index, 1u, shadow, nullptr, 0u, 40000u) == kOk);
+    done = false;
+    for (unsigned i = 0; !done && i < 32u; ++i)
+        CHECK(cursor.step(history, 40000u, 40u, shadow, &candidate, &done) == kOk);
+    CHECK(done);
+    CHECK(candidate.applied_observations == 2u);
+    CHECK(candidate.accepted_sample_time_us[2] == 30200u);
+    pending = history.finishReplayThrough(40000u, true);
+    CHECK(pending.earliest_sample_us == UINT64_MAX);
+    CHECK(history.acceptObservation(baro_record(41000u, 4u, 0.5), 42000u, 1u, 7u) ==
+          AcceptStatus::kAccepted);
+    CHECK(history.acceptObservation(baro_record(42000u, 5u, 0.5), 43000u, 1u, 7u) ==
+          AcceptStatus::kAccepted);
+    pending = history.finishReplayThrough(UINT64_MAX, false, 42000u);
+    CHECK(pending.earliest_sample_us == 42000u && pending.earliest_arrival_us == 43000u);
+    CHECK(history.journalCount() == 3u && history.journal(2).id.source_sequence == 5u);
 }
 
 /*
@@ -590,6 +673,7 @@ int main() {
     test_checkpoint_selection_and_imu_ring();
     test_checkpoint_requires_covariance_boundary();
     test_replay_rejects_non_boundary_target();
+    test_fixed_target_excludes_later_observation();
     test_invalidate_after_creates_replay_hole();
     std::printf("test_replay: %d checks, %d failures\n", g_checks, g_failures);
     return (g_failures == 0) ? 0 : 1;

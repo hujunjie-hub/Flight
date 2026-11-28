@@ -548,6 +548,16 @@ static void test_pipeline(void) {
     CHECK(after.origin_id==before.origin_id+1);
     CHECK(commits==0 && runtime_data.prearm.state!=PREARM_READY);
   }
+  {
+    NavigationSnapshot fresh, stale;
+    CHECK(estimator_get_snapshot(&fresh)==STATUS_OK && fresh.core.valid_mask!=0u);
+    test_clock.monotonic_us+=5001u;
+    CHECK(estimator_get_snapshot(&stale)==STATUS_STALE_DATA);
+    CHECK(!stale.core.valid_mask &&
+          stale.header.timestamp_sample_us==fresh.header.timestamp_sample_us &&
+          stale.header.timestamp_publish_us>fresh.header.timestamp_publish_us);
+    CHECK(!memcmp(stale.core.q_nb_wxyz,fresh.core.q_nb_wxyz,sizeof(stale.core.q_nb_wxyz)));
+  }
   preempt_supervisor=true;task_supervisor_step();
   CHECK(!preempt_supervisor && runtime_stats.deadline_misses==0);
   test_clock.monotonic_us+=501000;task_supervisor_step();

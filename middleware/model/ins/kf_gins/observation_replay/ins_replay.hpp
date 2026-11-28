@@ -72,6 +72,7 @@ struct ObservationId {
 struct ObservationRecord {
     ObservationId id;
     std::uint64_t sample_time_us;
+    std::uint64_t pending_since_us; /* Zero after the job evaluates this record. */
     std::uint32_t policy_epoch;
     std::uint32_t noise_profile;
     std::uint32_t calibration_version;
@@ -86,6 +87,12 @@ struct ObservationRecord {
     double a[3];
     double b[3];
     double omega[3];
+};
+
+struct PendingReplay {
+    std::uint64_t earliest_sample_us = UINT64_MAX;
+    std::uint64_t latest_sample_us = 0u;
+    std::uint64_t earliest_arrival_us = UINT64_MAX;
 };
 
 enum class AcceptStatus {
@@ -163,6 +170,10 @@ public:
     void invalidateAfter(std::uint64_t correction_start_us, std::uint32_t revision);
     void retireJournal();
     void discardJournalFrom(std::uint32_t first_sequence);
+    /* Mark or remove pending records covered by the job. Records after
+     * the target retain their original arrival time and deadline. */
+    PendingReplay finishReplayThrough(std::uint64_t target_us, bool committed,
+                                      std::uint64_t discard_arrivals_through_us = UINT64_MAX);
     bool nearestImuTime(std::uint64_t raw_time_us, std::uint64_t *boundary_us) const;
     bool nextImuAfter(std::uint64_t time_us, std::uint32_t *index,
                       std::uint64_t *sample_time_us) const;
@@ -210,10 +221,9 @@ public:
     static bool observationBefore(const ObservationRecord &lhs, const ObservationRecord &rhs);
 };
 
-/* Resumable shadow cursor. The serialized owner pins journal retirement while
- * active. New journal insertion cancels/restarts the cursor; history overwrite
- * or a changed revision is rejected, never committed. One step performs one
- * propagation or one observation update, so callers can meter CPU time. */
+/* Resumable shadow cursor. The owner pins journal retirement while active.
+ * New records are merged ahead of the cursor or request a restart when their
+ * epoch was already replayed. One step performs one propagation or update. */
 class ReplayCursor {
 public:
     kfg::Status begin(const InsHistory &history, std::uint32_t checkpoint_index,
@@ -227,8 +237,9 @@ public:
                      std::uint32_t target_sequence, kfg::QuadCore &shadow,
                      ReplayCandidate *candidate, bool *done,
                      bool allow_complete=true);
-    void cancel() { active_ = false; }
+    void cancel() { active_ = false; restart_required_ = false; }
     bool active() const { return active_; }
+    bool restartRequired() const { return restart_required_; }
     std::uint64_t baseTime() const { return base_time_; }
     /* Current replayed epoch; the serialized owner uses it to tell whether the
      * cursor already sits on the replay target (commit-boundary check). */
@@ -239,6 +250,7 @@ public:
     std::uint32_t probeNext() const { return next_; }
 #endif
 private:
+    bool restart_required_ = false;
     const ObservationRecord &record(const InsHistory &h,unsigned index) const {
         return index<kJournalSlots ? h.journal(index) : probes_[index-kJournalSlots];
     }

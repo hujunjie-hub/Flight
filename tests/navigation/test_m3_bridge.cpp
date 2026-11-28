@@ -127,6 +127,9 @@ void test_baro_conversion(void) {
 
 void test_replay_with_bridge_records(void) {
     QuadConfig config;
+    /* Fixture timestamps assume the historical 10 ms decimation cadence; the
+     * production default interval is covered by test_cov_decimation. */
+    config.covariance_decimation_steps = 10;
     config.imunoise.gyr_arw = vec3(0.0015, 0.0015, 0.0015);
     config.imunoise.acc_vrw = vec3(0.025, 0.025, 0.025);
     config.imunoise.gyrbias_std = vec3(5.0e-4, 5.0e-4, 5.0e-4);
@@ -236,6 +239,9 @@ void test_nis_capability_latch() {
 
 void test_replay_preserves_nis_streak_and_latches_capability() {
     QuadConfig config;
+    /* Fixture timestamps assume the historical 10 ms decimation cadence; the
+     * production default interval is covered by test_cov_decimation. */
+    config.covariance_decimation_steps = 10;
     config.imunoise.gyr_arw = vec3(0.0015, 0.0015, 0.0015);
     config.imunoise.acc_vrw = vec3(0.025, 0.025, 0.025);
     config.imunoise.gyrbias_std = vec3(5.0e-4, 5.0e-4, 5.0e-4);

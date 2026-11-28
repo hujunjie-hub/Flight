@@ -103,6 +103,7 @@ static uint64_t last_receiver_time, mapping_reference_time;
 static int64_t gps_to_utc_ns;
 static uint32_t gnss_unmapped, gnss_rejected;
 static uint32_t gnss_stream_gaps, gnss_budget_exhausted, gnss_requests_queued;
+static uint32_t gnss_future_clamped; /* mapped observation time beyond arrival */
 static uint32_t gnss_rx_overwritten, gnss_rx_errors;
 static uint32_t gnss_submitted, gnss_late_pvt, gnss_max_mapped_age_us;
 static int32_t last_receiver_clock_offset_ns;
@@ -304,6 +305,15 @@ static void process_gnss_log(const UnicoreAsciiMessage *m, uint64_t now, SensorM
     }
     last_bestnav_uncertainty_ns=map.uncertainty_ns;
     last_bestnav_mapping_state=map.mapping_state;
+    /* A mapped observation time can never be in the future: a receiver epoch
+     * that maps beyond the arrival instant would make M3 queue a batch whose
+     * replay target does not exist yet, stalling every subsequent observation
+     * until the job deadline expires. Clamp to the arrival time; the mapping
+     * uncertainty still bounds the timestamp error and no data is discarded. */
+    if (map.mono_us > now) {
+      ++gnss_future_clamped;
+      map.mono_us = now;
+    }
     if(clock_read(&clock)) {
       ++gnss_unmapped; ++gnss_unmapped_reason[SENSOR_GNSS_BESTNAV_CLOCK]; return;
     }

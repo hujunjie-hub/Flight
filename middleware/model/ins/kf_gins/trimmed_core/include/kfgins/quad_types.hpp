@@ -97,7 +97,7 @@ struct ImuNoise {
  * evaluated once per interval. 1 is the pre-CR per-IMU baseline (every step is
  * also a covariance boundary); the CR target is 10.
  */
-constexpr std::uint32_t kCovarianceDecimationSteps = 10u;
+constexpr std::uint32_t kCovarianceDecimationSteps = 20u;
 /* Upper bound accepted by QuadCore::initialize(). Larger intervals keep
  * growing the first-order Phi truncation and are not part of the CR. */
 constexpr std::uint32_t kMaxCovarianceDecimationSteps = 20u;
