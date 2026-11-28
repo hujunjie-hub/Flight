@@ -364,6 +364,14 @@ void task_sensor_prepare(const sensor_imu_config_t *imu, const ProductEstimatorC
     for (unsigned i = 0; i < 4; ++i)
     {
         (void)si_register(&integrity, i + 1u, i == 0u);
+    /* GNSS (instance 4) is the only horizontal aiding source: soft consistency
+     * evidence must degrade it, not exclude it, otherwise valid observations are
+     * lost whenever the FDIR policy adjudicates a transient inconsistency. A
+     * device fault or a real no-data timeout still isolates. Baro keeps the
+     * standard isolation semantics (spec 05 §8; runtime FDIR cycle test). */
+    if (i + 1u == 4u) {
+      (void)si_set_soft_isolation_allowed(&integrity, i + 1u, false);
+    }
         policies[i].sensor_instance_id = i + 1u;
         policies[i].policy_epoch = 1u;
         policies[i].effective_time_us = clock->monotonic_us;

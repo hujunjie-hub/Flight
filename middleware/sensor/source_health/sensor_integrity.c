@@ -77,6 +77,7 @@ si_status_t si_register(si_manager_t *manager, uint32_t source_id, bool critical
     source->registered = true;
     source->critical = critical;
     source->state = SI_SOURCE_OK;
+    source->soft_isolation_allowed = true;
     return SI_OK;
 }
 
@@ -86,6 +87,16 @@ si_status_t si_register(si_manager_t *manager, uint32_t source_id, bool critical
  * [3] tick timeout [4] probation shadow gap timeout */
 volatile int32_t si_iso_reason[8];
 #endif
+
+si_status_t si_set_soft_isolation_allowed(si_manager_t *manager, uint32_t source_id,
+                                         bool allowed) {
+    si_source_t *source = find_source(manager, source_id);
+    if (source == NULL) {
+        return SI_ERR_UNKNOWN_SOURCE;
+    }
+    source->soft_isolation_allowed = allowed;
+    return SI_OK;
+}
 
 si_status_t si_report(si_manager_t *manager, uint32_t source_id, si_evidence_t evidence,
                       uint64_t now_us) {
@@ -113,11 +124,22 @@ si_status_t si_report(si_manager_t *manager, uint32_t source_id, si_evidence_t e
         }
         if ((source->reject_streak >= manager->config.isolate_after_rejects) &&
             sustained(manager, source, now_us)) {
+            if (!source->soft_isolation_allowed) {
+                /* Continuously received aiding source: degrade, do not exclude
+                 * it. Per-sample NIS gating still rejects inconsistent data and
+                 * device faults / no-data timeouts still isolate. */
+                source->reject_streak = 0u;
+                source->first_reject_us = 0u;
+                source->recovery_degraded = true;
+                if (source->state != SI_SOURCE_SUSPECT)
+                    enter_state(source, SI_SOURCE_SUSPECT, now_us);
+            } else {
 #if defined(FLIGHT_M3_COST_PROBE)
-            ++si_iso_reason[0];
+                ++si_iso_reason[0];
 #endif
-            enter_state(source, SI_SOURCE_ISOLATED, now_us);
-            ++source->isolation_count;
+                enter_state(source, SI_SOURCE_ISOLATED, now_us);
+                ++source->isolation_count;
+            }
         } else if ((source->reject_streak >= manager->config.suspect_after_rejects) &&
                    (source->state == SI_SOURCE_OK)) {
             enter_state(source, SI_SOURCE_SUSPECT, now_us);

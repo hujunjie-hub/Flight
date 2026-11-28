@@ -25,7 +25,7 @@
  * Removed together with FLIGHT_M3_COST_PROBE before delivery. */
 #if defined(FLIGHT_M3_COST_PROBE)
 extern "C" {
-volatile long long m3_time_probe[192];
+volatile long long m3_time_probe[200];
 extern volatile long long m3_cursor_probe[8]; /* defined in ins_replay.cpp */
 extern volatile long long m3_apply_probe[8];  /* defined in ins_replay.cpp */
 extern volatile uint32_t SystemCoreClock;
@@ -161,7 +161,10 @@ static void replay_credit_refill(uint64_t now) {
   if (now < replay_credit_last_us || now - replay_credit_last_us < period) return;
   const uint64_t periods = (now - replay_credit_last_us) / period;
   replay_credit_last_us += periods * period;
-  const uint64_t cap = static_cast<uint64_t>(replay_budget_us) * 4u;
+  /* Burst credit: up to 8 periods so a transient burst of observations can be
+   * caught up without letting a pending batch expire; the long-run average is
+   * still the configured rate. */ 
+  const uint64_t cap = static_cast<uint64_t>(replay_budget_us) * 8u;
   uint64_t credit = static_cast<uint64_t>(replay_credit_us) + periods * replay_budget_us;
   replay_credit_us = static_cast<uint32_t>(credit > cap ? cap : credit);
 }
@@ -278,6 +281,11 @@ long long m3_mag_span_reject = 0;
 long long m3_mag_journal_full = 0;
 long long m3_mag_accept_reject = 0;
 long long m3_future_clamped = 0;
+long long m3_gnss_discard_deadline = 0;
+long long m3_gnss_discard_span = 0;
+long long m3_gnss_discard_numeric = 0;
+long long m3_gnss_discard_commit = 0;
+long long m3_gnss_discard_stale = 0;
 /* Observation-admission probe: separates the baro-reference latch from the
  * estimator journal so the host can tell "no baro was admitted at all" from
  * "baro was admitted but the replay never committed". */
@@ -517,6 +525,14 @@ void m3_probe_write(long long result) {
     m3_time_probe[189] = nav.pending ? static_cast<long long>(nav.pending_start) : -1;
     m3_time_probe[190] = static_cast<long long>(nav.pending_last_sample);
     m3_time_probe[191] = static_cast<long long>(nav.pending_target_time);
+    m3_time_probe[192] = m3_gnss_discard_deadline;
+    m3_time_probe[193] = m3_gnss_discard_span;
+    m3_time_probe[194] = m3_gnss_discard_numeric;
+    m3_time_probe[195] = m3_gnss_discard_commit;
+    m3_time_probe[196] = m3_gnss_discard_stale;
+    m3_time_probe[197] = 0;
+    m3_time_probe[198] = 0;
+    m3_time_probe[199] = 0;
   }
 }
 #endif
@@ -2092,6 +2108,20 @@ extern "C" Status ins_model_update(uint64_t now) {
   }
   /* The only live-state change here is exchanging the two fixed arenas after
    * the private correction has reached the same IMU epoch as the active core. */
+#if defined(FLIGHT_M3_COST_PROBE)
+  /* Count observations that are still queued (not yet evaluated) in the
+   * journal. Used to attribute a failed batch to the source that lost data. */
+  auto count_pending_gnss = [&]() -> unsigned {
+    unsigned n = 0;
+    for (std::uint32_t i = 0; i < nav.history.journalCount(); ++i) {
+      const auto &r = nav.history.journal(i);
+      if (r.id.kind == ins::ObservationKind::kGnssPosition &&
+          r.pending_since_us != 0u)
+        ++n;
+    }
+    return n;
+  };
+#endif
   auto commit_ready_candidate = [&](uint64_t base) -> Status {
     ClockInstant commit_time{};
     if (!clock_now(commit_time))
@@ -2355,6 +2385,7 @@ extern "C" Status ins_model_update(uint64_t now) {
     if(result!=STATUS_NOT_READY) {
 #if defined(FLIGHT_M3_COST_PROBE)
       ++replay_bench_timing[result==STATUS_OK ? 6 : 7];
+      const unsigned gnss_pending_before = count_pending_gnss();
 #endif
       nav.cursor.cancel();
       nav.probe_cursor.cancel();
@@ -2377,6 +2408,19 @@ extern "C" Status ins_model_update(uint64_t now) {
       }
       const auto pending = nav.history.finishReplayThrough(
           covered, result == STATUS_OK, discard_arrivals_through);
+#if defined(FLIGHT_M3_COST_PROBE)
+      if (result != STATUS_OK) {
+        const unsigned after = count_pending_gnss();
+        const long long lost = static_cast<long long>(gnss_pending_before) -
+                               static_cast<long long>(after);
+        if (lost > 0) {
+          if (result == STATUS_DEADLINE_MISSED) m3_gnss_discard_deadline += lost;
+          else if (result == STATUS_STALE_DATA) m3_gnss_discard_stale += lost;
+          else if (result == STATUS_NUMERIC_ERROR) m3_gnss_discard_numeric += lost;
+          else m3_gnss_discard_commit += lost;
+        }
+      }
+#endif
       nav.pending_start = pending.earliest_sample_us;
       nav.pending_last_sample = pending.latest_sample_us;
       nav.pending = pending.earliest_sample_us != UINT64_MAX;

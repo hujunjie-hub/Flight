@@ -77,6 +77,9 @@ typedef struct {
     bool recovery_degraded;
     uint32_t last_shadow_sequence;
     uint64_t last_shadow_time_us;
+    /* False for continuously received aiding sources: soft consistency evidence
+     * degrades instead of isolating (device faults/timeouts still isolate). */
+    bool soft_isolation_allowed;
 } si_source_t;
 
 typedef struct {
@@ -104,6 +107,12 @@ typedef enum {
 
 si_status_t si_init(si_manager_t *manager, const si_config_t *config);
 si_status_t si_register(si_manager_t *manager, uint32_t source_id, bool critical);
+/* A continuously received aiding source can be configured so soft consistency
+ * evidence only degrades it instead of isolating it (excluding the only aiding
+ * source would lose valid observations). Device faults and no-data timeouts
+ * still isolate. */
+si_status_t si_set_soft_isolation_allowed(si_manager_t *manager, uint32_t source_id,
+                                          bool allowed);
 
 /* Reports one piece of evidence for a source.  'now_us' is FCU monotonic. */
 si_status_t si_report(si_manager_t *manager, uint32_t source_id, si_evidence_t evidence,

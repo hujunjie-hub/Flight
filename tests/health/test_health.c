@@ -130,6 +130,28 @@ static void test_probation_times_out(uint32_t imu) {
     CHECK(si_state(&manager, imu) == SI_SOURCE_ISOLATED);
 }
 
+static void test_soft_isolation_policy(uint32_t imu) {
+    si_manager_t manager = make_manager(&imu);
+    /* Default: sustained soft rejects isolate (unchanged fail-closed). */
+    for (uint32_t i = 0; i < 11u; ++i)
+        CHECK(si_report(&manager, 10u, SI_EVIDENCE_SAMPLE_REJECTED,
+                        1000u + i * 1000u) == SI_OK);
+    CHECK(si_state(&manager, 10u) == SI_SOURCE_ISOLATED);
+
+    /* Continuously received aiding source: degrade, never exclude. */
+    si_manager_t aiding = make_manager(&imu);
+    CHECK(si_set_soft_isolation_allowed(&aiding, 11u, false) == SI_OK);
+    for (uint32_t i = 0; i < 12u; ++i)
+        CHECK(si_report(&aiding, 11u, SI_EVIDENCE_SAMPLE_REJECTED,
+                        1000u + i * 1000u) == SI_OK);
+    CHECK(si_state(&aiding, 11u) == SI_SOURCE_SUSPECT);
+    CHECK(si_policy(&aiding, 11u) == SI_POLICY_DEGRADED);
+    /* A hard device fault still isolates even with the policy. */
+    CHECK(si_report(&aiding, 11u, SI_EVIDENCE_DEVICE_FAULT, 20000u) == SI_OK);
+    CHECK(si_state(&aiding, 11u) == SI_SOURCE_ISOLATED);
+    CHECK(si_set_soft_isolation_allowed(&aiding, 99u, false) == SI_ERR_UNKNOWN_SOURCE);
+}
+
 static void test_reception_restored_recovers_without_shadow(uint32_t imu) {
     (void)imu;
     si_manager_t manager = make_manager(&imu);
@@ -241,6 +263,7 @@ int main(void) {
     test_device_fault_and_probation(imu);
     test_probation_times_out(imu);
     test_reception_restored_recovers_without_shadow(imu);
+    test_soft_isolation_policy(imu);
     test_registry_and_policy_edges(imu);
     test_m2_result_mapping();
     printf("test_health: %d checks, %d failures\n", g_checks, g_failures);
