@@ -530,9 +530,12 @@ void m3_probe_write(long long result) {
     m3_time_probe[194] = m3_gnss_discard_numeric;
     m3_time_probe[195] = m3_gnss_discard_commit;
     m3_time_probe[196] = m3_gnss_discard_stale;
-    m3_time_probe[197] = 0;
-    m3_time_probe[198] = 0;
-    m3_time_probe[199] = 0;
+    {
+      const auto &nom = nav.active().nominal();
+      m3_time_probe[197] = static_cast<long long>(nom.gyrbias(0, 0) * 1.0e6);
+      m3_time_probe[198] = static_cast<long long>(nom.gyrbias(1, 0) * 1.0e6);
+      m3_time_probe[199] = static_cast<long long>(nom.gyrbias(2, 0) * 1.0e6);
+    }
   }
 }
 #endif
