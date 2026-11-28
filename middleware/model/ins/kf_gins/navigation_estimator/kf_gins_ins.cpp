@@ -25,7 +25,7 @@
  * Removed together with FLIGHT_M3_COST_PROBE before delivery. */
 #if defined(FLIGHT_M3_COST_PROBE)
 extern "C" {
-volatile long long m3_time_probe[200];
+volatile long long m3_time_probe[208];
 extern volatile long long m3_cursor_probe[8]; /* defined in ins_replay.cpp */
 extern volatile long long m3_apply_probe[8];  /* defined in ins_replay.cpp */
 extern volatile uint32_t SystemCoreClock;
@@ -139,6 +139,8 @@ struct Estimator {
    * tight gate may still reject it before the state converges, re-isolating the
    * source in a loop. Keep innovation-inflated noise for N accepted samples. */
   std::uint32_t gnss_recovery_hold = 0;
+  /* Bounded retries before a replay batch is discarded (CR M3-ZERO-LOSS-01). */
+  std::uint32_t replay_retries = 0;
 };
 alignas(Estimator) unsigned char nav_storage[sizeof(Estimator)];
 Estimator *nav_ptr = nullptr;
@@ -286,6 +288,8 @@ long long m3_gnss_discard_span = 0;
 long long m3_gnss_discard_numeric = 0;
 long long m3_gnss_discard_commit = 0;
 long long m3_gnss_discard_stale = 0;
+long long m3_probe_replay_retries = 0;
+long long m3_probe_retry_exhausted = 0;
 /* Observation-admission probe: separates the baro-reference latch from the
  * estimator journal so the host can tell "no baro was admitted at all" from
  * "baro was admitted but the replay never committed". */
@@ -535,6 +539,9 @@ void m3_probe_write(long long result) {
       m3_time_probe[197] = static_cast<long long>(nom.gyrbias(0, 0) * 1.0e6);
       m3_time_probe[198] = static_cast<long long>(nom.gyrbias(1, 0) * 1.0e6);
       m3_time_probe[199] = static_cast<long long>(nom.gyrbias(2, 0) * 1.0e6);
+      m3_time_probe[200] = m3_probe_replay_retries;
+      m3_time_probe[201] = m3_probe_retry_exhausted;
+      for (int i = 202; i < 208; ++i) m3_time_probe[i] = 0;
     }
   }
 }
@@ -1904,8 +1911,9 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
       if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS)
         ++m3_probe_gnss_span_reject;
 #endif
-      reject(STATUS_STALE_DATA);
-      return STATUS_STALE_DATA;
+      /* CR M3-ZERO-LOSS-01: never drop a fresh observation here. The replay
+       * failure path discards only epochs it provably cannot serve and keeps
+       * younger ones, so a transient backlog no longer loses healthy data. */
     }
   }
   const auto batch_start = nav.history.journalHighWatermark();
@@ -2390,7 +2398,33 @@ extern "C" Status ins_model_update(uint64_t now) {
         }
       }
     }
+    bool retry_attempted = false;
+    if (result != STATUS_NOT_READY && result != STATUS_OK && nav.pending &&
+        nav.replay_retries < 3u) {
+      ClockInstant retry{};
+      if (clock_now(retry) && retry.monotonic_us - nav.pending_start <= 200000u) {
+        /* CR M3-ZERO-LOSS-01: a transient backlog/numeric hiccup must not lose
+         * admitted observations. Retry the same batch from a fresh checkpoint
+         * window with a renewed job deadline, at most three times and only while the
+         * oldest admitted sample is younger than 200 ms. */
+        ++nav.replay_retries;
+#if defined(FLIGHT_M3_COST_PROBE)
+        ++m3_probe_replay_retries;
+#endif
+        nav.cursor.cancel();
+        nav.probe_cursor.cancel();
+        nav.candidate_ready = false;
+        nav.pending_target_valid = false;
+        nav.pending_deadline = retry.monotonic_us + kReplayDeadlineUs;
+        result = STATUS_NOT_READY;
+        retry_attempted = true;
+      }
+    }
+    (void)retry_attempted;
     if(result!=STATUS_NOT_READY) {
+#if defined(FLIGHT_M3_COST_PROBE)
+      if (!retry_attempted && result != STATUS_OK) ++m3_probe_retry_exhausted;
+#endif
 #if defined(FLIGHT_M3_COST_PROBE)
       ++replay_bench_timing[result==STATUS_OK ? 6 : 7];
       const unsigned gnss_pending_before = count_pending_gnss();
@@ -2435,6 +2469,7 @@ extern "C" Status ins_model_update(uint64_t now) {
       if (nav.pending)
         nav.pending_deadline = pending.earliest_arrival_us + kReplayDeadlineUs;
       nav.pending_target_valid = false;
+      nav.replay_retries = 0;
     }
     if (result && result!=STATUS_NOT_READY)
       reject(result);

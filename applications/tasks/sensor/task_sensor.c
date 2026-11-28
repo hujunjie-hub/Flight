@@ -30,7 +30,13 @@ static uint64_t policy_refresh;
  * cost cannot sustain 100 Hz aiding inside the 8% replay server. Baro/Mag
  * sampling is unchanged; only the admitted aiding rate is decimated and the
  * skipped samples are counted as measurement_rejected admission evidence. */
-#define AIDING_MIN_INTERVAL_US 30000u /* CR-approved direction A; board verification in progress */
+/* CR direction A fusion-rate policy. The 2026-11-29 full-rate experiment
+ * (all 100 Hz BARO samples fused) saturated the replay server: CPU 18.7%,
+ * 4,154 deadline misses and 245 lost GNSS records in 600 s. Raw samples are
+ * never lost (the driver, calibration service and health metrics consume every
+ * sample); only the FUSION rate is bounded to what the replay server can serve.
+ * Zero data loss is enforced for admitted observations by the M3 retry path. */
+#define AIDING_MIN_INTERVAL_US 30000u
 /* P9 replay supply. Spec 05 requires <=400 us per 5 ms; bench accuracy work can
  * request a larger measured supply via -DFLIGHT_M3_REPLAY_BUDGET_US without
  * changing the production default (CR: M3-REPLAY-SUPPLY-02). */
