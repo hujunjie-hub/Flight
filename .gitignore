@@ -49,3 +49,6 @@ work/validation/archives/
 
 # Local IDE workspace (JetBrains)
 .idea/
+
+# Agent scratch files (never commit)
+.agent_tmp*
