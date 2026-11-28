@@ -17,7 +17,7 @@
 /* TEMPORARY DIAGNOSTIC (H723 M3 fusion bring-up): DWT cycle accounting for the
  * replay numeric units. Host builds compile this away. */
 #if defined(__arm__) && defined(FLIGHT_M3_COST_PROBE)
-extern "C" { volatile unsigned long long m3_core_cycles[48]; }
+extern "C" { volatile unsigned long long m3_core_cycles[64]; }
 static inline unsigned m3_cyc_now() { return *(volatile unsigned *)0xE0001004u; }
 static inline void m3_cyc_init() {
     static bool ready = false;
@@ -364,7 +364,9 @@ Status QuadCore::propagate(const ImuIncrement &increment) {
         compensated.dvel(i, 0) = (increment.dvel(i, 0) - nominal_.accbias(i, 0) * increment.dt) / as;
     }
 
-    const QuadNominal pre = nominal_;
+    /* pre only needs to be read; nominal_ is not modified until the end of the
+     * step, so a const reference is exactly equivalent to the previous copy. */
+    const QuadNominal &pre = nominal_;
     QuadNominal cur = nominal_;
     insMech(pre, cur, previous_increment_, compensated);
 
@@ -392,8 +394,8 @@ Status QuadCore::propagate(const ImuIncrement &increment) {
     const std::uint32_t decimation_steps = decimation_steps_;
     const std::uint32_t next_steps = accum.steps + 1u;
     Status covariance_status = kOk;
-    Vec22 dx_next = dx_;
     if (next_steps >= decimation_steps) {
+        Vec22 dx_next = dx_;
         ImuIncrement aggregated{};
         aggregated.dt = dt_sum;
         aggregated.dtheta = dtheta_sum;
@@ -408,6 +410,7 @@ Status QuadCore::propagate(const ImuIncrement &increment) {
             }
             dx_next(i, 0) = sum;
         }
+        dx_ = dx_next;
     }
 
     if (covariance_status != kOk) {
@@ -429,7 +432,6 @@ Status QuadCore::propagate(const ImuIncrement &increment) {
     covariance_accumulator_ = accum;
 
     nominal_ = cur;
-    dx_ = dx_next;
     previous_increment_ = compensated;
     has_previous_increment_ = true;
     if (next_steps >= decimation_steps) {
