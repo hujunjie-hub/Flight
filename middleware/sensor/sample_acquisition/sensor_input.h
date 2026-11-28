@@ -29,10 +29,11 @@ typedef struct {
 /* Latest decoded BESTNAV quality, including frames excluded from fusion. */
 void sensor_gnss_log_status(GnssLogStatus *out);
 void sensor_baro_poll(uint64_t now, SensorMeasurementSink submit_measurement);
-void sensor_mag_poll(uint64_t now);
+void sensor_mag_poll(uint64_t now, SensorMeasurementSink submit_measurement);
 /* Apply a runtime hard/soft-iron calibration after the driver compensation. */
 void sensor_baro_set_reference(float pressure_pa);
 void sensor_mag_set_calibration(const float offset_ut[3], const float scale[3]);
+void sensor_mag_set_calibrated(bool valid);
 
 /* One acquisition owner, with a notification after a complete native burst. */
 Status sensor_imu_start(void (*notify)(void));

@@ -54,6 +54,14 @@ typedef struct {
     uint32_t calibration_version;
 } sensor_baro_config_t;
 
+/* Magnetometer standard sample: field in body-FRD microtesla.  Only call with
+ * calibrated field values and set `calibrated` from the stored calibration. */
+sensor_status_t sensor_mag_build_sample(const sensor_context_t *context,
+                                        const float field_ut[3],
+                                        const float variance_ut2[3],
+                                        uint32_t calibration_version, bool calibrated,
+                                        uint64_t sample_time_us, uint64_t publish_us,
+                                        MagSample *out);
 sensor_status_t sensor_baro_build_sample(const sensor_baro_config_t *config, sensor_context_t *context,
                                          const BarometerReading *reading, uint64_t sample_time_us,
                                          uint64_t publish_us, BaroSample *out);

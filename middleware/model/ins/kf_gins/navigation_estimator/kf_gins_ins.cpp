@@ -1541,10 +1541,14 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
     calibration = s.calibration_version;
     if (!(p.aiding_mask & PRODUCT_AIDING_MAG))
       return STATUS_UNSUPPORTED;
-    if ((s.quality_flags & 7u) != (MAG_Q_FIELD_VALID | MAG_Q_CALIBRATED) ||
+    /* FIELD_VALID is mandatory; a calibrated field tightens the heading
+     * variance, while an uncalibrated field (bench CR M3-MAG-HEADING-01) is
+     * admitted with a large variance so it only removes yaw drift. */
+    if ((s.quality_flags & MAG_Q_FIELD_VALID) == 0u ||
         !finite_array(s.field_frd_ut, 6) || h->source_id != SOURCE_MAG ||
         h->frame_id != FRAME_BODY_FRD)
       return STATUS_INVALID_ARGUMENT;
+    const bool mag_calibrated = (s.quality_flags & MAG_Q_CALIBRATED) != 0u;
     double norm = 0, variance = 0;
     for (int i = 0; i < 3; ++i) {
       norm += s.field_frd_ut[i] * s.field_frd_ut[i];
@@ -1560,7 +1564,8 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
         std::max(variance /
                      (p.min_horizontal_field_ut * p.min_horizontal_field_ut),
                  p.mag_heading_floor_rad * p.mag_heading_floor_rad) +
-        p.magnetic_declination_variance_rad2 + .011 * .011;
+        p.magnetic_declination_variance_rad2 + .011 * .011 +
+        (mag_calibrated ? 0.0 : 0.35 * 0.35);
     records[0].omega[0] = p.magnetic_declination_rad;
     records[0].omega[1] = p.min_horizontal_field_ut;
     break;

@@ -15,6 +15,8 @@ probe = " -DFLIGHT_M3_COST_PROBE" if os.environ.get("FLIGHT_M3_COST_PROBE") else
 budget = os.environ.get("FLIGHT_M3_REPLAY_BUDGET_US")
 if budget:
     probe += " -DFLIGHT_M3_REPLAY_BUDGET_US=%su" % budget
+if os.environ.get("FLIGHT_MAG_AIDING_UNCALIBRATED"):
+    probe += " -DFLIGHT_MAG_AIDING_UNCALIBRATED"
 group.extend(DefineGroup('FlightApplication', tasks + Glob('runtime/*.c'),
     depend=['FLIGHT_RUNTIME_ENABLE'], CPPPATH=paths,
     LOCAL_CFLAGS=' -std=c99 -fno-short-enums' + probe))

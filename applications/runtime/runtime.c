@@ -249,6 +249,7 @@ static void runtime_refresh_calibration(void)
     memcpy(config.imu.install_rotation, rotation, sizeof(rotation));
     rt_exit_critical();
     sensor_mag_set_calibration(mag_offset, mag_scale);
+    sensor_mag_set_calibrated(calibration_flag("CAL_MAG_OK"));
     sensor_baro_set_reference(calibration_value("CAL_BARO_P0"));
 }
 
@@ -488,6 +489,20 @@ int runtime_initialize(void)
     sensor_calibration_service_init();
     sensor_calibration_service_set_complete(calibration_complete);
     runtime_refresh_calibration();
+    /* MAG heading aiding requires a stored magnetometer calibration; enabling
+     * it without one would bias heading, so the product default (disabled) is
+     * kept unless CAL_MAG_OK exists. */
+#if defined(FLIGHT_MAG_AIDING_UNCALIBRATED)
+    /* Bench/CR M3-MAG-HEADING-01: use the magnetometer without a stored
+     * calibration. The measurement is delivered with a very large heading
+     * variance so it only anchors yaw (removes drift) and cannot dominate the
+     * attitude estimate. Production default stays calibration-gated. */
+    config.estimator.payload.aiding_mask |= PRODUCT_AIDING_MAG;
+#else
+    if (calibration_flag("CAL_MAG_OK")) {
+        config.estimator.payload.aiding_mask |= PRODUCT_AIDING_MAG;
+    }
+#endif
     if (runtime_data_init(clock.monotonic_us) != RT_EOK)
     {
         return -RT_ERROR;

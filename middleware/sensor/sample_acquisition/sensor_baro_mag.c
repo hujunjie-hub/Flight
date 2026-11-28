@@ -19,6 +19,7 @@ static struct slow_sensor_stats
     uint32_t mag_rejected;
     uint32_t untrusted_time;
     uint32_t baro_submitted;
+    uint32_t mag_submitted;
     float pressure_pa;
     float altitude_m;
     float mag_ut[3];
@@ -28,11 +29,21 @@ static sensor_context_t baro_context;
 static float baro_reference_pa = 101325.0f;
 static float mag_offset_ut[3];
 static float mag_scale[3] = {1.0f, 1.0f, 1.0f};
+static bool mag_calibrated;
+static sensor_context_t mag_context;
+static SensorMeasurement mag_measurement;
 
 void sensor_baro_set_reference(float pressure_pa)
 {
     rt_enter_critical();
     baro_reference_pa = pressure_pa;
+    rt_exit_critical();
+}
+
+void sensor_mag_set_calibrated(bool valid)
+{
+    rt_enter_critical();
+    mag_calibrated = valid;
     rt_exit_critical();
 }
 
@@ -175,7 +186,7 @@ void sensor_baro_poll(uint64_t now, SensorMeasurementSink submit_measurement)
     }
 }
 
-void sensor_mag_poll(uint64_t now)
+void sensor_mag_poll(uint64_t now, SensorMeasurementSink submit_measurement)
 {
     static rt_device_t mag;
     static uint64_t retry_at;
@@ -209,6 +220,43 @@ void sensor_mag_poll(uint64_t now)
             rt_exit_critical();
             (void)clock_now_us(&now);
             sensor_calibration_feed_mag(calibrated, now);
+            /* Submit the calibrated field as a standard MAG observation so M3
+             * can derive a tilt-compensated heading.  Only when the stored
+             * calibration is valid: an uncalibrated field would bias heading. */
+#if defined(FLIGHT_MAG_AIDING_UNCALIBRATED)
+            const bool submit_mag = submit_measurement != RT_NULL;
+#else
+            const bool submit_mag = mag_calibrated && submit_measurement != RT_NULL;
+#endif
+            if (submit_mag) {
+                ClockInstant clock;
+                if (clock_read(&clock) == STATUS_OK) {
+                    mag_context.boot_id = clock.boot_id;
+                    mag_context.time_epoch = clock.time_epoch;
+                    mag_context.profile_id = PRODUCT_PROFILE_ID;
+                    mag_context.sensor_instance_id = 2u;
+                    memset(&mag_measurement, 0, sizeof(mag_measurement));
+                    /* Calibrated field: ~2 uT 1-sigma per axis. Uncalibrated
+                     * bench field: 30 uT 1-sigma so the heading update is
+                     * heavily de-weighted (CR M3-MAG-HEADING-01). */
+                    const float sigma_ut = mag_calibrated ? 2.0f : 30.0f;
+                    const float variance_ut2[3] = {sigma_ut * sigma_ut,
+                                                   sigma_ut * sigma_ut,
+                                                   sigma_ut * sigma_ut};
+                    if (sensor_mag_build_sample(&mag_context, calibrated, variance_ut2,
+                                                1u, mag_calibrated, now, now,
+                                                &mag_measurement.payload.mag) == SENSOR_OK) {
+                        mag_measurement.header = mag_measurement.payload.mag.header;
+                        mag_measurement.sensor_instance_id = 2u;
+                        mag_measurement.measurement_kind = PRODUCT_MEASUREMENT_MAG;
+                        if (submit_measurement(&mag_measurement) == STATUS_OK) {
+                            rt_enter_critical();
+                            ++slow.mag_submitted;
+                            rt_exit_critical();
+                        }
+                    }
+                }
+            }
         }
         else
         {

@@ -67,7 +67,7 @@ static void task_magnetometer_entry(void *parameter)
     rt_tick_t last = rt_tick_get();
     (void)parameter;
     while (runtime_running()) {
-        sensor_mag_poll(runtime_now_us());
+        sensor_mag_poll(runtime_now_us(), runtime_submit_measurement);
         rt_thread_delay_until(&last, rt_tick_from_millisecond(SLOW_SENSOR_POLL_MS));
     }
 }

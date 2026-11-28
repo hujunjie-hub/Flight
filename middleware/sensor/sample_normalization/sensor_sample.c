@@ -144,6 +144,37 @@ sensor_status_t sensor_baro_build_sample(const sensor_baro_config_t *config, sen
     return SENSOR_OK;
 }
 
+sensor_status_t sensor_mag_build_sample(const sensor_context_t *context,
+                                        const float field_ut[3],
+                                        const float variance_ut2[3],
+                                        uint32_t calibration_version, bool calibrated,
+                                        uint64_t sample_time_us, uint64_t publish_us,
+                                        MagSample *out) {
+    if (!context || !field_ut || !variance_ut2 || !out) {
+        return SENSOR_ERR_ARGUMENT;
+    }
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        if (!isfinite(field_ut[axis]) || !(variance_ut2[axis] > 0.0f)) {
+            return SENSOR_ERR_RANGE;
+        }
+    }
+    sensor_context_t ctx = *context;
+    fill_header(&out->header, (uint16_t)MSG_MAG_SAMPLE, (uint16_t)SOURCE_MAG,
+                (uint16_t)FRAME_BODY_FRD, &ctx, sample_time_us, publish_us,
+                (uint8_t)TIMESTAMP_QUALITY_RECEIVE_TIME_ESTIMATED,
+                TIMESTAMP_FLAG_UNCERTAINTY_BOUNDED, 2000u);
+    out->sensor_instance_id = ctx.sensor_instance_id;
+    out->calibration_version = calibration_version;
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        out->field_frd_ut[axis] = field_ut[axis];
+        out->variance_ut2[axis] = variance_ut2[axis];
+    }
+    out->quality_flags =
+        (uint32_t)(MAG_Q_FIELD_VALID | (calibrated ? MAG_Q_CALIBRATED : 0u));
+    out->header.validity_flags = VALIDITY_PAYLOAD_VALID | VALIDITY_TIME_VALID;
+    return SENSOR_OK;
+}
+
 void sensor_gnss_reset(sensor_gnss_state_t *state)
 {
     if (state != NULL) {
