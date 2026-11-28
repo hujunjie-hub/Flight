@@ -43,6 +43,7 @@ typedef enum {
     SI_EVIDENCE_SAMPLE_REJECTED = 1, /* one observation failed gating */
     SI_EVIDENCE_SAMPLE_ACCEPTED = 2, /* one observation passed gating */
     SI_EVIDENCE_DEVICE_FAULT = 3,    /* hard device/driver fault */
+    SI_EVIDENCE_RECEPTION_RESTORED = 5, /* samples flow again after isolation */
     SI_EVIDENCE_RECOVERED = 4        /* driver/device reports health again */
 } si_evidence_t;
 

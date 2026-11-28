@@ -46,3 +46,6 @@ work/
 
 # Local validation evidence archives (never commit)
 work/validation/archives/
+
+# Local IDE workspace (JetBrains)
+.idea/

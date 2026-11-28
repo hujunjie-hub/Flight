@@ -101,7 +101,10 @@ static void test_device_fault_and_probation(uint32_t imu) {
     CHECK(si_state(&manager,imu)==SI_SOURCE_ISOLATED);
     CHECK(si_report(&manager, imu, SI_EVIDENCE_RECOVERED, 3000u) == SI_OK);
     CHECK(si_state(&manager, imu) == SI_SOURCE_PROBATION);
-    CHECK(si_policy(&manager, imu) == SI_POLICY_REJECT);
+    /* Probation is a degraded-but-usable recovery state: excluding the source
+     * until shadow evidence completes would drop valid observations for the
+     * whole run. Promotion to OK still requires the accepted streak below. */
+    CHECK(si_policy(&manager, imu) == SI_POLICY_DEGRADED);
     for(uint32_t i=0;i<=10;++i) {
         uint64_t now=10000u+i*100000u;
         CHECK(si_report_shadow(&manager,imu,true,i+1,now)==SI_OK);
@@ -125,6 +128,34 @@ static void test_probation_times_out(uint32_t imu) {
     /* No accepted sample during the timeout window: back to isolation. */
     CHECK(si_tick(&manager, 300000u) == SI_OK);
     CHECK(si_state(&manager, imu) == SI_SOURCE_ISOLATED);
+}
+
+static void test_reception_restored_recovers_without_shadow(uint32_t imu) {
+    (void)imu;
+    si_manager_t manager = make_manager(&imu);
+    /* A receiver that is merely late is isolated by the no-data timeout. */
+    CHECK(si_report(&manager, 11u, SI_EVIDENCE_SAMPLE_ACCEPTED, 1000u) == SI_OK);
+    CHECK(si_tick(&manager, 250000u) == SI_OK);
+    CHECK(si_state(&manager, 11u) == SI_SOURCE_ISOLATED);
+    CHECK(si_policy(&manager, 11u) == SI_POLICY_REJECT);
+    /* Data resumes: reception proof hands it to probation without waiting for
+     * sparse shadow evidence, so normal samples are usable again. */
+    CHECK(si_report(&manager, 11u, SI_EVIDENCE_RECEPTION_RESTORED, 300000u) == SI_OK);
+    CHECK(si_state(&manager, 11u) == SI_SOURCE_PROBATION);
+    CHECK(si_policy(&manager, 11u) == SI_POLICY_DEGRADED);
+    /* Promotion still needs accepted samples and the minimum dwell. */
+    for (uint32_t i = 1; i <= 11u; ++i) {
+        CHECK(si_report(&manager, 11u, SI_EVIDENCE_SAMPLE_ACCEPTED,
+                        300000u + i * 100000u) == SI_OK);
+        CHECK(si_tick(&manager, 300000u + i * 100000u) == SI_OK);
+    }
+    /* 11 accepted samples over 1.1 s: streak (>=5) and minimum dwell (1 s) met. */
+    CHECK(si_state(&manager, 11u) == SI_SOURCE_SUSPECT);
+    /* A hard fault is not cleared by reception evidence. */
+    si_manager_t faulty = make_manager(&imu);
+    CHECK(si_report(&faulty, 11u, SI_EVIDENCE_DEVICE_FAULT, 1000u) == SI_OK);
+    CHECK(si_report(&faulty, 11u, SI_EVIDENCE_RECEPTION_RESTORED, 2000u) == SI_OK);
+    CHECK(si_state(&faulty, 11u) == SI_SOURCE_ISOLATED);
 }
 
 static void test_registry_and_policy_edges(uint32_t imu) {
@@ -209,6 +240,7 @@ int main(void) {
     test_timeout_isolates(imu);
     test_device_fault_and_probation(imu);
     test_probation_times_out(imu);
+    test_reception_restored_recovers_without_shadow(imu);
     test_registry_and_policy_edges(imu);
     test_m2_result_mapping();
     printf("test_health: %d checks, %d failures\n", g_checks, g_failures);

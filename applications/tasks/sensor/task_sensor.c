@@ -382,6 +382,17 @@ static void task_sensor_step(void) {
     SensorMeasurement m;
     if(!runtime_data_take_measurement(&m)) break;
     sensor_metrics_measurement(&m,now);
+    /* Reception evidence: a source that was isolated for missing data becomes
+     * usable (probation) as soon as valid samples flow again. Without this, a
+     * receiver that is merely late (e.g. GNSS warm-up) would stay excluded for
+     * the rest of the run because shadow evidence is sparse. */
+    {
+      const uint32_t instance = m.sensor_instance_id;
+      if (instance >= 2u && instance <= 4u &&
+          si_state(&integrity, instance) == SI_SOURCE_ISOLATED) {
+        (void)si_report(&integrity, instance, SI_EVIDENCE_RECEPTION_RESTORED, now);
+      }
+    }
 #if AIDING_MIN_INTERVAL_US > 0u
     if(m.measurement_kind==PRODUCT_MEASUREMENT_BARO ||
        m.measurement_kind==PRODUCT_MEASUREMENT_MAG) {

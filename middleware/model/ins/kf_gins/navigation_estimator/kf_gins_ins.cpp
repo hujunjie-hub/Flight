@@ -25,7 +25,7 @@
  * Removed together with FLIGHT_M3_COST_PROBE before delivery. */
 #if defined(FLIGHT_M3_COST_PROBE)
 extern "C" {
-volatile long long m3_time_probe[112];
+volatile long long m3_time_probe[128];
 extern volatile long long m3_cursor_probe[8]; /* defined in ins_replay.cpp */
 }
 #endif
@@ -210,6 +210,18 @@ long long m3_probe_any_reject = 0;
 long long m3_probe_empty_evidence = 0;
 long long m3_probe_applied_sum = 0;
 long long m3_probe_inflight_skip = 0;
+long long m3_gnss_push_total = 0;
+long long m3_gnss_outer_reject = 0;
+long long m3_gnss_payload_reject = 0;
+long long m3_gnss_notready_lost = 0;
+long long m3_gnss_journal_full = 0;
+long long m3_gnss_findcp_fail = 0;
+long long m3_gnss_probe_path = 0;
+long long m3_gnss_normal_path = 0;
+long long m3_gnss_pos_accept = 0;
+long long m3_gnss_pos_nis_reject = 0;
+long long m3_gnss_vel_accept = 0;
+long long m3_gnss_vel_nis_reject = 0;
 /* Observation-admission probe: separates the baro-reference latch from the
  * estimator journal so the host can tell "no baro was admitted at all" from
  * "baro was admitted but the replay never committed". */
@@ -375,6 +387,19 @@ void m3_probe_write(long long result) {
   m3_time_probe[107] = m3_probe_applied_sum;
   m3_time_probe[108] = m3_probe_inflight_skip;
   for (int i = 109; i < 112; ++i) m3_time_probe[i] = 0;
+  m3_time_probe[112] = m3_gnss_push_total;
+  m3_time_probe[113] = m3_gnss_outer_reject;
+  m3_time_probe[114] = m3_gnss_payload_reject;
+  m3_time_probe[115] = m3_gnss_notready_lost;
+  m3_time_probe[116] = m3_gnss_journal_full;
+  m3_time_probe[117] = m3_gnss_findcp_fail;
+  m3_time_probe[118] = m3_gnss_probe_path;
+  m3_time_probe[119] = m3_gnss_normal_path;
+  m3_time_probe[120] = m3_gnss_pos_accept;
+  m3_time_probe[121] = m3_gnss_pos_nis_reject;
+  m3_time_probe[122] = m3_gnss_vel_accept;
+  m3_time_probe[123] = m3_gnss_vel_nis_reject;
+  for (int i = 124; i < 128; ++i) m3_time_probe[i] = 0;
 }
 #endif
 bool mapping_current(uint32_t domain,uint32_t epoch,uint64_t now,
@@ -1200,8 +1225,14 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
   ClockInstant now{};
   if (!measurement || !clock_now(now) ||
       !header_valid(&measurement->header, now.monotonic_us) ||
-      !same_clock(&measurement->header, &nav.snapshot.header))
+      !same_clock(&measurement->header, &nav.snapshot.header)) {
+#if defined(FLIGHT_M3_COST_PROBE)
+    if (measurement &&
+        measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS)
+      ++m3_gnss_outer_reject;
+#endif
     return STATUS_INVALID_ARGUMENT;
+  }
   const ContractHeader *h = nullptr;
   uint32_t calibration = 0;
   Source *source = nullptr;
@@ -1218,12 +1249,23 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
   switch (measurement->measurement_kind) {
   case PRODUCT_MEASUREMENT_GNSS: {
     const auto &s = measurement->payload.gnss;
-    if (s.sensor_instance_id != measurement->sensor_instance_id)
+#if defined(FLIGHT_M3_COST_PROBE)
+    ++m3_gnss_push_total;
+#endif
+    if (s.sensor_instance_id != measurement->sensor_instance_id) {
+#if defined(FLIGHT_M3_COST_PROBE)
+      ++m3_gnss_payload_reject;
+#endif
       return STATUS_INVALID_ARGUMENT;
+    }
     h = &s.header;
     calibration = s.calibration_version;
-    if ((p.aiding_mask & 3u) == 0)
+    if ((p.aiding_mask & 3u) == 0) {
+#if defined(FLIGHT_M3_COST_PROBE)
+      ++m3_gnss_payload_reject;
+#endif
       return STATUS_UNSUPPORTED;
+    }
     const bool position =
         (p.aiding_mask & PRODUCT_AIDING_GNSS_POSITION) &&
         (s.quality_flags &
@@ -1244,8 +1286,12 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
         (velocity && (!finite_array(s.velocity_ned_mps, 3) ||
                       !finite_array(s.velocity_variance_m2ps2, 3))) ||
         h->source_id != SOURCE_GNSS ||
-        h->frame_id != FRAME_WGS84_GEODETIC)
+        h->frame_id != FRAME_WGS84_GEODETIC) {
+#if defined(FLIGHT_M3_COST_PROBE)
+      ++m3_gnss_payload_reject;
+#endif
       return STATUS_INVALID_ARGUMENT;
+    }
     count = 0;
     if (position) {
       auto &r = records[count++];
@@ -1254,8 +1300,12 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
       r.a[1] = s.longitude_deg * kD2R;
       r.a[2] = s.altitude_m;
       for (int i = 0; i < 3; ++i) {
-        if (s.position_variance_m2[i] <= 0)
+        if (s.position_variance_m2[i] <= 0) {
+#if defined(FLIGHT_M3_COST_PROBE)
+          ++m3_gnss_payload_reject;
+#endif
           return STATUS_INVALID_ARGUMENT;
+        }
         r.b[i] = std::sqrt(std::max<double>(s.position_variance_m2[i],
                                             p.gnss_position_floor_m[i] *
                                                 p.gnss_position_floor_m[i]) +
@@ -1266,8 +1316,12 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
       auto &r = records[count++];
       r.id.kind = ins::ObservationKind::kGnssVelocity;
       for (int i = 0; i < 3; ++i) {
-        if (s.velocity_variance_m2ps2[i] <= 0)
+        if (s.velocity_variance_m2ps2[i] <= 0) {
+#if defined(FLIGHT_M3_COST_PROBE)
+          ++m3_gnss_payload_reject;
+#endif
           return STATUS_INVALID_ARGUMENT;
+        }
         r.a[i] = s.velocity_ned_mps[i];
         r.b[i] = std::sqrt(std::max<double>(s.velocity_variance_m2ps2[i],
                                             p.gnss_velocity_floor_mps[i] *
@@ -1370,7 +1424,13 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
        (GNSS_Q_POSITION_VALID|GNSS_Q_POSITION_COV_VALID)) nav.initial_gnss=measurement->payload.gnss;
     return STATUS_NOT_READY;
   }
-  if(probe_allowed && (!nav.ready || nav.lost)) return STATUS_NOT_READY;
+  if(probe_allowed && (!nav.ready || nav.lost)) {
+#if defined(FLIGHT_M3_COST_PROBE)
+    if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS)
+      ++m3_gnss_notready_lost;
+#endif
+    return STATUS_NOT_READY;
+  }
   if (!nav.ready) {
     if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS)
       nav.initial_gnss = measurement->payload.gnss;
@@ -1384,8 +1444,13 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
     }
     return STATUS_OK;
   }
-  if (nav.lost)
+  if (nav.lost) {
+#if defined(FLIGHT_M3_COST_PROBE)
+    if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS)
+      ++m3_gnss_notready_lost;
+#endif
     return STATUS_NOT_READY;
+  }
   /* A barometer that missed the static-alignment window (e.g. the I2C bus
    * recovered late, or a reset happened while the sensor was still starting)
    * must not latch the vertical channel off forever. While no GNSS-assisted
@@ -1417,6 +1482,10 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
     return STATUS_NOT_READY;
   }
   if (!probe_allowed && nav.history.journalCount() + count > ins::kJournalSlots) {
+#if defined(FLIGHT_M3_COST_PROBE)
+    if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS)
+      ++m3_gnss_journal_full;
+#endif
     reject(STATUS_BUFFER_FULL);
     return STATUS_BUFFER_FULL;
   }
@@ -1546,6 +1615,10 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
       }
     }
   }
+#if defined(FLIGHT_M3_COST_PROBE)
+  if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS)
+    ++m3_gnss_normal_path;
+#endif
   for (unsigned k = 0; k < count; ++k) {
     auto &r = records[k];
     r.id.boot_id = h->boot_id;
@@ -1565,6 +1638,10 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
     }
   }
   if(probe_allowed) {
+#if defined(FLIGHT_M3_COST_PROBE)
+    if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS)
+      ++m3_gnss_probe_path;
+#endif
     /* The probe is a shadow-only consistency evaluation, not fusion evidence:
      * it may use an observation older than the delivery TTL and it must not
      * reject newer observations just because an older probe is still queued.
@@ -1595,6 +1672,10 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
   uint32_t checkpoint_index = 0;
   const uint64_t replay_start = h->timestamp_sample_us > 550 ? h->timestamp_sample_us - 550 : 0;
   if (!nav.history.findCheckpoint(replay_start, &checkpoint_index)) {
+#if defined(FLIGHT_M3_COST_PROBE)
+    if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS)
+      ++m3_gnss_findcp_fail;
+#endif
     reject(STATUS_STALE_DATA);
     return STATUS_STALE_DATA;
   }
@@ -1845,6 +1926,18 @@ extern "C" Status ins_model_update(uint64_t now) {
                   nav.candidate.journal_high_watermark, position.sample_time_us,
                   static_cast<unsigned>(position.accepted), velocity.sample_time_us,
                   static_cast<unsigned>(velocity.accepted));
+#endif
+#if defined(FLIGHT_M3_COST_PROBE)
+    {
+      const auto &ev_pos = nav.candidate.latest_evaluation[0];
+      const auto &ev_vel = nav.candidate.latest_evaluation[1];
+      if (ev_pos.sample_time_us) {
+        if (ev_pos.accepted) ++m3_gnss_pos_accept; else ++m3_gnss_pos_nis_reject;
+      }
+      if (ev_vel.sample_time_us) {
+        if (ev_vel.accepted) ++m3_gnss_vel_accept; else ++m3_gnss_vel_nis_reject;
+      }
+    }
 #endif
     publish_evaluations(nav.candidate,1,now);
     ++nav.fusion_revision;

@@ -80,6 +80,13 @@ si_status_t si_register(si_manager_t *manager, uint32_t source_id, bool critical
     return SI_OK;
 }
 
+#if defined(FLIGHT_M3_COST_PROBE)
+/* TEMPORARY bench diagnostic: which path isolated a source.
+ * [0] soft reject [1] device fault [2] shadow inconsistent
+ * [3] tick timeout [4] probation shadow gap timeout */
+volatile int32_t si_iso_reason[8];
+#endif
+
 si_status_t si_report(si_manager_t *manager, uint32_t source_id, si_evidence_t evidence,
                       uint64_t now_us) {
     si_source_t *source;
@@ -106,6 +113,9 @@ si_status_t si_report(si_manager_t *manager, uint32_t source_id, si_evidence_t e
         }
         if ((source->reject_streak >= manager->config.isolate_after_rejects) &&
             sustained(manager, source, now_us)) {
+#if defined(FLIGHT_M3_COST_PROBE)
+            ++si_iso_reason[0];
+#endif
             enter_state(source, SI_SOURCE_ISOLATED, now_us);
             ++source->isolation_count;
         } else if ((source->reject_streak >= manager->config.suspect_after_rejects) &&
@@ -160,7 +170,21 @@ si_status_t si_report(si_manager_t *manager, uint32_t source_id, si_evidence_t e
         if (source->state != SI_SOURCE_ISOLATED) {
             ++source->isolation_count;
         }
+#if defined(FLIGHT_M3_COST_PROBE)
+        ++si_iso_reason[1];
+#endif
         enter_state(source, SI_SOURCE_ISOLATED, now_us);
+        break;
+
+    case SI_EVIDENCE_RECEPTION_RESTORED:
+        /* Data is flowing again after a no-data isolation. This proves
+         * reception, not consistency: hand the source to PROBATION so it is
+         * usable at degraded trust instead of excluding valid measurements.
+         * Promotion to OK still needs the accepted streak; a hard device fault
+         * is not cleared here. */
+        if (source->state == SI_SOURCE_ISOLATED && !source->device_fault) {
+            enter_state(source, SI_SOURCE_PROBATION, now_us);
+        }
         break;
 
     case SI_EVIDENCE_RECOVERED:
@@ -190,12 +214,18 @@ si_status_t si_report_shadow(si_manager_t *manager,uint32_t id,bool consistent,
        now_us<source->last_shadow_time_us) return SI_ERR_ARGUMENT;
     if(source->last_shadow_time_us && now_us-source->last_shadow_time_us>manager->config.timeout_us &&
        source->state==SI_SOURCE_PROBATION) {
+#if defined(FLIGHT_M3_COST_PROBE)
+        ++si_iso_reason[4];
+#endif
         ++source->isolation_count; enter_state(source,SI_SOURCE_ISOLATED,now_us);
     }
     source->last_shadow_sequence=sequence; source->last_shadow_time_us=now_us;
     if(!consistent) {
         source->accept_streak=0;
         if(source->state==SI_SOURCE_PROBATION) {
+#if defined(FLIGHT_M3_COST_PROBE)
+            ++si_iso_reason[2];
+#endif
             ++source->isolation_count; enter_state(source,SI_SOURCE_ISOLATED,now_us);
         }
         return SI_OK;
@@ -231,6 +261,9 @@ si_status_t si_tick(si_manager_t *manager, uint64_t now_us) {
             if (source->state != SI_SOURCE_ISOLATED) {
                 ++source->isolation_count;
             }
+#if defined(FLIGHT_M3_COST_PROBE)
+            ++si_iso_reason[3];
+#endif
             enter_state(source, SI_SOURCE_ISOLATED, now_us);
             continue;
         }

@@ -42,7 +42,8 @@ for name, dependency, directory, filenames in modules:
     sources = [os.path.join(directory, filename) for filename in filenames]
     # TEMPORARY H723 bring-up time probe (see sensor_imu.c); opt-in only.
     probe = (' -DFLIGHT_M3_COST_PROBE'
-             if name == 'SensorAcquisition' and os.environ.get('FLIGHT_M3_COST_PROBE') else '')
+             if name in ('SensorAcquisition', 'SensorIntegrity')
+             and os.environ.get('FLIGHT_M3_COST_PROBE') else '')
     group.extend(DefineGroup(name, sources, depend=[dependency], CPPPATH=paths,
         LOCAL_CFLAGS=' -std=c99 -fno-short-enums' + probe,
         LIBS=['m']))
