@@ -31,7 +31,20 @@ static uint64_t policy_refresh;
  * sampling is unchanged; only the admitted aiding rate is decimated and the
  * skipped samples are counted as measurement_rejected admission evidence. */
 #define AIDING_MIN_INTERVAL_US 30000u /* CR-approved direction A; board verification in progress */
+/* P9 replay supply. Spec 05 requires <=400 us per 5 ms; bench accuracy work can
+ * request a larger measured supply via -DFLIGHT_M3_REPLAY_BUDGET_US without
+ * changing the production default (CR: M3-REPLAY-SUPPLY-02). */
+#ifndef FLIGHT_M3_REPLAY_BUDGET_US
+#define FLIGHT_M3_REPLAY_BUDGET_US 400u
+#endif
 static uint64_t last_aiding_us[2];
+#if defined(FLIGHT_M3_COST_PROBE)
+/* TEMPORARY bench diagnostic: sensor admission accounting.
+ * [0] baro decimation skips [1] mag decimation skips
+ * [2] push rejects baro [3] push rejects gnss [4] push rejects mag
+ * [5] measurements taken [6] gnss measurements [7] baro measurements. */
+volatile int32_t task_diag_probe[8];
+#endif
 #if defined(FLIGHT_M3_COST_PROBE)
 /* TEMPORARY H723 bring-up FDIR recovery probe: why a consistent shadow
  * evaluation does not advance the source out of isolation.
@@ -357,7 +370,7 @@ void task_sensor_prepare(const sensor_imu_config_t *imu, const ProductEstimatorC
     imu_context.sequence = 1u;
     refresh_policies(clock->monotonic_us);
     policy_refresh = 0u;
-    (void)ins_set_replay_budget(400, 5000);
+    (void)ins_set_replay_budget(FLIGHT_M3_REPLAY_BUDGET_US, 5000);
 }
 
 static void task_sensor_step(void) {
@@ -400,6 +413,9 @@ static void task_sensor_step(void) {
       const uint64_t sample_us=m.header.timestamp_sample_us;
       if(last_aiding_us[k] && sample_us>=last_aiding_us[k] &&
          sample_us-last_aiding_us[k]<AIDING_MIN_INTERVAL_US) {
+#if defined(FLIGHT_M3_COST_PROBE)
+        ++task_diag_probe[m.measurement_kind==PRODUCT_MEASUREMENT_BARO ? 0 : 1];
+#endif
         runtime_stats.measurement_rejected++; continue;
       }
       last_aiding_us[k]=sample_us;
@@ -407,7 +423,19 @@ static void task_sensor_step(void) {
 #else
     (void)last_aiding_us;
 #endif
-    if(estimator_push_measurement(&m)) runtime_stats.measurement_rejected++;
+    if(estimator_push_measurement(&m)) {
+#if defined(FLIGHT_M3_COST_PROBE)
+      if (m.measurement_kind == PRODUCT_MEASUREMENT_BARO) ++task_diag_probe[2];
+      else if (m.measurement_kind == PRODUCT_MEASUREMENT_GNSS) ++task_diag_probe[3];
+      else if (m.measurement_kind == PRODUCT_MEASUREMENT_MAG) ++task_diag_probe[4];
+#endif
+      runtime_stats.measurement_rejected++;
+    }
+#if defined(FLIGHT_M3_COST_PROBE)
+    ++task_diag_probe[5];
+    if (m.measurement_kind == PRODUCT_MEASUREMENT_GNSS) ++task_diag_probe[6];
+    else if (m.measurement_kind == PRODUCT_MEASUREMENT_BARO) ++task_diag_probe[7];
+#endif
     /* Queue admission is not NIS/shadow recovery evidence. An isolated
      * source cannot be promoted by decoding a packet successfully. */
   }

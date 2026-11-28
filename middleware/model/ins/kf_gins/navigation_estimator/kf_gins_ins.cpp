@@ -25,7 +25,7 @@
  * Removed together with FLIGHT_M3_COST_PROBE before delivery. */
 #if defined(FLIGHT_M3_COST_PROBE)
 extern "C" {
-volatile long long m3_time_probe[128];
+volatile long long m3_time_probe[192];
 extern volatile long long m3_cursor_probe[8]; /* defined in ins_replay.cpp */
 }
 #endif
@@ -222,6 +222,12 @@ long long m3_gnss_pos_accept = 0;
 long long m3_gnss_pos_nis_reject = 0;
 long long m3_gnss_vel_accept = 0;
 long long m3_gnss_vel_nis_reject = 0;
+long long m3_gnss_local_ned_mm[3] = {0, 0, 0};
+long long m3_gnss_vel_ned_mmps[3] = {0, 0, 0};
+long long m3_gnss_pos_var_cm2[3] = {0, 0, 0};
+long long m3_gnss_vel_var_cm2[3] = {0, 0, 0};
+long long m3_gnss_fix_type = 0;
+long long m3_gnss_quality = 0;
 /* Observation-admission probe: separates the baro-reference latch from the
  * estimator journal so the host can tell "no baro was admitted at all" from
  * "baro was admitted but the replay never committed". */
@@ -400,6 +406,45 @@ void m3_probe_write(long long result) {
   m3_time_probe[122] = m3_gnss_vel_accept;
   m3_time_probe[123] = m3_gnss_vel_nis_reject;
   for (int i = 124; i < 128; ++i) m3_time_probe[i] = 0;
+  {
+    /* Static accuracy probe: published navigation state and sigma. Millimetre
+     * integers avoid float/ABI concerns in the Host decoder. */
+    const auto &c = nav.snapshot.core;
+    for (int i = 0; i < 3; ++i) {
+      m3_time_probe[128 + i] = static_cast<long long>(c.position_ned_m[i] * 1000.0f);
+      m3_time_probe[131 + i] = static_cast<long long>(c.velocity_ned_mps[i] * 1000.0f);
+      m3_time_probe[134 + i] = static_cast<long long>(c.q_nb_wxyz[i] * 1.0e6f);
+      m3_time_probe[138 + i] = static_cast<long long>(c.position_std_m[i] * 1000.0f);
+      m3_time_probe[141 + i] = static_cast<long long>(c.velocity_std_mps[i] * 1000.0f);
+      m3_time_probe[144 + i] = static_cast<long long>(c.attitude_std_rad[i] * 1.0e6f);
+    }
+    m3_time_probe[137] = static_cast<long long>(c.q_nb_wxyz[3] * 1.0e6f);
+    m3_time_probe[147] = static_cast<long long>(c.valid_mask);
+    m3_time_probe[148] = static_cast<long long>(nav.capability.solution_state);
+  }
+  m3_time_probe[149] = static_cast<long long>(nav.active.gnssPositionNisRejectStreak());
+  m3_time_probe[150] = static_cast<long long>(nav.active.gnssVelocityNisRejectStreak());
+  m3_time_probe[151] = static_cast<long long>(nav.last_baro);
+  m3_time_probe[152] = static_cast<long long>(nav.baro_count);
+  for (int i = 153; i < 160; ++i) m3_time_probe[i] = 0;
+  {
+    /* Latest GNSS observation in the local NED frame, for static accuracy
+     * analysis: nav-vs-GNSS tracking error and receiver fix quality. */
+    const auto origin = kfg::vec3(nav.origin.latitude_deg * kD2R,
+                                  nav.origin.longitude_deg * kD2R,
+                                  nav.origin.ellipsoid_height_m);
+    for (int i = 0; i < 3; ++i) {
+      m3_time_probe[153 + i] = m3_gnss_local_ned_mm[i];
+      m3_time_probe[156 + i] = m3_gnss_vel_ned_mmps[i];
+      m3_time_probe[162 + i] = m3_gnss_pos_var_cm2[i];
+      m3_time_probe[165 + i] = m3_gnss_vel_var_cm2[i];
+    }
+    m3_time_probe[159] = m3_gnss_fix_type;
+    m3_time_probe[160] = m3_gnss_quality;
+    m3_time_probe[161] = 0;
+    m3_time_probe[168] = static_cast<long long>(origin(0, 0) * 1.0e6f);
+    for (int i = 169; i < 192; ++i) m3_time_probe[i] = 0;
+  }
 }
 #endif
 bool mapping_current(uint32_t domain,uint32_t epoch,uint64_t now,
@@ -1329,6 +1374,33 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
                            .055 * .055 + gnss_time_vel_sigma * gnss_time_vel_sigma);
       }
     }
+#if defined(FLIGHT_M3_COST_PROBE)
+    {
+      const auto origin = kfg::vec3(nav.origin.latitude_deg * kD2R,
+                                    nav.origin.longitude_deg * kD2R,
+                                    nav.origin.ellipsoid_height_m);
+      if (position) {
+        const auto measured = kfg::vec3(s.latitude_deg * kD2R,
+                                        s.longitude_deg * kD2R, s.altitude_m);
+        const auto local = kfg::matvec(kfg::earthDR(origin), measured - origin);
+        for (int i = 0; i < 3; ++i) {
+          m3_gnss_local_ned_mm[i] = static_cast<long long>(local(i, 0) * 1000.0);
+          m3_gnss_pos_var_cm2[i] =
+              static_cast<long long>(s.position_variance_m2[i] * 10000.0);
+        }
+      }
+      if (velocity) {
+        for (int i = 0; i < 3; ++i) {
+          m3_gnss_vel_ned_mmps[i] =
+              static_cast<long long>(s.velocity_ned_mps[i] * 1000.0);
+          m3_gnss_vel_var_cm2[i] =
+              static_cast<long long>(s.velocity_variance_m2ps2[i] * 10000.0);
+        }
+      }
+      m3_gnss_fix_type = s.fix_type;
+      m3_gnss_quality = s.quality_flags;
+    }
+#endif
     break;
   }
   case PRODUCT_MEASUREMENT_BARO: {
