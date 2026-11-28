@@ -17,7 +17,7 @@
 /* TEMPORARY DIAGNOSTIC (H723 M3 fusion bring-up): DWT cycle accounting for the
  * replay numeric units. Host builds compile this away. */
 #if defined(__arm__) && defined(FLIGHT_M3_COST_PROBE)
-extern "C" { volatile unsigned m3_core_cycles[36]; }
+extern "C" { volatile unsigned long long m3_core_cycles[48]; }
 static inline unsigned m3_cyc_now() { return *(volatile unsigned *)0xE0001004u; }
 static inline void m3_cyc_init() {
     static bool ready = false;
@@ -98,10 +98,12 @@ Mat3 diagonalOf(const Vec3 &v) { return diag(v); }
 
 /* [UPSTREAM] insmech.cpp::velUpdate */
 void velUpdate(const QuadNominal &pre, QuadNominal &cur, const ImuIncrement &imu_pre,
-               const ImuIncrement &imu_cur) {
-    double rm = 0.0, rn = 0.0;
-    meridianPrimeVerticalRadius(pre.pos(0, 0), rm, rn);
-
+               const ImuIncrement &imu_cur, const Quat &qne_pre, const Quat &qee_half) {
+    M3_COST_SCOPE(36);
+    /* Exact common-subexpression hoisting (CR M3-REPLAY-COST-01): earthQne(pre.pos)
+     * and the Earth-rate half-step quaternion are identical in vel/pos/att and are
+     * computed once in insMech. The previous meridianPrimeVerticalRadius(pre...) call
+     * here was dead (rm/rn are overwritten before use) and is removed. */
     Vec3 wie_n, wen_n;
     inertialRate(pre.pos, pre.vel, wie_n, wen_n);
     const double g = gravity(pre.pos);
@@ -132,12 +134,12 @@ void velUpdate(const QuadNominal &pre, QuadNominal &cur, const ImuIncrement &imu
     }
 
     Quat qnn = rotvecToQuat(omega_mid);
-    Quat qee = rotvecToQuat(vec3(0.0, 0.0, -WGS84_WIE * imu_cur.dt * 0.5));
-    Quat qne = quatNormalized(quatMultiply(quatMultiply(qee, earthQne(pre.pos)), qnn));
+    Quat qne = quatNormalized(quatMultiply(quatMultiply(qee_half, qne_pre), qnn));
 
     const double mid_height = pre.pos(2, 0) - midvel(2, 0) * imu_cur.dt * 0.5;
     const Vec3 midpos = earthBlh(qne, mid_height);
 
+    double rm = 0.0, rn = 0.0;
     meridianPrimeVerticalRadius(midpos(0, 0), rm, rn);
     inertialRate(midpos, midvel, wie_n, wen_n);
 
@@ -159,7 +161,9 @@ void velUpdate(const QuadNominal &pre, QuadNominal &cur, const ImuIncrement &imu
 }
 
 /* [UPSTREAM] insmech.cpp::posUpdate */
-void posUpdate(const QuadNominal &pre, QuadNominal &cur, const ImuIncrement &imu_cur) {
+void posUpdate(const QuadNominal &pre, QuadNominal &cur, const ImuIncrement &imu_cur,
+               const Quat &qne_pre, const Quat &qee_full) {
+    M3_COST_SCOPE(39);
     Vec3 midvel;
     for (int i = 0; i < 3; ++i) {
         midvel(i, 0) = (cur.vel(i, 0) + pre.vel(i, 0)) * 0.5;
@@ -179,30 +183,28 @@ void posUpdate(const QuadNominal &pre, QuadNominal &cur, const ImuIncrement &imu
         temp1(i, 0) = (wie_n(i, 0) + wen_n(i, 0)) * imu_cur.dt;
     }
     const Quat qnn = rotvecToQuat(temp1);
-    const Quat qee = rotvecToQuat(vec3(0.0, 0.0, -WGS84_WIE * imu_cur.dt));
 
-    Quat qne = quatNormalized(quatMultiply(quatMultiply(qee, earthQne(pre.pos)), qnn));
+    Quat qne = quatNormalized(quatMultiply(quatMultiply(qee_full, qne_pre), qnn));
     cur.pos(2, 0) = pre.pos(2, 0) - midvel(2, 0) * imu_cur.dt;
     cur.pos = earthBlh(qne, cur.pos(2, 0));
 }
 
 /* [UPSTREAM] insmech.cpp::attUpdate */
 void attUpdate(const QuadNominal &pre, QuadNominal &cur, const ImuIncrement &imu_pre,
-               const ImuIncrement &imu_cur) {
+               const ImuIncrement &imu_cur, const Quat &qne_pre, const Quat &qee_full,
+               const Quat &qee_half) {
+    M3_COST_SCOPE(42);
     Vec3 midvel;
     for (int i = 0; i < 3; ++i) {
         midvel(i, 0) = (pre.vel(i, 0) + cur.vel(i, 0)) * 0.5;
     }
 
-    const Quat qne_pre = earthQne(pre.pos);
     const Quat qne_cur = earthQne(cur.pos);
-    const Quat qee_full = rotvecToQuat(vec3(0.0, 0.0, -WGS84_WIE * imu_cur.dt));
 
     const Quat qne_delta = quatNormalized(
         quatMultiply(quatMultiply(quatConjugate(qne_pre), quatConjugate(qee_full)), qne_cur));
     const Vec3 temp1 = quatToRotvec(qne_delta);
 
-    const Quat qee_half = rotvecToQuat(vec3(0.0, 0.0, -WGS84_WIE * imu_cur.dt * 0.5));
     const Quat qne_mid = quatNormalized(quatMultiply(
         quatMultiply(qee_half, qne_pre), rotvecToQuat(temp1 * 0.5)));
 
@@ -233,9 +235,13 @@ void attUpdate(const QuadNominal &pre, QuadNominal &cur, const ImuIncrement &imu
 /* [UPSTREAM] insmech.cpp::insMech */
 void insMech(const QuadNominal &pre, QuadNominal &cur, const ImuIncrement &imu_pre,
              const ImuIncrement &imu_cur) {
-    velUpdate(pre, cur, imu_pre, imu_cur);
-    posUpdate(pre, cur, imu_cur);
-    attUpdate(pre, cur, imu_pre, imu_cur);
+    /* Exact common subexpressions shared by the three [UPSTREAM] steps. */
+    const Quat qne_pre = earthQne(pre.pos);
+    const Quat qee_full = rotvecToQuat(vec3(0.0, 0.0, -WGS84_WIE * imu_cur.dt));
+    const Quat qee_half = rotvecToQuat(vec3(0.0, 0.0, -WGS84_WIE * imu_cur.dt * 0.5));
+    velUpdate(pre, cur, imu_pre, imu_cur, qne_pre, qee_half);
+    posUpdate(pre, cur, imu_cur, qne_pre, qee_full);
+    attUpdate(pre, cur, imu_pre, imu_cur, qne_pre, qee_full, qee_half);
 }
 
 } // namespace
