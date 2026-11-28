@@ -14,7 +14,8 @@
  *   - A replayed observation is applied at most once, in deterministic
  *     (sample_time, source_id, source_sequence, kind) order.
  *
- * Memory (spec 07 §6.4): 256 x 32 B IMU slots, 24 x 2304 B checkpoints,
+ * Memory (spec 07 §6.4, reduced by CR M3-MEM-01): 128 x 32 B IMU slots,
+ * 12 x 2304 B checkpoints,
  * 64 x 320 B journal slots.  The rings are static members: no heap.
  */
 
@@ -28,9 +29,9 @@
 
 namespace ins {
 
-constexpr std::uint32_t kImuSlots = 256u;
-constexpr std::uint32_t kCheckpointSlots = 24u;
-constexpr std::uint32_t kJournalSlots = 64u;
+constexpr std::uint32_t kImuSlots = 128u;
+constexpr std::uint32_t kCheckpointSlots = 12u;
+constexpr std::uint32_t kJournalSlots = 32u;
 constexpr std::uint32_t kJournalSlotBytes = 320u;
 constexpr std::uint64_t kMaxObservationAgeUs = 20000u;
 constexpr std::uint64_t kCheckpointIntervalUs = 8000u;
