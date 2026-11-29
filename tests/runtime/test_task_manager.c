@@ -491,11 +491,13 @@ static void test_stop_between_prepare_and_initialize_skips_resource_acquisition(
 {
     const unsigned init_before = runtime_initialize_calls;
     const unsigned shutdown_before = shutdown_calls;
+    const unsigned startup_before = startup_calls;
+    const unsigned thread_before = thread_count;
 
     cancel_start_after_prepare = 1u;
     assert(runtime_start() != RT_EOK);
     assert(runtime_initialize_calls == init_before);
-    assert(startup_calls == 0u && thread_count == 0u);
+    assert(startup_calls == startup_before && thread_count == thread_before);
     assert(shutdown_calls == shutdown_before + 1u);
     assert(shutdown_result == STATUS_OK);
     assert(task_manager_can_start());
