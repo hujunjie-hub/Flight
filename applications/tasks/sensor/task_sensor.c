@@ -246,6 +246,7 @@ Status task_sensor_prepare(const sensor_imu_config_t *imu,
     memset(sensor_rejects, 0, sizeof(sensor_rejects));
     memset(sensor_gaps, 0, sizeof(sensor_gaps));
     memset(&imu_context, 0, sizeof(imu_context));
+    consistency_state_epoch = 0u;
     task_sensor_metrics_reset();
     last_aiding_us[0] = last_aiding_us[1] = 0u;
     if (si_init(&integrity, &integrity_config) != SI_OK) {

@@ -220,6 +220,9 @@ void runtime_data_record_event(unsigned source, unsigned ns, unsigned reason,
 #ifdef FLIGHT_NOR_LOG_ENABLE
 bool runtime_data_take_critical_event(RuntimeEvent *event)
 {
+    if (!event) {
+        return false;
+    }
     return critical_queue_ready &&
         rt_mq_recv(&critical_queue, event, sizeof(*event), 0) == (rt_ssize_t)sizeof(*event);
 }
@@ -228,6 +231,9 @@ bool runtime_data_take_critical_event(RuntimeEvent *event)
 #ifdef FLIGHT_LOGGER_ENABLE
 bool runtime_data_take_log_event(RuntimeEvent *event)
 {
+    if (!event) {
+        return false;
+    }
     return log_event_queue_ready &&
         rt_mq_recv(&log_event_queue, event, sizeof(*event), 0) == (rt_ssize_t)sizeof(*event);
 }
