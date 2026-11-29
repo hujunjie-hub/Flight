@@ -149,6 +149,28 @@ build_and_run_runtime_shutdown_fault_matrix() {
 }
 build_and_run_runtime_shutdown_fault_matrix
 
+build_and_run_runtime_startup_fault_matrix() {
+    cc -std=c99 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+        -DFLIGHT_SIM_LINK -DFLIGHT_RUNTIME_SHUTDOWN_TEST \
+        -I"$ROOT/applications/runtime" \
+        -I"$ROOT/middleware/communication" \
+        -I"$ROOT/middleware/protocol" \
+        -I"$ROOT/middleware/contracts" \
+        -I"$ROOT/middleware/sensor" \
+        -I"$ROOT/middleware/actuator" \
+        -I"$ROOT/middleware/model/ins" \
+        -I"$ROOT/middleware/model/control" \
+        -I"$ROOT/middleware/model/fms" \
+        -I"$ROOT/middleware/guidance" \
+        -I"$ROOT/tests/runtime/stubs" \
+        "$ROOT/applications/runtime/runtime.c" \
+        "$ROOT/applications/runtime/runtime_service.c" \
+        "$ROOT/tests/runtime/test_runtime_startup.c" \
+        -Wl,--gc-sections -o "$BUILD_DIR/runtime_startup_fault_matrix"
+    "$BUILD_DIR/runtime_startup_fault_matrix"
+}
+build_and_run_runtime_startup_fault_matrix
+
 build_and_run_hil_link_ownership() {
     cc -std=c99 -Wall -Wextra -Werror \
         -I"$ROOT/middleware/communication" \

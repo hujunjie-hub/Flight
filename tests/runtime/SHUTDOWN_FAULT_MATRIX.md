@@ -57,3 +57,11 @@ Run sh tests/runtime/run_task_manager_tests.sh to execute:
 The host fault matrix is not HIL/board evidence. Hardware Close/STOP behavior,
 DMA/ISR quiescence, and target RT-Thread failure semantics still require the
 separate H723/HIL validation plan.
+
+
+## Startup rollback coverage
+
+The same Host runner also executes `tests/runtime/test_runtime_startup.c`.
+See `STARTUP_FAULT_MATRIX.md` for the initialization-stage fault matrix and
+its explicit limits. Startup rollback and shutdown resource-release coverage
+are separate test groups; neither is board-level evidence.
