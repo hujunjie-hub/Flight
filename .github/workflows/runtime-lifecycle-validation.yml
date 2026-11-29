@@ -2,7 +2,13 @@ name: Runtime lifecycle validation
 
 on:
   push:
+    paths-ignore:
+      - 'README.md'
+      - 'spec/**'
   pull_request:
+    paths-ignore:
+      - 'README.md'
+      - 'spec/**'
   workflow_dispatch:
 
 permissions:
