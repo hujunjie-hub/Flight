@@ -11,6 +11,9 @@ REQUIRED_GENERATED_FILES = (
     Path("packages/SConscript"),
     Path("packages/pkgs.json"),
 )
+OPTIONAL_GENERATED_FILES = (
+    Path("packages/pkgs_error.json"),
+)
 
 
 def installed_package_dirs(root: Path) -> list[Path]:
