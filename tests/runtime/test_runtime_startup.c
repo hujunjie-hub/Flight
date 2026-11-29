@@ -73,6 +73,11 @@ static struct rt_thread *rt_threads[16];
 static unsigned rt_thread_count;
 static unsigned rt_critical_depth;
 static unsigned rt_fake_tick;
+static unsigned rt_sem_init_failures;
+static unsigned rt_thread_init_fail_at;
+static unsigned rt_thread_start_fail_at;
+static unsigned rt_thread_init_calls;
+static unsigned rt_thread_start_calls;
 
 static void dummy_task(void *parameter) { (void)parameter; }
 #define DEFINE_TASK(symbol, label, prio) \
@@ -144,6 +149,11 @@ static void reset_fixture(void)
     rt_thread_count = 0u;
     rt_critical_depth = 0u;
     rt_fake_tick = 0u;
+    rt_sem_init_failures = 0u;
+    rt_thread_init_fail_at = 0u;
+    rt_thread_start_fail_at = 0u;
+    rt_thread_init_calls = 0u;
+    rt_thread_start_calls = 0u;
 }
 
 static void assert_all_released(void)
@@ -546,6 +556,11 @@ rt_err_t rt_sem_init(struct rt_semaphore *sem, const char *name,
 {
     (void)flag;
     if (!sem) return RT_EINVAL;
+    if (rt_sem_init_failures)
+    {
+        --rt_sem_init_failures;
+        return RT_ERROR;
+    }
     sem->name = name;
     sem->count = value;
     sem->initialized = 1;
@@ -588,6 +603,10 @@ rt_err_t rt_thread_init(struct rt_thread *thread, const char *name,
 {
     (void)entry; (void)parameter; (void)stack; (void)stack_size;
     (void)priority; (void)tick;
+    ++rt_thread_init_calls;
+    if (rt_thread_init_fail_at &&
+        rt_thread_init_calls == rt_thread_init_fail_at)
+        return RT_ERROR;
     if (!thread || rt_thread_count >= sizeof(rt_threads) / sizeof(rt_threads[0]))
         return RT_EINVAL;
     memset(thread, 0, sizeof(*thread));
@@ -599,7 +618,11 @@ rt_err_t rt_thread_init(struct rt_thread *thread, const char *name,
 
 rt_err_t rt_thread_startup(rt_thread_t thread)
 {
+    ++rt_thread_start_calls;
     if (!thread || rt_critical_depth == 0u) return RT_EINVAL;
+    if (rt_thread_start_fail_at &&
+        rt_thread_start_calls == rt_thread_start_fail_at)
+        return RT_ERROR;
     thread->started = 1;
     return RT_EOK;
 }
@@ -753,6 +776,45 @@ static void test_algorithm_stop_failure_retains_output_and_ipc_owners(void)
     assert(runtime_stop() == STATUS_OK);
 }
 
+static void test_cleanup_semaphore_init_failure_rolls_back_modules(void)
+{
+    reset_fixture();
+    rt_sem_init_failures = 1u;
+
+    assert(runtime_start() != RT_EOK);
+    assert(runtime_stats.last_error == STATUS_NOT_READY);
+    assert(task_manager_can_start());
+    assert(rt_thread_init_calls == 0u);
+    assert_all_released();
+}
+
+static void test_partial_tcb_init_failure_rolls_back_initialized_prefix(void)
+{
+    reset_fixture();
+    rt_thread_init_fail_at = 3u;
+
+    assert(runtime_start() != RT_EOK);
+    assert(runtime_stats.last_error == STATUS_NOT_READY);
+    assert(rt_thread_init_calls == 3u);
+    assert(rt_thread_count == 0u);
+    assert(task_manager_can_start());
+    assert_all_released();
+}
+
+static void test_partial_thread_start_failure_joins_started_prefix_and_detaches_suffix(void)
+{
+    reset_fixture();
+    rt_thread_start_fail_at = 3u;
+
+    assert(runtime_start() != RT_EOK);
+    assert(runtime_stats.last_error == STATUS_NOT_READY);
+    assert(rt_thread_init_calls == 7u);
+    assert(rt_thread_start_calls == 3u);
+    assert(rt_thread_count == 0u);
+    assert(task_manager_can_start());
+    assert_all_released();
+}
+
 static void test_successful_initialization_has_one_complete_release(void)
 {
     reset_fixture();
@@ -771,6 +833,9 @@ int main(void)
     test_partial_startup_cleanup_failure_blocks_restart_until_retry();
     test_imu_stop_failure_retains_later_startup_owners();
     test_algorithm_stop_failure_retains_output_and_ipc_owners();
+    test_cleanup_semaphore_init_failure_rolls_back_modules();
+    test_partial_tcb_init_failure_rolls_back_initialized_prefix();
+    test_partial_thread_start_failure_joins_started_prefix_and_detaches_suffix();
     test_successful_initialization_has_one_complete_release();
     puts("Runtime startup rollback fault matrix tests: PASS");
     return 0;

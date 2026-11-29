@@ -318,6 +318,13 @@ static int task_manager_rollback_start(int result)
 
     runtime_request_stop();
     task_manager_abort_start();
+    /* Preserve the first Runtime initialization error. If module initialization
+     * succeeded but RT-Thread semaphore/TCB/thread startup failed, publish a
+     * lifecycle error instead of leaving last_error at STATUS_OK. */
+    if (runtime_stats.last_error == STATUS_OK)
+    {
+        runtime_stats.last_error = STATUS_NOT_READY;
+    }
     shutdown_status = runtime_shutdown();
 
     /* A failed rollback is itself a startup failure: keep the caller from
