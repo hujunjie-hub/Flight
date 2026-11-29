@@ -36,9 +36,15 @@ that module's Stop and clear the bit only after Stop succeeds.
   and sensor-owner preparation. The current initialization owner observes the
   cancellation boundary and performs rollback; Runtime Service must not tear
   down an INITIALIZING generation concurrently.
-- Fail IMU Stop, an algorithm Stop, or RuntimeData Deinit during startup
+- Fail M7 guard Stop both before and after task join; fail DShot inhibit
+  before/post join and DShot Close; fail HIL radio reclaim. Verify the
+  corresponding output, peripheral, and IPC owners remain retained.
+- Fail IMU Stop, each algorithm Stop, or RuntimeData Deinit during startup
   rollback. The lifecycle remains STOPPING, Start remains rejected, and
   Runtime Service retries the same retained owner state.
+- Chain guard/inhibit, radio reclaim, IMU, algorithm, DShot Close, and
+  RuntimeData Deinit failures in one startup rollback. Verify retries advance
+  in owner order without releasing a later owner early, then restart cleanly.
 - Verify successful initialization reaches RUNNING only after the explicit
   Runtime Mark Running transition, and repeated Shutdown after STOPPED is
   idempotent.
