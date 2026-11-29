@@ -13,7 +13,7 @@ M2 语义在 `middleware/sensor/`，M3 调度/状态发布在 `middleware/model/
 
 - `middleware/model/ins/kf_gins/UPSTREAM_LOCK.json`、`MODIFICATIONS.md`、裁剪核心、QUAD_X4 adapter 和数据集工具仍在当前树；上游来源记录可见，但原 `tests/`、`spec/validation/` 和历史 golden evidence 已删除，当前 main 的数值回归状态为 `NOT_RUN`。
 - `sensor_imu.c`、`sensor_gnss.c`、`sensor_baro_mag.c` 通过 RT-Thread 原生设备接口读取样本；ADIS DMA descriptor 是驱动内部对象，不是公共 ICD 类型。
-- 当前 H723 配置使用 30 ms Baro/Mag 辅助观测最小间隔和 800 µs/5 ms M3 replay 默认预算；台架 `FLIGHT_M3_BENCH_ALL_AIDING` 不属于生产默认。
+- 当前 H723 配置使用 30 ms Baro/Mag 辅助观测最小间隔和 800 µs/5 ms M3 replay 默认预算；台架 `FLIGHT_M3_BENCH_ALL_AIDING` 不属于生产默认。注意：`task_sensor.c` 邻近注释仍残留旧的400 µs/5 ms、8%说法，当前编译宏默认值800 µs/5 ms才与实际配置一致；该源码注释漂移需单独清理。
 - 具体线程拆分见本文件 §8 和 07 §2.1.1；WCET、时间误差、融合准入和数据完整性均须用当前 main 的可复现测试重新验证。
 
 | 设备/输入 | 本地官方资料或用例 | 后续接入边界 |
@@ -1094,7 +1094,7 @@ Host/SIL先验证样本序号、时间戳、ring overflow、过期和断链行�
 
 QUAD_X4首版M3导航估计器采用**KF-GINS为算法基础的工程化适配实现**，实现名为`KF-GINS_QUAD`。不再把15-state ESKF作为首版默认实现，也不把原始KF-GINS桌面程序直接搬入MCU。
 
-上游设计输入固定为官方 https://github.com/i2Nav-WHU/KF-GINS commit `8291a93e49de513fe9d21f819500d39082ded611`。本轮在工程外读取gi_engine/insmech及头文件并记录Hash，来源见spec/validation/upstream_sources.json；不等于已导入packages或数值/目标验收通过。后续导入使用该不可变输入，保留GPL-3.0和修改清单，不跟随main。桌面动态分配/文件IO不进入H723。
+上游设计输入固定为官方 https://github.com/i2Nav-WHU/KF-GINS commit `8291a93e49de513fe9d21f819500d39082ded611`。当前 main 保留 `middleware/model/ins/kf_gins/UPSTREAM_LOCK.json`、`MODIFICATIONS.md`、裁剪核心与项目 adapter；上游锁/修改记录不等于当前数值回归或目标验收通过。原根 `spec/validation/upstream_sources.json` 已删除，不再作为当前来源记录入口。后续变更必须更新同目录锁与修改清单，保留 GPL-3.0；桌面动态分配/文件IO不进入H723。
 
 ### 1.2 首版适配范围
 
@@ -1310,7 +1310,7 @@ M3与M6之间的时序契约：
 
 ### 5.1 主传播与观测解耦
 
-IMU传播由1kHz有效IMU样本驱动，绝不等待GNSS、气压计或磁力计。GNSS约10Hz、气压计/磁力计约100Hz作为异步观测按`timestamp_sample_us`排序；DMA完成时间、解析完成时间和任务到达时间只用于测量处理延迟，不用于替代测量历元。
+IMU传播由1kHz有效IMU样本驱动，绝不等待GNSS、气压计或磁力计。GNSS接收机输出约10Hz；BMP585/BMM350传感器ODR约100Hz，均按`timestamp_sample_us`作为异步候选测量排序。当前 H723 非 bench-all-aiding 配置对 Baro/Mag 施加30ms最小准入间隔（每源最多约33.3Hz），MAG aiding 默认关闭；ODR不等于实际融合率。DMA完成时间、解析完成时间和任务到达时间只用于测量处理延迟，不用于替代测量历元。
 
 ### 5.2 固定滞后历史与观测日志
 
@@ -1329,9 +1329,9 @@ Checkpoint只在feedback/reset完成、δx=0的边界保存名义状态与完整
 5. 提交后fusion_revision递增，但正常观测修正不递增state_epoch。所有覆盖修正起点以后、由旧revision产生的checkpoint用generation下界O(1)失效；新checkpoint由P4后续每8ms重建。不能从未包含本次修正的旧checkpoint启动下一次replay。尚未重建足够历史时，拒绝需要无效checkpoint的新job并报告HISTORY_REBUILDING。
 6. 状态/P和checkpoint引用通过固定arena指针/版本交换提交，临界区仅交换小型元数据；不得在关中断临界区复制22×22矩阵或整个历史。失败原子性保留，P9不直接写活动状态。
 
-replay采用07定义的8%预算server和事前接纳：每5ms最多400µs、每个不可分数值工作单元≤60µs，job墙钟deadline=60ms。它不再无条件承诺“任何输入2×实时/20ms追赶”；接纳前按剩余server供给、checkpoint起点、日志数量和实测WCET上界证明可追到当前IMU。参考设计成本：每IMU重传播≤30µs，Baro/Mag每条≤60µs，GNSS P/V每条合计≤200µs，恢复/提交元数据≤100µs；这些均为目标预算，尚未板测。Profile在目标RTA/WCET未证明或持续拒绝导致能力不新鲜时，不得宣称位置自动模式可用。
+replay采用07定义的16%预算server和事前接纳：每5ms最多800µs、每个不可分数值工作单元≤60µs，job墙钟deadline=60ms。它不再无条件承诺“任何输入2×实时/20ms追赶”；接纳前按剩余server供给、checkpoint起点、日志数量和实测WCET上界证明可追到当前IMU。参考设计成本：每IMU重传播≤30µs，Baro/Mag每条≤60µs，GNSS P/V每条合计≤200µs，恢复/提交元数据≤100µs；这些均为目标预算，尚未板测。Profile在目标RTA/WCET未证明或持续拒绝导致能力不新鲜时，不得宣称位置自动模式可用。
 
-数值预算反例/接纳依据：在20ms入队age、最旧checkpoint额外8ms、60ms job窗口内，回放跨度≤88ms；按IMU最小间隔950µs最多93步，Baro/Mag最小间隔9ms各最多10条，GNSS最小间隔90ms最多1条，成本≤93×30+20×60+200+100=4290µs。扣一个5ms供给抖动窗口后，11×400=4400µs设计供给仍有110µs算术余量（尚非RTA供给证明）。真实arrival jitter、超限ODR、额外源、RTA干扰或更慢内核必须重新接纳/CR，不能套用此参考算式。逾期/日志满/无法追赶拒绝本观测并更新NavigationCapability/EstimatorHealth，不破坏活动惯导传播。
+数值预算反例/接纳依据：在20ms入队age、最旧checkpoint额外8ms、60ms job窗口内，回放跨度≤88ms；按IMU最小间隔950µs最多93步，Baro/Mag最小间隔9ms各最多10条，GNSS最小间隔90ms最多1条，成本≤93×30+20×60+200+100=4290µs。扣一个5ms供给抖动窗口后，11×800=8800µs设计供给相对4290µs估算成本有4510µs算术余量（尚非RTA供给证明）。真实arrival jitter、超限ODR、额外源、RTA干扰或更慢内核必须重新接纳/CR，不能套用此参考算式。逾期/日志满/无法追赶拒绝本观测并更新NavigationCapability/EstimatorHealth，不破坏活动惯导传播。
 
 首版区间内观测采用最近IMU端点量测时间量化，偏差≤550us；按该偏差及已验证运动上界向R加入时间误差。无保守运动界或加误差后不满足门控则拒绝；不在线拆分双子样，不修改原始Header.sample time。
 
@@ -1455,8 +1455,8 @@ GNSS恢复不得自动清除FMS failsafe、自动恢复旧任务或改变Authori
 
 ## 9. 首版实时与内存预算约束
 
-- IMU主传播目标1kHz；GNSS位置/速度更新目标10Hz；Baro/可选Mag更新目标100Hz。
-- M3主传播独立于异步观测任务；滤波观测和replay不得持有跨模块长锁；同一数值内核成本和资源接纳必须满足07，不以“平均10Hz”掩盖100Hz辅助观测。
+- IMU主传播目标1kHz；GNSS接收机输出目标约10Hz；BMP585/BMM350传感器ODR目标100Hz。当前非 bench-all-aiding 配置的 Baro/Mag 融合准入间隔为30ms，即每源最多约33.3Hz，且 H723 默认关闭 MAG aiding。
+- M3主传播独立于异步观测任务；滤波观测和replay不得持有跨模块长锁；同一数值内核成本和资源接纳必须满足07。传感器 ODR、任务 poll 周期和估计器实际融合率必须分别报告，不得把100Hz ODR写成100Hz融合。
 - 22×22 double协方差单矩阵约3.8KiB；矩阵/分解/临时workspace全部静态分配，M3活动与shadow固定工作区合计目标上限30KiB（DTCM独立active/shadow arena各15,360B=14,104B workspace+1,256B per-instance固定开销，禁止并发复用同一scratch，最终按linker map核验）。
 - 固定滞后历史按07号预算：256×32B IMU增量8KiB、24×2304B checkpoint 54KiB、64×320B观测日志20KiB、索引/版本/对齐6KiB，合计88KiB AXI SRAM。IMU delta slot采用6个float增量（24B）+dt_us（4B）+sequence（4B）；ring保存base_sample_time_us并由dt_us累积重建每个采样时刻。若真实结构sizeof超出预算，必须调整07号唯一内存表，不得静默超配。
 - M3主传播初始WCET预算按07号任务表；shadow replay采用分片调度，任何单次slice有明确预算；实际WCET、stack watermark和数值稳定性由目标构建/测试报告给出，不在设计文档中预先宣称通过。
