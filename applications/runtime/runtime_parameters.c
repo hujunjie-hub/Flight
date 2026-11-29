@@ -30,7 +30,7 @@ Status runtime_parameters_init(const ProductControllerConfigPayload *defaults)
 Status runtime_apply_controller_parameters(const ProductControllerConfigPayload *payload)
 {
     Status status;
-    if (!payload || !running)
+    if (!payload || !runtime_running())
     {
         return STATUS_NOT_READY;
     }
