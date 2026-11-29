@@ -20,6 +20,7 @@ rt_align(RT_ALIGN_SIZE) static uint8_t request_pool[RT_MQ_BUF_SIZE(sizeof(Operat
 rt_align(RT_ALIGN_SIZE) static uint8_t measurement_pool[RT_MQ_BUF_SIZE(sizeof(SensorMeasurement), RUNTIME_MEASUREMENT_CAPACITY)];
 static uint32_t event_sequence;
 static uint32_t event_authority, event_directive, event_permit;
+static bool runtime_data_initialized;
 #ifdef FLIGHT_LOGGER_ENABLE
 enum { LOG_EVENT_CAPACITY = 16 };
 static struct rt_messagequeue log_event_queue;
@@ -51,6 +52,9 @@ static int init_wakeup(struct rt_semaphore *event, const char *name)
 int runtime_data_init(uint64_t start_us)
 {
     int result;
+    if (runtime_data_initialized) {
+        return -RT_EBUSY;
+    }
     memset(&runtime_data, 0, sizeof(runtime_data));
     memset(&runtime_stats, 0, sizeof(runtime_stats));
     event_sequence = 0u;
@@ -98,6 +102,7 @@ int runtime_data_init(uint64_t start_us)
                                           sizeof(RuntimeEvent), sizeof(critical_pool),
                                           RT_IPC_FLAG_FIFO) == RT_EOK;
 #endif
+        runtime_data_initialized = true;
         return RT_EOK;
     }
 
@@ -114,6 +119,10 @@ detach_imu_event:
 
 void runtime_data_deinit(void)
 {
+    if (!runtime_data_initialized) {
+        return;
+    }
+    runtime_data_initialized = false;
 #ifdef FLIGHT_NOR_LOG_ENABLE
     if (critical_queue_ready)
     {
