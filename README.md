@@ -30,47 +30,72 @@ Flight 是面向多旋翼自主飞行的嵌入式飞控工程。当前唯一实�
 
 ### 2.1 软件分层
 
-Flight 不是把 M1～M7 串成一条简单流水线。应用任务负责调度和生命周期，M1～M7 负责业务功能，平台层负责操作系统与硬件访问。模块之间通过公共契约交换有时效、有来源和坐标语义的数据。
+Flight 采用**应用编排 → 飞控业务 → 项目平台服务 → RTOS 与设备驱动 → 板级硬件**的分层结构。上层表达飞行任务和控制逻辑，下层提供实时调度、公共服务和硬件访问；每层只通过约定接口使用下一层能力，不跨层访问私有实现。
 
 ```mermaid
 flowchart TB
-  subgraph APP["应用与任务编排 · applications/"]
-    T1["task_comm · 通信任务"]
-    T2["task_sensor · 传感器 / 导航 / 快环"]
-    T3["task_mission · FMS / Guidance"]
-    T4["task_mpc · MPC 外环"]
-    T5["task_actuator · 执行器守卫"]
-    T6["supervisor · logger · flash"]
-  end
-  subgraph CORE["飞控业务模块 · middleware/"]
-    M1["M1 Communication"]
-    M2["M2 Sensor Management"]
-    M3["M3 INS / Estimator"]
-    M4["M4 FMS / Vehicle Management"]
-    M5["M5 Guidance / Trajectory"]
-    M6["M6 Control"]
-    M7["M7 Actuator"]
-  end
-  subgraph PLATFORM["平台与设备层"]
-    RT["RT-Thread 5.3.0 / IPC / Scheduler"]
-    BSP["BSP / HAL / Native Device Framework / DMA / IRQ"]
-    SVC["Timebase / Storage / Watchdog / Diagnostics"]
-  end
-  subgraph HW["板载硬件"]
-    SENS["IMU / GNSS / Barometer / Magnetometer"]
-    LINK["RC / Telemetry / USB"]
-    ACT["DShot / ESC / Motors"]
-    MEM["microSD / W25Q64"]
-  end
-  APP --> CORE
-  CORE --> RT
-  RT --> BSP
-  BSP --> SVC
-  BSP --> HW
-  HOST["Host / SIL / HIL"] -. "仅仿真目标" .-> PLANT["PlantSimulationPort / FMT-SIM"]
+    APP["<b>01 · APPLICATION / 应用编排层</b><br/>固件入口与生命周期 · main.c / runtime<br/>任务管理 · task_manager<br/>实时任务 · comm / sensor / mission / mpc / actuator<br/>后台任务 · supervisor / logger / flash"]:::app
+
+    BIZ["<b>02 · FLIGHT BUSINESS / 飞控业务层</b><br/><b>输入与状态</b> · M1 Communication · M2 Sensor Management · M3 INS<br/><b>任务与运动</b> · M4 FMS · M5 Guidance · M6 Control<br/><b>输出与保护</b> · M7 Actuator"]:::business
+
+    SERVICES["<b>03 · PROJECT SERVICES / 项目平台服务层</b><br/>Time Service / Clock Sync · Parameter Store<br/>Health &amp; Sensor Integrity · Logging / Storage · Watchdog / Diagnostics"]:::services
+
+    ADAPTER["<b>04 · RTOS ADAPTER / 实时系统适配层</b><br/>Task · Event · Semaphore · Mutex · Timer · ISR Notify<br/>隔离 RT-Thread API，向应用和服务提供统一的实时操作接口"]:::adapter
+
+    KERNEL["<b>05 · RT-THREAD KERNEL &amp; DEVICE FRAMEWORK</b><br/>RT-Thread v5.3.0 · Scheduler · IPC · Timer<br/>I/O Device · Serial · SPI · I2C · PWM · MTD · MMC"]:::kernel
+
+    DRIVERS["<b>06 · PROJECT DRIVERS / 器件驱动层</b><br/>传感器 · ADIS16505 / UM982 / BMP585 / BMM350<br/>通信与执行器 · ELRS / Data Radio / DShot<br/>时间与存储 · TIM2 Timebase / W25Q64 / SDMMC<br/>基于 RT-Thread Device 与 STM32 HAL 实现"]:::drivers
+
+    BSP["<b>07 · BSP &amp; BOARD BINDING / 板级适配层</b><br/>Startup · Clock · MPU · Linker · Pinmux<br/>DMA · IRQ · Timer · Bus / Device Resource Ownership"]:::bsp
+
+    HARDWARE["<b>08 · PHYSICAL HARDWARE / 物理硬件层</b><br/>STM32H723ZGT6 · IMU / GNSS / Barometer / Magnetometer<br/>RC / Telemetry · ESC / Motors · NOR Flash / microSD"]:::hardware
+
+    APP -->|"调用业务接口"| BIZ
+    BIZ -->|"使用公共服务"| SERVICES
+    SERVICES -->|"实时能力适配"| ADAPTER
+    ADAPTER -->|"内核与设备 API"| KERNEL
+    KERNEL -->|"设备访问框架"| DRIVERS
+    DRIVERS -->|"板级资源绑定"| BSP
+    BSP -->|"连接与外设映射"| HARDWARE
+
+    classDef app fill:#EAF2FF,stroke:#527DB5,color:#183153,stroke-width:1.6px;
+    classDef business fill:#E8F4F1,stroke:#3D8B78,color:#174B40,stroke-width:1.6px;
+    classDef services fill:#F1ECFA,stroke:#8068AE,color:#3E315D,stroke-width:1.6px;
+    classDef adapter fill:#EEF2F6,stroke:#718096,color:#263445,stroke-width:1.4px;
+    classDef kernel fill:#E9EEF3,stroke:#64748B,color:#263445,stroke-width:1.4px;
+    classDef drivers fill:#FFF3E2,stroke:#C18A3B,color:#65451C,stroke-width:1.6px;
+    classDef bsp fill:#F1F3F5,stroke:#7B8794,color:#374151,stroke-width:1.4px;
+    classDef hardware fill:#E7EAEE,stroke:#596579,color:#263445,stroke-width:1.6px;
+    linkStyle default stroke:#7C8998,stroke-width:1.5px;
 ```
 
-图中分层表达的是职责与依赖边界，不表示 M1～M7 按编号依次调用。M1～M7 的实际数据关系见下一节。`PlantSimulationPort` 和 FMT-SIM 属于 Host/SIL/HIL 仿真边界，不是 H723 实机固件中的控制模块。
+**这张图表达的是依赖层次，不是任务执行时序，也不是 M1～M7 的串行调用链。** 各层的边界如下：
+
+| 层次 | 核心职责 | 主要代码位置 |
+|---|---|---|
+| 应用编排层 | 启动、生命周期、任务创建、跨任务数据协调 | `applications/` |
+| 飞控业务层 | 通信、传感器语义、导航、任务决策、制导、控制和输出守卫 | `middleware/` |
+| 项目平台服务层 | 时间、参数、健康、诊断、日志、存储和看门狗等横向能力 | `middleware/`、`sensor_device/`、`applications/tasks/` |
+| RTOS 适配层 | 将任务、事件、同步和定时能力封装为统一接口 | RTOS Adapter / 应用适配代码 |
+| 内核与设备框架层 | 线程调度、IPC、定时器和 RT-Thread 原生设备模型 | `rt-thread/`、`libraries/HAL_Drivers/` |
+| 器件驱动层 | 器件寄存器、总线事务、DMA 采集和输出波形 | `sensor_device/` |
+| 板级适配层 | 芯片启动、时钟、引脚、DMA、IRQ 和外设资源唯一绑定 | `board/` |
+| 物理硬件层 | MCU、传感器、通信设备、ESC、电机和存储器 | QUAD_X4 板卡 |
+
+**应用任务与业务模块不是一一对应关系。** 当前主要调度关系是：
+
+| 应用任务 | 主要承载的业务 |
+|---|---|
+| `task_comm` | M1 通信接入，并调度 RC、数传、地面站及慢速传感器输入 |
+| `task_sensor` | M2 样本处理、M3 导航更新，以及 M6 高频控制快环 |
+| `task_mission` | M4 FMS 决策与 M5 Guidance 更新 |
+| `task_mpc` | M6 MPC 外环独立求解 |
+| `task_actuator` | M7 输出守卫、执行器提交与回执处理 |
+| `supervisor / logger / flash` | 系统健康监控、日志和存储后台工作 |
+
+**横向公共契约：** `middleware/contracts/` 定义公共 Port、Message、Product Contract 和数据 ABI，约束应用层、M1～M7 与平台服务之间的数据语义，包括来源、坐标系、时间戳、Epoch 和 TTL。它是跨层接口约束，不是一个额外的业务模块或运行时任务。
+
+**仿真边界：** `middleware/model/plant/` 中的 PlantSimulationPort 与 FMT-SIM 只用于 Host / SIL / HIL 构建。真实 H723 固件使用板载传感器、M3 导航和 M6 控制链路，不把仿真 Plant 接入实机飞行路径。
 
 ### 2.2 七大业务模块
 
