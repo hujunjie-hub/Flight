@@ -140,6 +140,7 @@ static void rollback_failed_initialization(void)
 {
     assert(runtime_initialize() != RT_EOK);
     assert(!runtime_running());
+    assert(runtime_stats.last_error != STATUS_OK);
     assert(runtime_shutdown() == STATUS_OK);
     assert(!runtime_shutdown_pending());
     assert_all_released();

@@ -256,9 +256,13 @@ int runtime_initialize(void)
     initialized_modules = 0u;
     rt_hw_interrupt_enable(level);
 
-    if (clock_read(&clock))
     {
-        goto stop_runtime;
+        const Status status = clock_read(&clock);
+        if (status != STATUS_OK)
+        {
+            runtime_stats.last_error = status;
+            goto stop_runtime;
+        }
     }
     CHECK_START_CANCELLED();
     load_bench_config(&config);
@@ -266,6 +270,7 @@ int runtime_initialize(void)
     if (!config.provisional || config.actuator.payload.output_policy_id != FLIGHT_OUTPUT_POLICY_ID ||
         config.fms.payload.output_policy_id != FLIGHT_OUTPUT_POLICY_ID)
     {
+        runtime_stats.last_error = STATUS_PROFILE_MISMATCH;
         goto stop_runtime;
     }
     /* The parameter catalog is part of the runtime contract, not a bench
