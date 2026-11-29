@@ -48,6 +48,7 @@ bool runtime_bench_inhibit_active(void) { return false; }
 
 Status actuator_stop(void) { ++guard_stop_calls; return STATUS_OK; }
 Status actuator_device_inhibit_checked(void) { ++inhibit_calls; return STATUS_OK; }
+void actuator_device_inhibit(void) { ++inhibit_calls; }
 Status actuator_guard_ground_stop(const GroundStopCertificate *certificate, uint64_t now_us)
 {
     (void)certificate; (void)now_us; return STATUS_OK;
