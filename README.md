@@ -306,7 +306,7 @@ FMS、INS、CONTROL、PLANT 的概念对应关系：
 scons -Q -j8
 ```
 
-<strong>当前仓库快照尚不能据此宣称 clean build 成功。</strong> 当前 `main` 存在以下构建接入不一致：
+**当前仓库快照尚不能据此宣称 clean build 成功。** 当前 `main` 存在以下构建接入不一致：
 
 1. `SConstruct` 导入 `tools.check_rtt_package_tree`，但仓库当前没有顶层 `tools/` 目录及该模块。
 2. 顶层 `SConscript` 无条件引用 `packages/SConscript`，但当前仓库没有顶层 `packages/` 目录。
