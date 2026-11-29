@@ -705,6 +705,7 @@ static void test_partial_startup_cleanup_failure_blocks_restart_until_retry(void
     assert(!runtime_shutdown_pending());
     assert_all_released();
 
+    fail_at = STEP_NONE;
     assert(runtime_start() == RT_EOK);
     assert(runtime_stop() == STATUS_OK);
 }
@@ -725,6 +726,10 @@ static void test_imu_stop_failure_retains_later_startup_owners(void)
 
     assert(runtime_service() == STATUS_OK);
     assert_all_released();
+
+    fail_at = STEP_NONE;
+    assert(runtime_start() == RT_EOK);
+    assert(runtime_stop() == STATUS_OK);
 }
 
 static void test_algorithm_stop_failure_retains_output_and_ipc_owners(void)
@@ -742,6 +747,10 @@ static void test_algorithm_stop_failure_retains_output_and_ipc_owners(void)
 
     assert(runtime_service() == STATUS_OK);
     assert_all_released();
+
+    fail_at = STEP_NONE;
+    assert(runtime_start() == RT_EOK);
+    assert(runtime_stop() == STATUS_OK);
 }
 
 static void test_successful_initialization_has_one_complete_release(void)
