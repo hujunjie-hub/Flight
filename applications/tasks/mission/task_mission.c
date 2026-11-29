@@ -121,8 +121,14 @@ static void task_mission_step(void) {
   if(count) input.presence_mask|=FMS_INPUT_HAS_REQUEST;
   if(have_op) input.presence_mask|=FMS_INPUT_HAS_OPERATOR;
   if(input.mission_candidate) input.presence_mask|=FMS_INPUT_HAS_MISSION_CANDIDATE;
-  input.evaluation_time_us=now;
-  runtime_stats.planning_status=fms_policy_update(&input,&fms_output); runtime_stats.planning_updates++;
+  input.evaluation_time_us = now;
+
+  /* FMS output is a persistent workspace to keep the large aggregate off the
+   * mission thread stack. Clear it before every call so a failed policy update
+   * cannot leak the previous cycle's directive, permit or authority snapshot. */
+  memset(&fms_output, 0, sizeof(fms_output));
+  runtime_stats.planning_status = fms_policy_update(&input, &fms_output);
+  runtime_stats.planning_updates++;
   /* Revoke/renew directly before doing any more planning work. */
   if(!runtime_stats.planning_status) (void)actuator_update_permit(&fms_output.actuation_permit,runtime_now_us());
   if (input.mission_candidate) runtime_data_release_mission();
