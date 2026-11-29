@@ -76,6 +76,12 @@ Status actuator_get_commit_receipt(ActuatorCommitReceipt *receipt)
 }
 void watchdog_keepalive(void) { ++watchdog_calls; }
 
+rt_tick_t rt_tick_get(void) { return 0u; }
+rt_tick_t rt_tick_from_millisecond(rt_int32_t milliseconds)
+{
+    return (rt_tick_t)milliseconds;
+}
+
 rt_err_t rt_thread_delay_until(rt_tick_t *tick, rt_tick_t inc_tick)
 {
     (void)tick; (void)inc_tick;
