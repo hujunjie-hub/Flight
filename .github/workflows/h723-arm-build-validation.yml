@@ -1,0 +1,94 @@
+name: H723 ARM cross-build validation
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.config'
+      - 'SConstruct'
+      - 'SConscript'
+      - 'rtconfig.py'
+      - 'rtconfig.h'
+      - 'rt-thread/**'
+      - 'board/**'
+      - 'libraries/**'
+      - 'middleware/**'
+      - 'sensor_device/**'
+      - 'applications/**'
+      - 'build_support/**'
+      - 'tools/bootstrap_rtt_packages.py'
+      - 'tools/check_rtt_package_tree.py'
+      - 'tests/build/**'
+      - '.github/workflows/h723-arm-build-validation.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - '.config'
+      - 'SConstruct'
+      - 'SConscript'
+      - 'rtconfig.py'
+      - 'rtconfig.h'
+      - 'rt-thread/**'
+      - 'board/**'
+      - 'libraries/**'
+      - 'middleware/**'
+      - 'sensor_device/**'
+      - 'applications/**'
+      - 'build_support/**'
+      - 'tools/bootstrap_rtt_packages.py'
+      - 'tools/check_rtt_package_tree.py'
+      - 'tests/build/**'
+      - '.github/workflows/h723-arm-build-validation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  h723-arm-cross-build:
+    name: Locked RT-Thread 5.3.0 / Cortex-M7 build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    steps:
+      - name: Check out Flight
+        uses: actions/checkout@v4
+
+      - name: Install GNU Arm Embedded toolchain and SCons
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi scons
+
+      - name: Test package lock guard
+        run: python3 -m unittest discover -s tests/build -p 'test_*.py'
+
+      - name: Install locked RT-Thread packages
+        run: python3 tools/bootstrap_rtt_packages.py
+
+      - name: Verify package revisions and generated SCons tree
+        run: python3 tools/check_rtt_package_tree.py --root .
+
+      - name: Build Cortex-M7 firmware
+        env:
+          RTT_ROOT: rt-thread
+          RTT_BUILD: release
+        run: scons -Q -j2
+
+      - name: Verify firmware outputs
+        run: |
+          test -s Flight.elf
+          test -s Flight.bin
+          test -s Flight.map
+          arm-none-eabi-size Flight.elf
+
+      - name: Upload H723 cross-build artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flight-h723-arm-build
+          path: |
+            Flight.elf
+            Flight.bin
+            Flight.map
+          if-no-files-found: warn
