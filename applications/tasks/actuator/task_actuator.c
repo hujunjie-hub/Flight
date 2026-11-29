@@ -27,8 +27,8 @@ static void task_actuator_step(void)
         runtime_stats.deadline_misses++;
         runtime_stats.last_error = guard_status != STATUS_OK ? guard_status :
             (inhibit_status != STATUS_OK ? inhibit_status : STATUS_DEADLINE_MISSED);
-        runtime_data_record_event(SOURCE_PLATFORM, 0u, 6u, 3u, runtime_now_us());
         runtime_request_stop();
+        runtime_data_record_event(SOURCE_PLATFORM, 0u, 6u, 3u, runtime_now_us());
         return;
     }
 
