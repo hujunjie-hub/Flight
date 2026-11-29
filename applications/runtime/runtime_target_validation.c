@@ -6,7 +6,7 @@
  */
 #include <stdlib.h>
 #include <rtthread.h>
-#include <stm32h7xx.h>
+#include <stm32h723xx.h>
 #include "runtime.h"
 #include "runtime_internal.h"
 
