@@ -30,7 +30,7 @@ static bool calibration_flag(const char *name)
 static float calibration_scale(const char *name)
 {
     const float value = calibration_value(name);
-    return isfinite(value) && fabsf(value) > 1.0e-6f ? value : 1.0f;
+    return isfinite(value) && value > 1.0e-6f ? value : 1.0f;
 }
 
 static void store_calibration_value(const char *name, float value)
