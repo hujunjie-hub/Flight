@@ -47,3 +47,17 @@ build_and_run_telemetry_ownership() {
 }
 
 build_and_run_telemetry_ownership
+
+build_and_run_task_owner_fail_closed() {
+    cc -std=c99 -Wall -Wextra -Werror \
+        -I"$ROOT/tests/runtime/task_safety_stubs" \
+        -I"$ROOT/tests/runtime/stubs" \
+        -I"$ROOT/applications/tasks" \
+        "$ROOT/applications/tasks/actuator/task_actuator.c" \
+        "$ROOT/applications/tasks/supervisor/task_supervisor.c" \
+        "$ROOT/tests/runtime/test_task_owner_fail_closed.c" \
+        -o "$BUILD_DIR/task_owner_fail_closed"
+    "$BUILD_DIR/task_owner_fail_closed"
+}
+
+build_and_run_task_owner_fail_closed

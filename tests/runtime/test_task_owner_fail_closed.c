@@ -1,0 +1,169 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "task_config.h"
+#include "runtime_internal.h"
+
+RuntimeData runtime_data;
+RuntimeStats runtime_stats;
+
+static unsigned unexpected_exit;
+static unsigned running;
+static unsigned guard_stop_calls;
+static unsigned inhibit_calls;
+static unsigned runtime_stop_calls;
+static unsigned event_calls;
+static unsigned watchdog_calls;
+static unsigned frame_boundary_calls;
+static unsigned apply_calls;
+static unsigned poll_calls;
+static unsigned capability_calls;
+static unsigned receipt_calls;
+static unsigned delay_calls;
+static uint64_t heartbeats[RUNTIME_OWNER_COUNT];
+static uint64_t fake_now_us = 1000000u;
+
+uint64_t runtime_now_us(void) { return fake_now_us; }
+int runtime_running(void) { return (int)running; }
+void runtime_request_stop(void) { ++runtime_stop_calls; running = 0u; }
+int task_manager_unexpected_exit(void) { return (int)unexpected_exit; }
+void runtime_data_mark_heartbeat(RuntimeOwner owner, uint64_t now)
+{
+    heartbeats[owner] = now;
+}
+uint64_t runtime_data_get_heartbeat(RuntimeOwner owner)
+{
+    return heartbeats[owner];
+}
+int runtime_data_lock(rt_int32_t wait) { (void)wait; return 1; }
+void runtime_data_unlock(void) {}
+void runtime_data_record_event(unsigned source, unsigned ns, unsigned reason,
+                               unsigned severity, uint64_t now)
+{
+    (void)source; (void)ns; (void)reason; (void)severity; (void)now;
+    ++event_calls;
+}
+bool runtime_bench_inhibit_active(void) { return false; }
+
+Status actuator_stop(void) { ++guard_stop_calls; return STATUS_OK; }
+Status actuator_device_inhibit_checked(void) { ++inhibit_calls; return STATUS_OK; }
+Status actuator_guard_ground_stop(const GroundStopCertificate *certificate, uint64_t now_us)
+{
+    (void)certificate; (void)now_us; return STATUS_OK;
+}
+Status actuator_apply(const ActuatorDemand *demand, const ActuationPermit *permit,
+                      ActuatorStatus *status)
+{
+    (void)demand; (void)permit; (void)status; ++apply_calls; return STATUS_OK;
+}
+Status actuator_guard_frame_boundary(uint64_t now_us)
+{
+    (void)now_us; ++frame_boundary_calls; return STATUS_OK;
+}
+Status actuator_poll(uint64_t now_us, ActuatorStatus *status)
+{
+    (void)now_us; (void)status; ++poll_calls; return STATUS_OK;
+}
+Status actuator_get_capability(ActuatorCapability *capability)
+{
+    (void)capability; ++capability_calls; return STATUS_OK;
+}
+Status actuator_get_commit_receipt(ActuatorCommitReceipt *receipt)
+{
+    (void)receipt; ++receipt_calls; return STATUS_OK;
+}
+void watchdog_keepalive(void) { ++watchdog_calls; }
+
+rt_err_t rt_thread_delay_until(rt_tick_t *tick, rt_tick_t inc_tick)
+{
+    (void)tick; (void)inc_tick;
+    ++delay_calls;
+    running = 0u;
+    return RT_EOK;
+}
+rt_err_t rt_thread_mdelay(rt_int32_t milliseconds)
+{
+    (void)milliseconds;
+    ++delay_calls;
+    running = 0u;
+    return RT_EOK;
+}
+
+static void reset_state(void)
+{
+    memset(&runtime_data, 0, sizeof(runtime_data));
+    memset(&runtime_stats, 0, sizeof(runtime_stats));
+    memset(heartbeats, 0, sizeof(heartbeats));
+    unexpected_exit = 0u;
+    running = 1u;
+    guard_stop_calls = 0u;
+    inhibit_calls = 0u;
+    runtime_stop_calls = 0u;
+    event_calls = 0u;
+    watchdog_calls = 0u;
+    frame_boundary_calls = 0u;
+    apply_calls = 0u;
+    poll_calls = 0u;
+    capability_calls = 0u;
+    receipt_calls = 0u;
+    delay_calls = 0u;
+}
+
+static void test_actuator_owner_fails_closed_on_unexpected_exit(void)
+{
+    reset_state();
+    unexpected_exit = 1u;
+
+    task_actuator.entry(NULL);
+
+    assert(guard_stop_calls == 1u);
+    assert(inhibit_calls == 1u);
+    assert(runtime_stop_calls == 1u);
+    assert(event_calls == 1u);
+    assert(runtime_stats.deadline_misses == 1u);
+    assert(runtime_stats.last_error == STATUS_DEADLINE_MISSED);
+    assert(frame_boundary_calls == 0u && apply_calls == 0u);
+    assert(poll_calls == 0u && capability_calls == 0u && receipt_calls == 0u);
+    assert(watchdog_calls == 0u);
+}
+
+static void test_supervisor_is_fallback_if_actuator_owner_exits(void)
+{
+    reset_state();
+    unexpected_exit = 1u;
+
+    task_supervisor.entry(NULL);
+
+    assert(guard_stop_calls == 1u);
+    assert(inhibit_calls == 1u);
+    assert(runtime_stop_calls == 1u);
+    assert(event_calls == 1u);
+    assert(runtime_stats.deadline_misses == 1u);
+    assert(runtime_stats.last_error == STATUS_DEADLINE_MISSED);
+    assert(watchdog_calls == 0u);
+}
+
+static void test_normal_operation_does_not_trip_unexpected_exit_path(void)
+{
+    reset_state();
+    for (unsigned i = 0; i < RUNTIME_OWNER_COUNT; ++i)
+        heartbeats[i] = fake_now_us;
+
+    task_supervisor.entry(NULL);
+
+    assert(guard_stop_calls == 0u);
+    assert(inhibit_calls == 0u);
+    assert(runtime_stop_calls == 0u);
+    assert(event_calls == 0u);
+    assert(watchdog_calls == 1u);
+}
+
+int main(void)
+{
+    test_actuator_owner_fails_closed_on_unexpected_exit();
+    test_supervisor_is_fallback_if_actuator_owner_exits();
+    test_normal_operation_does_not_trip_unexpected_exit_path();
+    puts("task owner fail-closed tests: PASS");
+    return 0;
+}
