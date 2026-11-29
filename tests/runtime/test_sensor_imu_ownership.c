@@ -15,7 +15,7 @@ rt_device_t rt_device_find(const char *name)
     assert(strcmp(name, IMU_DEVICE_NAME) == 0);
     return &device;
 }
-rt_err_t rt_device_open(rt_device_t dev, rt_uint16_t flags)
+rt_err_t rt_device_open(rt_device_t dev, int flags)
 {
     assert(dev == &device && flags == RT_DEVICE_OFLAG_RDONLY);
     device_open = 1u;
@@ -42,11 +42,11 @@ rt_err_t rt_device_set_rx_indicate(rt_device_t dev, rt_device_rx_indicate_t call
 }
 rt_err_t rt_device_control(rt_device_t dev, int command, void *argument)
 { (void)dev; (void)command; (void)argument; return RT_EOK; }
-rt_ssize_t rt_device_read(rt_device_t dev, rt_off_t pos, void *buffer, rt_size_t size)
+rt_ssize_t rt_device_read(rt_device_t dev, int pos, void *buffer, size_t size)
 { (void)dev; (void)pos; (void)buffer; (void)size; return 0; }
-rt_ssize_t rt_device_write(rt_device_t dev, rt_off_t pos, const void *buffer, rt_size_t size)
+rt_ssize_t rt_device_write(rt_device_t dev, int pos, const void *buffer, size_t size)
 { (void)dev; (void)pos; (void)buffer; (void)size; return 0; }
-rt_err_t rt_device_register(rt_device_t dev, const char *name, rt_uint16_t flags)
+rt_err_t rt_device_register(rt_device_t dev, const char *name, int flags)
 { (void)dev; (void)name; (void)flags; return RT_EOK; }
 rt_err_t rt_device_set_tx_complete(rt_device_t dev, rt_device_tx_complete_t callback)
 { (void)dev; (void)callback; return RT_EOK; }
