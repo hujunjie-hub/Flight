@@ -56,7 +56,8 @@ si_status_t si_init(si_manager_t *manager, const si_config_t *config) {
     }
     if ((config->suspect_after_rejects == 0u) ||
         (config->isolate_after_rejects < config->suspect_after_rejects) ||
-        (config->probation_after_accepts == 0u) || !(config->timeout_us > 0u)) {
+        (config->probation_after_accepts == 0u) || (config->isolate_window_us == 0u) ||
+        (config->timeout_us == 0u) || (config->probation_min_us == 0u)) {
         return SI_ERR_ARGUMENT;
     }
     memset(manager, 0, sizeof(*manager));
@@ -96,7 +97,11 @@ volatile int32_t si_iso_reason[8];
 
 si_status_t si_set_soft_isolation_allowed(si_manager_t *manager, uint32_t source_id,
                                          bool allowed) {
-    si_source_t *source = find_source(manager, source_id);
+    si_source_t *source;
+    if (manager == NULL) {
+        return SI_ERR_ARGUMENT;
+    }
+    source = find_source(manager, source_id);
     if (source == NULL) {
         return SI_ERR_UNKNOWN_SOURCE;
     }
@@ -351,6 +356,9 @@ bool si_has_redundancy(const si_manager_t *manager, uint32_t source_id) {
 
 si_status_t si_report_m2_result(si_manager_t *manager, uint32_t source_id, si_m2_result_t result,
                                 uint64_t now_us) {
+    if (manager == NULL) {
+        return SI_ERR_ARGUMENT;
+    }
     switch (result) {
     case SI_M2_OK:
         return si_report(manager, source_id, SI_EVIDENCE_SAMPLE_ACCEPTED, now_us);
