@@ -56,8 +56,7 @@ si_status_t si_init(si_manager_t *manager, const si_config_t *config) {
     }
     if ((config->suspect_after_rejects == 0u) ||
         (config->isolate_after_rejects < config->suspect_after_rejects) ||
-        (config->probation_after_accepts == 0u) || (config->isolate_window_us == 0u) ||
-        (config->timeout_us == 0u) || (config->probation_min_us == 0u)) {
+        (config->probation_after_accepts == 0u) || !(config->timeout_us > 0u)) {
         return SI_ERR_ARGUMENT;
     }
     memset(manager, 0, sizeof(*manager));
