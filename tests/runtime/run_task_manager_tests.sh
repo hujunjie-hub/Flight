@@ -61,3 +61,15 @@ build_and_run_task_owner_fail_closed() {
 }
 
 build_and_run_task_owner_fail_closed
+
+build_and_run_runtime_service() {
+    cc -std=c99 -Wall -Wextra -Werror \
+        -I"$ROOT/tests/runtime/stubs" \
+        -I"$ROOT/applications/runtime" \
+        "$ROOT/applications/runtime/runtime_service.c" \
+        "$ROOT/tests/runtime/test_runtime_service.c" \
+        -o "$BUILD_DIR/runtime_service"
+    "$BUILD_DIR/runtime_service"
+}
+
+build_and_run_runtime_service

@@ -381,6 +381,16 @@ stop_runtime:
 
 int runtime_running(void) { return running; }
 
+int runtime_shutdown_pending(void)
+{
+    int pending;
+    rt_base_t level = rt_hw_interrupt_disable();
+
+    pending = runtime_lifecycle == RUNTIME_LIFECYCLE_STOPPING;
+    rt_hw_interrupt_enable(level);
+    return pending;
+}
+
 int runtime_prepare_start(void)
 {
     rt_base_t level = rt_hw_interrupt_disable();

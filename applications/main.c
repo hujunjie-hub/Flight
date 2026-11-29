@@ -21,9 +21,15 @@ int main(void)
     if (runtime_start() != RT_EOK)
         LOG_E("Flight runtime initialization failed; output inhibited.");
 #endif
-    /* The application tasks own periodic work after startup. */
+    /* The main thread is the non-owner shutdown coordinator. If a managed
+     * task requests stop, Task Manager rejects self-join and leaves Runtime in
+     * STOPPING; this thread retries teardown after that task has returned.
+     * It also retries any resource Close/Detach that failed during rollback. */
     while (1)
     {
+#ifdef FLIGHT_RUNTIME_ENABLE
+        (void)runtime_service();
+#endif
         rt_thread_mdelay(1000);
     }
 

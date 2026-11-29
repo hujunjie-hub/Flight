@@ -7,9 +7,12 @@ extern "C" {
 #endif
 /* Starts the modules and the statically configured RT-Thread tasks. */
 int runtime_start(void);
-/* Requests a fail-closed stop. May be retried from a non-ISR, non-owner
- * context after STATUS_NOT_READY / STATUS_NOT_PERMITTED. */
+/* Requests a fail-closed stop. May be called by a Runtime task; completion
+ * is then deferred to the main-thread service owner. */
 Status runtime_stop(void);
+/* Main-thread coordinator: retries teardown only while lifecycle is STOPPING.
+ * It is a no-op while RUNNING or STOPPED and never starts/stops a flight by itself. */
+Status runtime_service(void);
 
 /* These entry points copy typed input into bounded mailboxes. Only a trusted
  * protocol adapter may call them; they do not grant authority or ARM. */

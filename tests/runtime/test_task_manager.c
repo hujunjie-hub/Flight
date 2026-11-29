@@ -349,10 +349,15 @@ static void test_owner_cannot_join_itself(void)
     assert(runtime_start() == RT_EOK);
     runtime_request_stop();
     self_thread = threads[0];
-    assert(task_manager_stop() == STATUS_NOT_PERMITTED);
+
+    /* A task may request fail-closed shutdown, but the Runtime must retain all
+     * owners when Task Manager rejects self-join. The main-thread service then
+     * retries the same shutdown transaction from a non-owner context. */
+    assert(runtime_shutdown() == STATUS_NOT_PERMITTED);
     assert(cleanup_calls == 0u && cleanup_sem_detaches == 0u);
     self_thread = RT_NULL;
-    assert(task_manager_stop() == STATUS_OK);
+    assert(runtime_shutdown() == STATUS_OK);
+    assert(task_manager_can_start());
 }
 
 static void test_detach_failure_is_retryable(void)

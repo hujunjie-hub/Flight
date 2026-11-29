@@ -111,6 +111,7 @@ int runtime_mark_running(void);
 int runtime_initialize(void);
 void runtime_request_stop(void);
 Status runtime_shutdown(void);
+int runtime_shutdown_pending(void);
 int runtime_running(void);
 int task_manager_can_start(void);
 int task_manager_unexpected_exit(void);
