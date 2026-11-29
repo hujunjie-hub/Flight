@@ -104,8 +104,6 @@ static int task_manager_mark_running(void)
 static void task_thread_cleanup(struct rt_thread *thread)
 {
     unsigned i;
-    rt_base_t level;
-
     if (!thread)
     {
         return;
@@ -114,7 +112,7 @@ static void task_thread_cleanup(struct rt_thread *thread)
     /* A cleanup acknowledgement belongs to one exact TCB. Ignore unknown or
      * duplicate callbacks: an aggregate counter alone could let one repeated
      * callback satisfy the join while another task still owns shared data. */
-    level = rt_enter_critical();
+    rt_enter_critical();
     for (i = 0; i < TASK_COUNT; ++i)
     {
         if (thread == &g_threads[i])
