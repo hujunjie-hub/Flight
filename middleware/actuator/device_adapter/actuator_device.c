@@ -16,33 +16,58 @@ Status actuator_device_start(void)
         return STATUS_NOT_READY;
     }
     dshot = device;
-    actuator_device_inhibit();
+    if (actuator_device_inhibit_checked() != STATUS_OK ||
+        actuator_device_faults() == UINT32_MAX)
+    {
+        /* Keep ownership of the opened device so shutdown can retry STOP/CLOSE.
+         * A missing stats snapshot must not be interpreted as zero driver faults. */
+        return STATUS_NOT_READY;
+    }
     return STATUS_OK;
 }
 
-void actuator_device_close(void)
+Status actuator_device_close(void)
 {
-    if (dshot)
+    if (!dshot)
     {
-        (void)rt_device_close(dshot);
-        dshot = NULL;
+        pending_apply = 0u;
+        return STATUS_OK;
     }
+
+    if (actuator_device_inhibit_checked() != STATUS_OK)
+    {
+        return STATUS_NOT_READY;
+    }
+    if (rt_device_close(dshot) != RT_EOK)
+    {
+        return STATUS_NOT_READY;
+    }
+
+    dshot = NULL;
     pending_apply = 0u;
+    return STATUS_OK;
+}
+
+Status actuator_device_inhibit_checked(void)
+{
+    if (!dshot)
+    {
+        return STATUS_OK;
+    }
+    return rt_device_control(dshot, DSHOT_CTRL_STOP, NULL) == RT_EOK
+        ? STATUS_OK : STATUS_NOT_READY;
 }
 
 void actuator_device_inhibit(void)
 {
-    if (dshot)
-    {
-        (void)rt_device_control(dshot, DSHOT_CTRL_STOP, NULL);
-    }
+    (void)actuator_device_inhibit_checked();
 }
 
 uint32_t actuator_device_faults(void)
 {
     struct dshot_stats stats;
     return dshot && rt_device_control(dshot, DSHOT_CTRL_GET_STATS, &stats) == RT_EOK ?
-           stats.faults : 0u;
+           stats.faults : UINT32_MAX;
 }
 
 Status actuator_device_commit(const uint16_t commands[4], uint64_t *actual_apply_us)

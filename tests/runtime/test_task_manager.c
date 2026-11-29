@@ -1,0 +1,319 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "task_config.h"
+#include "runtime_internal.h"
+
+RuntimeData runtime_data;
+
+static struct rt_thread *threads[16];
+static unsigned thread_count;
+static unsigned startup_calls;
+static unsigned detach_calls;
+static unsigned cleanup_calls;
+static unsigned cleanup_sem_detaches;
+static unsigned fail_start_at;
+static unsigned fail_detach_at;
+static unsigned timeout_once;
+static unsigned fail_sem_init;
+static unsigned fail_runtime_init;
+static unsigned critical_depth;
+static unsigned fake_tick;
+static int running;
+static rt_thread_t self_thread;
+static unsigned shutdown_calls;
+static Status shutdown_result;
+
+#if defined(FLIGHT_SIM_LINK)
+#define BASE_TASK_COUNT 7u
+#elif defined(FLIGHT_HOST_TEST)
+#define BASE_TASK_COUNT 6u
+#else
+#define BASE_TASK_COUNT 8u
+#endif
+#if defined(FLIGHT_LOGGER_ENABLE)
+#define LOGGER_TASK_COUNT 1u
+#else
+#define LOGGER_TASK_COUNT 0u
+#endif
+#if defined(FLIGHT_NOR_LOG_ENABLE)
+#define FLASH_TASK_COUNT 1u
+#else
+#define FLASH_TASK_COUNT 0u
+#endif
+#define EXPECTED_TASK_COUNT (BASE_TASK_COUNT + LOGGER_TASK_COUNT + FLASH_TASK_COUNT)
+
+static void dummy_entry(void *parameter) { (void)parameter; }
+
+#define DEFINE_TASK(symbol, label, prio) \
+    static rt_uint8_t symbol##_stack[32]; \
+    const TaskDescriptor symbol = {label, dummy_entry, symbol##_stack, \
+                                   sizeof(symbol##_stack), prio}
+
+DEFINE_TASK(task_sensor, "sensor", 6u);
+DEFINE_TASK(task_mission, "mission", 12u);
+DEFINE_TASK(task_mpc, "mpc", 13u);
+DEFINE_TASK(task_actuator, "actuator", 6u);
+DEFINE_TASK(task_sim, "sim", 17u);
+DEFINE_TASK(task_communication, "telemetry", 18u);
+DEFINE_TASK(task_barometer, "baro", 10u);
+DEFINE_TASK(task_magnetometer, "mag", 10u);
+DEFINE_TASK(task_supervisor, "supervisor", 20u);
+DEFINE_TASK(task_logger, "logger", 24u);
+DEFINE_TASK(task_flash, "flash", 25u);
+
+int runtime_running(void)
+{
+    return running;
+}
+
+int runtime_initialize(void)
+{
+    running = 1;
+    thread_count = 0u;
+    startup_calls = 0u;
+    detach_calls = 0u;
+    cleanup_calls = 0u;
+    cleanup_sem_detaches = 0u;
+    critical_depth = 0u;
+    fake_tick = 0u;
+    memset(threads, 0, sizeof(threads));
+    runtime_data.imu_event.initialized = 1;
+    runtime_data.plan_event.initialized = 1;
+    runtime_data.imu_event.count = 0u;
+    runtime_data.plan_event.count = 0u;
+    if (fail_runtime_init)
+    {
+        running = 0;
+        return -1;
+    }
+    return RT_EOK;
+}
+
+void runtime_request_stop(void)
+{
+    running = 0;
+}
+
+void runtime_shutdown(void)
+{
+    ++shutdown_calls;
+    runtime_request_stop();
+    shutdown_result = task_manager_stop();
+}
+
+rt_err_t rt_sem_init(struct rt_semaphore *sem, const char *name,
+                     unsigned value, unsigned flag)
+{
+    (void)flag;
+    if (fail_sem_init)
+    {
+        return -1;
+    }
+    sem->name = name;
+    sem->count = value;
+    sem->initialized = 1;
+    return RT_EOK;
+}
+
+rt_err_t rt_sem_release(struct rt_semaphore *sem)
+{
+    if (!sem || !sem->initialized)
+    {
+        return -1;
+    }
+    ++sem->count;
+    return RT_EOK;
+}
+
+static void process_deferred_cleanup(void)
+{
+    unsigned i;
+    for (i = 0; i < thread_count; ++i)
+    {
+        struct rt_thread *thread = threads[i];
+        if (thread && !thread->cleanup_done &&
+            (thread->detached || (thread->started && !running)))
+        {
+            thread->cleanup_done = 1;
+            ++cleanup_calls;
+            if (thread->cleanup)
+            {
+                thread->cleanup(thread);
+            }
+        }
+    }
+}
+
+rt_err_t rt_sem_take(struct rt_semaphore *sem, rt_int32_t wait)
+{
+    if (timeout_once)
+    {
+        --timeout_once;
+        fake_tick += (unsigned)wait;
+        return -1;
+    }
+
+    process_deferred_cleanup();
+    if (sem && sem->initialized && sem->count)
+    {
+        --sem->count;
+        return RT_EOK;
+    }
+    return -1;
+}
+
+rt_err_t rt_sem_detach(struct rt_semaphore *sem)
+{
+    if (!sem || !sem->initialized)
+    {
+        return -1;
+    }
+    if (sem->name && strcmp(sem->name, "flight_exit") == 0)
+    {
+        ++cleanup_sem_detaches;
+    }
+    sem->initialized = 0;
+    return RT_EOK;
+}
+
+rt_err_t rt_thread_init(struct rt_thread *thread, const char *name,
+                        void (*entry)(void *), void *parameter, void *stack,
+                        rt_uint32_t stack_size, rt_uint8_t priority, rt_uint32_t tick)
+{
+    (void)entry;
+    (void)parameter;
+    (void)stack;
+    (void)stack_size;
+    (void)priority;
+    (void)tick;
+    memset(thread, 0, sizeof(*thread));
+    thread->name = name;
+    thread->initialized = 1;
+    threads[thread_count++] = thread;
+    return RT_EOK;
+}
+
+rt_err_t rt_thread_startup(rt_thread_t thread)
+{
+    assert(critical_depth > 0u);
+    ++startup_calls;
+    if (fail_start_at && startup_calls == fail_start_at)
+    {
+        return -1;
+    }
+    thread->started = 1;
+    return RT_EOK;
+}
+
+rt_err_t rt_thread_detach(rt_thread_t thread)
+{
+    assert(critical_depth > 0u);
+    ++detach_calls;
+    if (fail_detach_at && detach_calls == fail_detach_at)
+    {
+        return -1;
+    }
+    thread->detached = 1;
+    return RT_EOK;
+}
+
+rt_thread_t rt_thread_self(void) { return self_thread; }
+rt_base_t rt_enter_critical(void) { return (rt_base_t)critical_depth++; }
+void rt_exit_critical(void) { assert(critical_depth > 0u); --critical_depth; }
+rt_base_t rt_hw_interrupt_disable(void) { return 0; }
+void rt_hw_interrupt_enable(rt_base_t level) { (void)level; }
+rt_tick_t rt_tick_from_millisecond(rt_int32_t ms) { return (rt_tick_t)ms; }
+rt_tick_t rt_tick_get(void) { return fake_tick; }
+
+int runtime_start(void);
+
+static void test_normal_stop_and_restart(void)
+{
+    assert(task_manager_can_start());
+    assert(runtime_start() == RT_EOK);
+    assert(startup_calls == EXPECTED_TASK_COUNT && cleanup_calls == 0u);
+
+    runtime_request_stop();
+    assert(task_manager_stop() == STATUS_OK);
+    assert(cleanup_calls == EXPECTED_TASK_COUNT && detach_calls == 0u);
+    assert(cleanup_sem_detaches == 1u && task_manager_can_start());
+    assert(runtime_data.imu_event.initialized && runtime_data.plan_event.initialized);
+
+    assert(runtime_start() == RT_EOK);
+    runtime_request_stop();
+    assert(task_manager_stop() == STATUS_OK);
+    assert(cleanup_calls == EXPECTED_TASK_COUNT && task_manager_can_start());
+}
+
+static void test_partial_start_rollback(void)
+{
+    fail_start_at = 3u;
+    assert(runtime_start() != RT_EOK);
+    assert(!running && shutdown_calls == 1u && shutdown_result == STATUS_OK);
+    assert(startup_calls == 3u);
+    assert(detach_calls == EXPECTED_TASK_COUNT - 2u);
+    assert(cleanup_calls == EXPECTED_TASK_COUNT);
+    assert(critical_depth == 0u && task_manager_can_start());
+    fail_start_at = 0u;
+}
+
+static void test_timeout_retains_resources_then_retries(void)
+{
+    assert(runtime_start() == RT_EOK);
+    runtime_request_stop();
+    timeout_once = 1u;
+    assert(task_manager_stop() == STATUS_DEADLINE_MISSED);
+    assert(!task_manager_can_start() && cleanup_sem_detaches == 0u);
+    assert(runtime_data.imu_event.initialized && runtime_data.plan_event.initialized);
+    assert(task_manager_stop() == STATUS_OK);
+    assert(task_manager_can_start() && cleanup_sem_detaches == 1u);
+}
+
+static void test_owner_cannot_join_itself(void)
+{
+    assert(runtime_start() == RT_EOK);
+    runtime_request_stop();
+    self_thread = threads[0];
+    assert(task_manager_stop() == STATUS_NOT_PERMITTED);
+    assert(cleanup_calls == 0u && cleanup_sem_detaches == 0u);
+    self_thread = RT_NULL;
+    assert(task_manager_stop() == STATUS_OK);
+}
+
+static void test_detach_failure_is_retryable(void)
+{
+    fail_start_at = 2u;
+    fail_detach_at = 1u;
+    assert(runtime_start() != RT_EOK);
+    assert(shutdown_result == STATUS_NOT_READY && !task_manager_can_start());
+    fail_start_at = 0u;
+    fail_detach_at = 0u;
+    assert(task_manager_stop() == STATUS_OK);
+    assert(task_manager_can_start());
+}
+
+static void test_init_failures_leave_manager_reusable(void)
+{
+    fail_runtime_init = 1u;
+    assert(runtime_start() != RT_EOK);
+    assert(task_manager_can_start());
+    fail_runtime_init = 0u;
+
+    fail_sem_init = 1u;
+    assert(runtime_start() != RT_EOK);
+    assert(shutdown_result == STATUS_OK && task_manager_can_start());
+    fail_sem_init = 0u;
+}
+
+int main(void)
+{
+    test_normal_stop_and_restart();
+    test_partial_start_rollback();
+    test_timeout_retains_resources_then_retries();
+    test_owner_cannot_join_itself();
+    test_detach_failure_is_retryable();
+    test_init_failures_leave_manager_reusable();
+    puts("task manager lifecycle tests: PASS");
+    return 0;
+}

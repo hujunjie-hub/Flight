@@ -1,0 +1,18 @@
+name: Runtime lifecycle validation
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  task-manager-lifecycle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Exercise task start, rollback, deferred cleanup and retry
+        run: sh tests/runtime/run_task_manager_tests.sh

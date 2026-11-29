@@ -21,13 +21,14 @@ typedef struct {
     uint64_t arrival_us;
 } InjectedImu;
 static struct rt_messagequeue inject_queue;
+static uint8_t inject_queue_ready;
 rt_align(RT_ALIGN_SIZE) static uint8_t inject_pool[RT_MQ_BUF_SIZE(sizeof(InjectedImu), IMU_INJECT_CAPACITY)];
 static volatile uint32_t inject_dropped;
 static volatile uint8_t external_source;
 
 void sensor_imu_use_external_source(bool enable)
 {
-    if (!imu)
+    if (!imu || !inject_queue_ready)
         return;
     rt_enter_critical();
     (void)rt_mq_control(&inject_queue, RT_IPC_CMD_RESET, RT_NULL);
@@ -37,7 +38,7 @@ void sensor_imu_use_external_source(bool enable)
 
 Status sensor_imu_inject(const ImuSample *sample, uint64_t arrival_us)
 {
-    if (!external_source || !sample)
+    if (!external_source || !inject_queue_ready || !sample)
     {
         return STATUS_INVALID_ARGUMENT;
     }
@@ -69,40 +70,67 @@ static rt_err_t imu_ready(rt_device_t device, rt_size_t size)
 
 Status sensor_imu_start(void (*notify)(void))
 {
-    rt_device_t device = rt_device_find(IMU_DEVICE_NAME);
-    if (imu || !device || rt_device_open(device, RT_DEVICE_OFLAG_RDONLY) != RT_EOK)
+    rt_device_t device;
+
+    if (imu || inject_queue_ready)
     {
         return STATUS_NOT_READY;
     }
+
+    device = rt_device_find(IMU_DEVICE_NAME);
+    if (!device || rt_device_open(device, RT_DEVICE_OFLAG_RDONLY) != RT_EOK)
+    {
+        return STATUS_NOT_READY;
+    }
+
+    /* Record ownership immediately after OPEN. Every later failure is cleaned
+     * through sensor_imu_stop(), which retains the handle if CLOSE fails. */
+    imu = device;
     if (rt_mq_init(&inject_queue, "hilimu", inject_pool, sizeof(InjectedImu),
                    sizeof(inject_pool), RT_IPC_FLAG_FIFO) != RT_EOK)
     {
-        (void)rt_device_close(device);
+        (void)sensor_imu_stop();
         return STATUS_NOT_READY;
     }
+    inject_queue_ready = 1u;
     inject_dropped = 0u;
+    external_source = 0u;
     imu_notify = notify;
+
     if (rt_device_set_rx_indicate(device, imu_ready) != RT_EOK)
     {
         imu_notify = NULL;
-        (void)rt_mq_detach(&inject_queue);
-        (void)rt_device_close(device);
+        (void)sensor_imu_stop();
         return STATUS_NOT_READY;
     }
-    imu = device;
     return STATUS_OK;
 }
 
-void sensor_imu_stop(void)
+Status sensor_imu_stop(void)
 {
+    imu_notify = NULL;
+    external_source = 0u;
+
+    if (inject_queue_ready)
+    {
+        if (rt_mq_detach(&inject_queue) != RT_EOK)
+        {
+            return STATUS_NOT_READY;
+        }
+        inject_queue_ready = 0u;
+    }
+
     if (imu)
     {
-        imu_notify = NULL;
-        external_source = 0u;
-        (void)rt_mq_detach(&inject_queue);
-        (void)rt_device_close(imu);
-        imu = NULL;
+        (void)rt_device_set_rx_indicate(imu, RT_NULL);
+        if (rt_device_close(imu) != RT_EOK)
+        {
+            return STATUS_NOT_READY;
+        }
+        imu = RT_NULL;
     }
+
+    return STATUS_OK;
 }
 
 void sensor_imu_default_encoding(sensor_imu_config_t *config)

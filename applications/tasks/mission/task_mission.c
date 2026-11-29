@@ -124,8 +124,23 @@ static void task_mission_step(void) {
   input.evaluation_time_us=now;
   runtime_stats.planning_status=fms_policy_update(&input,&fms_output); runtime_stats.planning_updates++;
   /* Revoke/renew directly before doing any more planning work. */
-  if(!runtime_stats.planning_status) (void)actuator_update_permit(&fms_output.actuation_permit,runtime_now_us());
-  if (input.mission_candidate) runtime_data_release_mission();
+  if (runtime_stats.planning_status == STATUS_OK)
+  {
+    const Status permit_status =
+        actuator_update_permit(&fms_output.actuation_permit, runtime_now_us());
+    if (permit_status != STATUS_OK)
+    {
+      runtime_stats.last_error = permit_status;
+    }
+  }
+  if (input.mission_candidate)
+  {
+    const Status release_status = runtime_data_release_mission();
+    if (release_status != STATUS_OK)
+    {
+      runtime_stats.last_error = release_status;
+    }
+  }
   /* Translate only a validated M4 ground-disarm decision plus its matching
    * revoked permit. Keep the short-lived certificate in the bundle long enough
    * for the 1 ms actuator owner to consume it; never synthesize it while airborne. */
@@ -134,9 +149,20 @@ static void task_mission_step(void) {
   if(!runtime_stats.planning_status && next_origin) {
     EstimatorResetRequest reset;
     if(!fms_authorize_origin_reset(&origin,next_origin,&reset)) {
-      runtime_data_lock(RT_WAITING_FOREVER);
-      if(!runtime_data.have_origin_reset) { runtime_data.origin_reset=reset; runtime_data.have_origin_reset=1; }
-      runtime_data_unlock(); (void)rt_sem_release(&runtime_data.imu_event);
+      if (runtime_data_lock(RT_WAITING_FOREVER))
+      {
+        if (!runtime_data.have_origin_reset)
+        {
+          runtime_data.origin_reset = reset;
+          runtime_data.have_origin_reset = 1u;
+        }
+        runtime_data_unlock();
+        (void)rt_sem_release(&runtime_data.imu_event);
+      }
+      else
+      {
+        runtime_stats.last_error = STATUS_NOT_READY;
+      }
     }
   }
   memset(&gin,0,sizeof(gin));
@@ -148,8 +174,12 @@ static void task_mission_step(void) {
   gin.active_permit=&fms_output.actuation_permit; gin.geofences=fms_output.geofences;
   gin.geofence_count=fms_output.geofence_count; gin.control_time_us=plan_bundle.nav.header.timestamp_sample_us;
   gin.evaluation_time_us=runtime_now_us();
-  if (!runtime_stats.planning_status) {
-    (void)guidance_update(&gin, &plan_bundle.guidance);
+  if (runtime_stats.planning_status == STATUS_OK) {
+    const Status guidance_status = guidance_update(&gin, &plan_bundle.guidance);
+    if (guidance_status != STATUS_OK) {
+      runtime_stats.last_error = guidance_status;
+      memset(&plan_bundle.guidance, 0, sizeof(plan_bundle.guidance));
+    }
   } else {
     memset(&plan_bundle.guidance, 0, sizeof(plan_bundle.guidance));
   }
@@ -168,17 +198,28 @@ static void task_mission_step(void) {
     if (control_model_get_view(&point,.02f,&plan_bundle.envelope,&plan_bundle.model) != STATUS_OK)
       memset(&plan_bundle.model,0,sizeof(plan_bundle.model));
   }
-  runtime_data_lock(RT_WAITING_FOREVER); runtime_data.bundle=plan_bundle; runtime_data.bundle_ready=1;
+  if (!runtime_data_lock(RT_WAITING_FOREVER))
+  {
+    runtime_stats.last_error = STATUS_NOT_READY;
+    return;
+  }
+  runtime_data.bundle = plan_bundle;
+  runtime_data.bundle_ready = 1u;
   ++runtime_data.bundle_revision;
   {
-    int changed=runtime_data.fms.arm_state!=fms_output.state_snapshot.arm_state ||
-      runtime_data.fms.authority_epoch!=fms_output.state_snapshot.authority_epoch ||
-      runtime_data.fms.directive_epoch!=fms_output.state_snapshot.directive_epoch ||
-      runtime_data.fms.failsafe_level!=fms_output.state_snapshot.failsafe_level;
-    runtime_data.fms=fms_output.state_snapshot; runtime_data.prearm=fms_output.prearm_result; runtime_data_unlock();
+    int changed = runtime_data.fms.arm_state != fms_output.state_snapshot.arm_state ||
+      runtime_data.fms.authority_epoch != fms_output.state_snapshot.authority_epoch ||
+      runtime_data.fms.directive_epoch != fms_output.state_snapshot.directive_epoch ||
+      runtime_data.fms.failsafe_level != fms_output.state_snapshot.failsafe_level;
+    runtime_data.fms = fms_output.state_snapshot;
+    runtime_data.prearm = fms_output.prearm_result;
+    runtime_data_unlock();
     runtime_data_set_event_epochs(&fms_output.state_snapshot);
-    if(changed) runtime_data_record_event(SOURCE_M4,0,fms_output.decision_event.reason_code,
-        fms_output.state_snapshot.failsafe_level ? 1 : 0,runtime_now_us());
+    if (changed)
+    {
+      runtime_data_record_event(SOURCE_M4, 0, fms_output.decision_event.reason_code,
+          fms_output.state_snapshot.failsafe_level ? 1u : 0u, runtime_now_us());
+    }
   }
 }
 

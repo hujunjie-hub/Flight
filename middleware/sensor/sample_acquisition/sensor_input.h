@@ -37,7 +37,7 @@ void sensor_mag_set_calibrated(bool valid);
 
 /* One acquisition owner, with a notification after a complete native burst. */
 Status sensor_imu_start(void (*notify)(void));
-void sensor_imu_stop(void);
+Status sensor_imu_stop(void);
 void sensor_imu_default_encoding(sensor_imu_config_t *config);
 
 /* STATUS_NOT_READY means that there is no queued burst. Other errors report

@@ -40,7 +40,25 @@ typedef struct {
 static RuntimeConfig config;
 static float base_imu_rotation[3][3];
 static volatile uint8_t running;
+static volatile uint8_t runtime_lifecycle;
+static volatile uint8_t shutdown_in_progress;
+static uint32_t initialized_modules;
 static rt_base_t permit_irq_level;
+
+enum {
+    RUNTIME_LIFECYCLE_STOPPED = 0u,
+    RUNTIME_LIFECYCLE_INITIALIZING = 1u,
+    RUNTIME_LIFECYCLE_RUNNING = 2u,
+    RUNTIME_LIFECYCLE_STOPPING = 3u
+};
+
+enum {
+    RUNTIME_MODULE_ESTIMATOR = 1u << 0,
+    RUNTIME_MODULE_CONTROLLER = 1u << 1,
+    RUNTIME_MODULE_FMS = 1u << 2,
+    RUNTIME_MODULE_GUIDANCE = 1u << 3,
+    RUNTIME_MODULE_ACTUATOR = 1u << 4
+}
 
 /* Output policy of this image. BENCH_INHIBIT (1) is the only policy allowed in
  * a flight build. The Host SIL harness (tests/simulation/sil_flight.c) defines
@@ -468,20 +486,27 @@ int runtime_initialize(void)
         .fault_count = actuator_device_faults,
     };
     ClockInstant clock;
+    rt_base_t level = rt_hw_interrupt_disable();
 
-    if (running)
+    if (runtime_lifecycle != RUNTIME_LIFECYCLE_STOPPED || !task_manager_can_start())
     {
+        rt_hw_interrupt_enable(level);
         return -RT_EBUSY;
     }
+    runtime_lifecycle = RUNTIME_LIFECYCLE_INITIALIZING;
+    running = 0u;
+    initialized_modules = 0u;
+    rt_hw_interrupt_enable(level);
+
     if (clock_read(&clock))
     {
-        return -RT_ERROR;
+        goto stop_runtime;
     }
     load_bench_config(&config);
     if (!config.provisional || config.actuator.payload.output_policy_id != FLIGHT_OUTPUT_POLICY_ID ||
         config.fms.payload.output_policy_id != FLIGHT_OUTPUT_POLICY_ID)
     {
-        return -RT_ERROR;
+        goto stop_runtime;
     }
     /* The parameter catalog is part of the runtime contract, not a bench
      * convenience: the ground station must be able to read every exposed
@@ -508,20 +533,29 @@ int runtime_initialize(void)
 #endif
     if (runtime_data_init(clock.monotonic_us) != RT_EOK)
     {
-        return -RT_ERROR;
+        runtime_stats.last_error = STATUS_NOT_READY;
+        goto stop_runtime;
     }
 #ifdef FLIGHT_SIM_LINK
     /* The HIL link takes the telemetry UART before any task polls it; M1 then
      * never opens that device, so only task_sim reads HIL frames from it. */
     telemetry_link_release_radio();
 #endif
-    if (actuator_device_start() != STATUS_OK)
     {
-        goto deinit_data;
+        const Status status = actuator_device_start();
+        if (status != STATUS_OK)
+        {
+            runtime_stats.last_error = status;
+            goto stop_runtime;
+        }
     }
-    if (sensor_imu_start(signal_imu_ready) != STATUS_OK)
     {
-        goto close_actuator;
+        const Status status = sensor_imu_start(signal_imu_ready);
+        if (status != STATUS_OK)
+        {
+            runtime_stats.last_error = status;
+            goto stop_runtime;
+        }
     }
 
 #define INIT_PORT(call) do {                                              \
@@ -539,10 +573,15 @@ int runtime_initialize(void)
     INIT_PORT(fms_policy_validate(&config.profile));
     INIT_PORT(guidance_validate(&config.profile));
     INIT_PORT(actuator_validate(&config.profile));
+    initialized_modules |= RUNTIME_MODULE_ESTIMATOR;
     INIT_PORT(estimator_init(&config.estimator));
+    initialized_modules |= RUNTIME_MODULE_CONTROLLER;
     INIT_PORT(controller_init(&config.controller));
+    initialized_modules |= RUNTIME_MODULE_FMS;
     INIT_PORT(fms_policy_init(&config.fms));
+    initialized_modules |= RUNTIME_MODULE_GUIDANCE;
     INIT_PORT(guidance_init(&config.guidance));
+    initialized_modules |= RUNTIME_MODULE_ACTUATOR;
     INIT_PORT(actuator_init(&config.actuator));
 #undef INIT_PORT
     task_sensor_prepare(&config.imu, &config.estimator.payload, &clock);
@@ -550,7 +589,10 @@ int runtime_initialize(void)
     (void)estimator_get_capability(&runtime_data.nav_cap);
     (void)actuator_poll(runtime_now_us(), &runtime_data.actuator);
     (void)actuator_get_capability(&runtime_data.actuator_cap);
+    level = rt_hw_interrupt_disable();
     running = 1u;
+    runtime_lifecycle = RUNTIME_LIFECYCLE_RUNNING;
+    rt_hw_interrupt_enable(level);
     runtime_stats.started = 1u;
     runtime_stats.provisional_parameters = config.provisional;
     runtime_data_record_event(SOURCE_PLATFORM, 0, 19, 1, clock.monotonic_us);
@@ -563,11 +605,6 @@ int runtime_initialize(void)
 
 stop_runtime:
     runtime_shutdown();
-    return -RT_ERROR;
-close_actuator:
-    actuator_device_close();
-deinit_data:
-    runtime_data_deinit();
     return -RT_ERROR;
 }
 
@@ -583,17 +620,118 @@ MSH_CMD_EXPORT(flight_status, Flight pipeline diagnostics);
 
 int runtime_running(void) { return running; }
 
-void runtime_shutdown(void)
+void runtime_request_stop(void)
 {
     running = 0u;
-    sensor_imu_stop();
-    actuator_device_inhibit();
-    (void)actuator_stop();
-    (void)guidance_stop();
-    (void)fms_policy_stop();
-    (void)controller_stop();
-    (void)estimator_stop();
-    actuator_device_close();
+}
+
+static Status runtime_stop_module(uint32_t module, Status (*stop)(void))
+{
+    Status status;
+
+    if (!(initialized_modules & module))
+    {
+        return STATUS_OK;
+    }
+
+    status = stop();
+    if (status == STATUS_OK || status == STATUS_NOT_READY)
+    {
+        initialized_modules &= ~module;
+        return STATUS_OK;
+    }
+    return status;
+}
+
+void runtime_shutdown(void)
+{
+    Status status;
+    Status actuator_stop_status;
+    rt_base_t level = rt_hw_interrupt_disable();
+
+    if (shutdown_in_progress || runtime_lifecycle == RUNTIME_LIFECYCLE_STOPPED)
+    {
+        rt_hw_interrupt_enable(level);
+        return;
+    }
+
+    shutdown_in_progress = 1u;
+    runtime_lifecycle = RUNTIME_LIFECYCLE_STOPPING;
+    running = 0u;
+    rt_hw_interrupt_enable(level);
+
+    /* Physical inhibit and guard revocation precede all task joins. The device
+     * remains open until every task has acknowledged its deferred exit. */
+    status = actuator_device_inhibit_checked();
+    if (status != STATUS_OK)
+    {
+        runtime_stats.last_error = status;
+        LOG_E("Actuator driver inhibit not confirmed; retaining device ownership");
+    }
+    actuator_stop_status = runtime_stop_module(RUNTIME_MODULE_ACTUATOR, actuator_stop);
+
+    status = task_manager_stop();
+    if (status != STATUS_OK)
+    {
+        goto shutdown_deferred;
+    }
+
+    status = sensor_imu_stop();
+    if (status != STATUS_OK)
+    {
+        goto shutdown_deferred;
+    }
+
+    if (actuator_stop_status != STATUS_OK)
+    {
+        status = runtime_stop_module(RUNTIME_MODULE_ACTUATOR, actuator_stop);
+        if (status != STATUS_OK)
+        {
+            goto shutdown_deferred;
+        }
+    }
+
+    status = runtime_stop_module(RUNTIME_MODULE_GUIDANCE, guidance_stop);
+    if (status == STATUS_OK)
+        status = runtime_stop_module(RUNTIME_MODULE_FMS, fms_policy_stop);
+    if (status == STATUS_OK)
+        status = runtime_stop_module(RUNTIME_MODULE_CONTROLLER, controller_stop);
+    if (status == STATUS_OK)
+        status = runtime_stop_module(RUNTIME_MODULE_ESTIMATOR, estimator_stop);
+    if (status != STATUS_OK)
+    {
+        goto shutdown_deferred;
+    }
+
+    status = actuator_device_inhibit_checked();
+    if (status != STATUS_OK)
+    {
+        goto shutdown_deferred;
+    }
+
+    status = actuator_device_close();
+    if (status != STATUS_OK)
+    {
+        goto shutdown_deferred;
+    }
+
+    status = runtime_data_deinit();
+    if (status != STATUS_OK)
+    {
+        goto shutdown_deferred;
+    }
+
     runtime_stats.started = 0u;
-    runtime_data_deinit();
+    level = rt_hw_interrupt_disable();
+    runtime_lifecycle = RUNTIME_LIFECYCLE_STOPPED;
+    shutdown_in_progress = 0u;
+    rt_hw_interrupt_enable(level);
+    return;
+
+shutdown_deferred:
+    runtime_stats.last_error = status;
+    LOG_E("Runtime shutdown deferred; resources retained (status=%d)", status);
+    level = rt_hw_interrupt_disable();
+    shutdown_in_progress = 0u;
+    rt_hw_interrupt_enable(level);
 }

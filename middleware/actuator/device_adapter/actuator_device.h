@@ -4,7 +4,8 @@
 #include "base_types/common_base.h"
 
 Status actuator_device_start(void);
-void actuator_device_close(void);
+Status actuator_device_close(void);
+Status actuator_device_inhibit_checked(void);
 void actuator_device_inhibit(void);
 uint32_t actuator_device_faults(void);
 Status actuator_device_commit(const uint16_t commands[4], uint64_t *actual_apply_us);

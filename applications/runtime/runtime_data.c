@@ -13,6 +13,12 @@ volatile uint32_t runtime_submit_probe[8];
 #endif
 
 static uint64_t heartbeats[RUNTIME_OWNER_COUNT];
+static uint8_t data_mutex_ready;
+static uint8_t data_imu_event_ready;
+static uint8_t data_plan_event_ready;
+static uint8_t event_queue_ready;
+static uint8_t request_queue_ready;
+static uint8_t measurement_queue_ready;
 enum { EVENT_CAPACITY = 32 };
 static struct rt_messagequeue event_queue, request_queue, measurement_queue;
 rt_align(RT_ALIGN_SIZE) static uint8_t event_pool[RT_MQ_BUF_SIZE(sizeof(RuntimeEvent), EVENT_CAPACITY)];
@@ -37,24 +43,50 @@ static bool critical_queue_ready;
 #endif
 
 /* Owners drain their queues on each wake, so one pending notification is enough. */
-static int init_wakeup(struct rt_semaphore *event, const char *name)
+static int init_wakeup(struct rt_semaphore *event, const char *name, uint8_t *ready)
 {
     int result = rt_sem_init(event, name, 0, RT_IPC_FLAG_PRIO);
     if (result != RT_EOK)
+    {
         return result;
-    result = rt_sem_control(event, RT_IPC_CMD_SET_VLIMIT, (void *)(uintptr_t)1u);
-    if (result != RT_EOK)
-        (void)rt_sem_detach(event);
-    return result;
+    }
+
+    *ready = 1u;
+    return rt_sem_control(event, RT_IPC_CMD_SET_VLIMIT, (void *)(uintptr_t)1u);
+}
+
+static int runtime_data_has_resources(void)
+{
+    return data_mutex_ready || data_imu_event_ready || data_plan_event_ready ||
+           event_queue_ready || request_queue_ready || measurement_queue_ready
+#ifdef FLIGHT_LOGGER_ENABLE
+           || log_event_queue_ready
+#endif
+#ifdef FLIGHT_NOR_LOG_ENABLE
+           || critical_queue_ready
+#endif
+           ;
 }
 
 int runtime_data_init(uint64_t start_us)
 {
     int result;
+
+    if (runtime_data_has_resources())
+    {
+        return -RT_EBUSY;
+    }
+
     memset(&runtime_data, 0, sizeof(runtime_data));
     memset(&runtime_stats, 0, sizeof(runtime_stats));
     event_sequence = 0u;
     event_authority = event_directive = event_permit = 0u;
+#ifdef FLIGHT_LOGGER_ENABLE
+    log_event_queue_ready = 0u;
+#endif
+#ifdef FLIGHT_NOR_LOG_ENABLE
+    critical_queue_ready = 0u;
+#endif
     for (unsigned owner = 0; owner < RUNTIME_OWNER_COUNT; ++owner)
     {
         heartbeats[owner] = start_us;
@@ -63,92 +95,185 @@ int runtime_data_init(uint64_t start_us)
     result = rt_mutex_init(&runtime_data.mutex, "runtime_data", RT_IPC_FLAG_PRIO);
     if (result != RT_EOK)
     {
-        return result;
+        goto init_failed;
     }
-    result = init_wakeup(&runtime_data.imu_event, "imu_event");
+    data_mutex_ready = 1u;
+
+    result = init_wakeup(&runtime_data.imu_event, "imu_event", &data_imu_event_ready);
     if (result != RT_EOK)
     {
-        (void)rt_mutex_detach(&runtime_data.mutex);
-        return result;
+        goto init_failed;
     }
-    result = init_wakeup(&runtime_data.plan_event, "plan_event");
+
+    result = init_wakeup(&runtime_data.plan_event, "plan_event", &data_plan_event_ready);
     if (result != RT_EOK)
     {
-        goto detach_imu_event;
+        goto init_failed;
     }
+
     result = rt_mq_init(&event_queue, "fltevent", event_pool, sizeof(RuntimeEvent),
                         sizeof(event_pool), RT_IPC_FLAG_FIFO);
     if (result != RT_EOK)
-        goto detach_plan_event;
+    {
+        goto init_failed;
+    }
+    event_queue_ready = 1u;
+
     result = rt_mq_init(&request_queue, "fltreq", request_pool, sizeof(OperationRequest),
                         sizeof(request_pool), RT_IPC_FLAG_FIFO);
     if (result != RT_EOK)
-        goto detach_event_queue;
-    result = rt_mq_init(&measurement_queue, "fltmeas", measurement_pool, sizeof(SensorMeasurement),
-                        sizeof(measurement_pool), RT_IPC_FLAG_FIFO);
-    if (result == RT_EOK)
     {
+        goto init_failed;
+    }
+    request_queue_ready = 1u;
+
+    result = rt_mq_init(&measurement_queue, "fltmeas", measurement_pool,
+                        sizeof(SensorMeasurement), sizeof(measurement_pool), RT_IPC_FLAG_FIFO);
+    if (result != RT_EOK)
+    {
+        goto init_failed;
+    }
+    measurement_queue_ready = 1u;
+
 #ifdef FLIGHT_LOGGER_ENABLE
-        log_event_queue_ready = rt_mq_init(&log_event_queue, "log_event", log_event_pool,
-                                          sizeof(RuntimeEvent), sizeof(log_event_pool),
-                                          RT_IPC_FLAG_FIFO) == RT_EOK;
+    log_event_queue_ready = rt_mq_init(&log_event_queue, "log_event", log_event_pool,
+                                       sizeof(RuntimeEvent), sizeof(log_event_pool),
+                                       RT_IPC_FLAG_FIFO) == RT_EOK;
 #endif
 #ifdef FLIGHT_NOR_LOG_ENABLE
-        critical_queue_ready = rt_mq_init(&critical_queue, "nor_event", critical_pool,
-                                          sizeof(RuntimeEvent), sizeof(critical_pool),
-                                          RT_IPC_FLAG_FIFO) == RT_EOK;
+    critical_queue_ready = rt_mq_init(&critical_queue, "nor_event", critical_pool,
+                                      sizeof(RuntimeEvent), sizeof(critical_pool),
+                                      RT_IPC_FLAG_FIFO) == RT_EOK;
 #endif
-        return RT_EOK;
-    }
 
-    (void)rt_mq_detach(&request_queue);
-detach_event_queue:
-    (void)rt_mq_detach(&event_queue);
-detach_plan_event:
-    (void)rt_sem_detach(&runtime_data.plan_event);
-detach_imu_event:
-    (void)rt_sem_detach(&runtime_data.imu_event);
-    (void)rt_mutex_detach(&runtime_data.mutex);
+    return RT_EOK;
+
+init_failed:
+    (void)runtime_data_deinit();
     return result;
 }
 
-void runtime_data_deinit(void)
+Status runtime_data_deinit(void)
 {
+    Status status = STATUS_OK;
+
 #ifdef FLIGHT_NOR_LOG_ENABLE
     if (critical_queue_ready)
     {
-        critical_queue_ready = false;
-        (void)rt_mq_detach(&critical_queue);
+        if (rt_mq_detach(&critical_queue) == RT_EOK)
+        {
+            critical_queue_ready = 0u;
+        }
+        else
+        {
+            status = STATUS_NOT_READY;
+        }
     }
 #endif
 #ifdef FLIGHT_LOGGER_ENABLE
     if (log_event_queue_ready)
     {
-        log_event_queue_ready = false;
-        (void)rt_mq_detach(&log_event_queue);
+        if (rt_mq_detach(&log_event_queue) == RT_EOK)
+        {
+            log_event_queue_ready = 0u;
+        }
+        else
+        {
+            status = STATUS_NOT_READY;
+        }
     }
 #endif
-    (void)rt_mq_detach(&measurement_queue);
-    (void)rt_mq_detach(&request_queue);
-    (void)rt_mq_detach(&event_queue);
-    (void)rt_sem_detach(&runtime_data.plan_event);
-    (void)rt_sem_detach(&runtime_data.imu_event);
-    (void)rt_mutex_detach(&runtime_data.mutex);
+    if (measurement_queue_ready)
+    {
+        if (rt_mq_detach(&measurement_queue) == RT_EOK)
+        {
+            measurement_queue_ready = 0u;
+        }
+        else
+        {
+            status = STATUS_NOT_READY;
+        }
+    }
+    if (request_queue_ready)
+    {
+        if (rt_mq_detach(&request_queue) == RT_EOK)
+        {
+            request_queue_ready = 0u;
+        }
+        else
+        {
+            status = STATUS_NOT_READY;
+        }
+    }
+    if (event_queue_ready)
+    {
+        if (rt_mq_detach(&event_queue) == RT_EOK)
+        {
+            event_queue_ready = 0u;
+        }
+        else
+        {
+            status = STATUS_NOT_READY;
+        }
+    }
+    if (data_plan_event_ready)
+    {
+        if (rt_sem_detach(&runtime_data.plan_event) == RT_EOK)
+        {
+            data_plan_event_ready = 0u;
+        }
+        else
+        {
+            status = STATUS_NOT_READY;
+        }
+    }
+    if (data_imu_event_ready)
+    {
+        if (rt_sem_detach(&runtime_data.imu_event) == RT_EOK)
+        {
+            data_imu_event_ready = 0u;
+        }
+        else
+        {
+            status = STATUS_NOT_READY;
+        }
+    }
+    if (data_mutex_ready)
+    {
+        if (rt_mutex_detach(&runtime_data.mutex) == RT_EOK)
+        {
+            data_mutex_ready = 0u;
+        }
+        else
+        {
+            status = STATUS_NOT_READY;
+        }
+    }
+
+    return runtime_data_has_resources() ? STATUS_NOT_READY : status;
 }
 
 int runtime_data_lock(rt_int32_t wait)
 {
-    return rt_mutex_take(&runtime_data.mutex, wait) == RT_EOK;
+    return data_mutex_ready && rt_mutex_take(&runtime_data.mutex, wait) == RT_EOK;
 }
 
 void runtime_data_unlock(void)
 {
-    (void)rt_mutex_release(&runtime_data.mutex);
+    if (data_mutex_ready)
+    {
+        (void)rt_mutex_release(&runtime_data.mutex);
+    }
 }
 
 void runtime_data_set_event_epochs(const FmsStateSnapshot *snapshot)
 {
-    rt_base_t level = rt_hw_interrupt_disable();
+    rt_base_t level;
+    if (!snapshot)
+    {
+        return;
+    }
+    level = rt_hw_interrupt_disable();
     event_authority = snapshot->authority_epoch;
     event_directive = snapshot->directive_epoch;
     event_permit = snapshot->permit_epoch;
@@ -157,7 +282,12 @@ void runtime_data_set_event_epochs(const FmsStateSnapshot *snapshot)
 
 uint64_t runtime_data_get_heartbeat(RuntimeOwner owner)
 {
-    rt_base_t level = rt_hw_interrupt_disable();
+    rt_base_t level;
+    if ((unsigned)owner >= RUNTIME_OWNER_COUNT)
+    {
+        return 0u;
+    }
+    level = rt_hw_interrupt_disable();
     uint64_t last = heartbeats[owner];
     rt_hw_interrupt_enable(level);
     return last;
@@ -167,7 +297,7 @@ void runtime_data_record_event(unsigned source, unsigned ns, unsigned reason,
                               unsigned severity, uint64_t now)
 {
     ClockInstant clock;
-    if (clock_read(&clock))
+    if (!event_queue_ready || clock_read(&clock))
     {
         return;
     }
@@ -226,13 +356,19 @@ Status runtime_take_event(RuntimeEvent *out)
     }
     if (!runtime_running())
         return STATUS_NOT_READY;
-    return rt_mq_recv(&event_queue, out, sizeof(*out), 0) == (rt_ssize_t)sizeof(*out)
+    return event_queue_ready &&
+           rt_mq_recv(&event_queue, out, sizeof(*out), 0) == (rt_ssize_t)sizeof(*out)
         ? STATUS_OK : STATUS_NOT_READY;
 }
 
 void runtime_data_mark_heartbeat(RuntimeOwner owner, uint64_t now)
 {
-    rt_base_t level = rt_hw_interrupt_disable();
+    rt_base_t level;
+    if ((unsigned)owner >= RUNTIME_OWNER_COUNT)
+    {
+        return;
+    }
+    level = rt_hw_interrupt_disable();
     heartbeats[owner] = now;
     rt_hw_interrupt_enable(level);
 }
@@ -278,6 +414,10 @@ Status runtime_submit_request(const OperationRequest *request)
 unsigned runtime_data_take_requests(OperationRequest *out)
 {
     unsigned count = 0u;
+    if (!request_queue_ready || !out)
+    {
+        return 0u;
+    }
     while (count < PRODUCT_MAX_PENDING_OPERATION_REQUESTS &&
            rt_mq_recv(&request_queue, &out[count], sizeof(*out), 0) == (rt_ssize_t)sizeof(*out))
         ++count;
@@ -307,13 +447,20 @@ const MissionUploadCandidate *runtime_data_claim_mission(void)
     return &runtime_data.mission;
 }
 
-void runtime_data_release_mission(void)
+Status runtime_data_release_mission(void)
 {
     if (!runtime_data_lock(RT_WAITING_FOREVER))
-        return;
-    if (runtime_data.mission_slot_state == MISSION_SLOT_BORROWED)
-        runtime_data.mission_slot_state = MISSION_SLOT_EMPTY;
+    {
+        return STATUS_NOT_READY;
+    }
+    if (runtime_data.mission_slot_state != MISSION_SLOT_BORROWED)
+    {
+        runtime_data_unlock();
+        return STATUS_NOT_READY;
+    }
+    runtime_data.mission_slot_state = MISSION_SLOT_EMPTY;
     runtime_data_unlock();
+    return STATUS_OK;
 }
 
 Status runtime_submit_mission(const MissionUploadCandidate *candidate)
@@ -371,7 +518,8 @@ Status runtime_submit_measurement(const SensorMeasurement *measurement)
 
 bool runtime_data_take_measurement(SensorMeasurement *out)
 {
-    return rt_mq_recv(&measurement_queue, out, sizeof(*out), 0) == (rt_ssize_t)sizeof(*out);
+    return measurement_queue_ready && out &&
+           rt_mq_recv(&measurement_queue, out, sizeof(*out), 0) == (rt_ssize_t)sizeof(*out);
 }
 
 void runtime_get_stats(RuntimeStats *out)

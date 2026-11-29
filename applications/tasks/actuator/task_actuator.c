@@ -7,11 +7,20 @@
 #include "messages/message_ids.h"
 #include "output_guard/actuator_guard.h"
 
+static void task_actuator_record_error(Status status)
+{
+    if (status != STATUS_OK && status != STATUS_NOT_READY &&
+        status != STATUS_NOT_PERMITTED)
+    {
+        runtime_stats.last_error = status;
+    }
+}
+
 static void task_actuator_step(void)
 {
     ActuatorDemand demand;
-    ActuatorStatus status;
-    ActuatorCapability capability;
+    ActuatorStatus status = {0};
+    ActuatorCapability capability = {0};
     ActuatorCommitReceipt receipt = {0};
     ActuationPermit permit;
     GroundStopCertificate ground_stop;
@@ -54,18 +63,20 @@ static void task_actuator_step(void)
     }
     if (have_demand)
     {
-        (void)actuator_apply(&demand, &permit, &status);
+        task_actuator_record_error(actuator_apply(&demand, &permit, &status));
     }
 
     /* The 1 ms owner wake drives the M7 frame gate; the guard enforces the
      * minimum 2.5 ms inter-frame interval. BENCH_INHIBIT never reaches a driver. */
     if (!runtime_bench_inhibit_active())
-        (void)actuator_guard_frame_boundary(runtime_now_us());
+    {
+        task_actuator_record_error(actuator_guard_frame_boundary(runtime_now_us()));
+    }
 
     /* Poll completes an asynchronous DMA frame before publishing receipt evidence. */
-    (void)actuator_poll(runtime_now_us(), &status);
-    (void)actuator_get_capability(&capability);
-    (void)actuator_get_commit_receipt(&receipt);
+    task_actuator_record_error(actuator_poll(runtime_now_us(), &status));
+    task_actuator_record_error(actuator_get_capability(&capability));
+    task_actuator_record_error(actuator_get_commit_receipt(&receipt));
     if (runtime_data_lock(0))
     {
         runtime_data.actuator = status;

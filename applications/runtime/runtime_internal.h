@@ -73,12 +73,12 @@ extern RuntimeData runtime_data;
 extern RuntimeStats runtime_stats;
 
 int runtime_data_init(uint64_t start_us);
-void runtime_data_deinit(void);
+Status runtime_data_deinit(void);
 int runtime_data_lock(rt_int32_t wait);
 void runtime_data_unlock(void);
 /* Claim under the runtime-data mutex; release after FMS returns. */
 const MissionUploadCandidate *runtime_data_claim_mission(void);
-void runtime_data_release_mission(void);
+Status runtime_data_release_mission(void);
 void runtime_data_mark_heartbeat(RuntimeOwner owner, uint64_t now);
 uint64_t runtime_data_get_heartbeat(RuntimeOwner owner);
 void runtime_data_record_event(unsigned source, unsigned ns, unsigned reason,
@@ -105,8 +105,11 @@ static inline uint64_t runtime_now_us(void)
 }
 
 int runtime_initialize(void);
+void runtime_request_stop(void);
 void runtime_shutdown(void);
 int runtime_running(void);
+int task_manager_can_start(void);
+Status task_manager_stop(void);
 void task_sensor_prepare(const sensor_imu_config_t *imu, const ProductEstimatorConfigPayload *estimator,
                              const ClockInstant *clock);
 
