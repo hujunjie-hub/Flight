@@ -71,13 +71,17 @@ Run sh tests/runtime/run_task_manager_tests.sh to execute:
   Detach failure/retry after all TCB acknowledgements, repeated Shutdown
   service, and restart after cleanup.
 
-The host fault matrix is not HIL/board evidence. The pthread concurrency
-fixture uses a recursive host mutex to model the short single-core
-RT-Thread interrupt/scheduler critical sections; it verifies controlled call
-interleavings but does not reproduce target scheduling latency, idle-thread
-cleanup timing, interrupt nesting, DMA/ISR quiescence, or hardware
-Close/STOP behavior. Those still require the separate H723/HIL validation
-plan.
+The host fault matrix is not HIL/board evidence. In the checked RT-Thread
+5.3.0 source, `rt_thread_detach()` and `_thread_exit()` enqueue TCBs to the
+defunct list; the single-core idle thread drains it through
+`rt_defunct_execute()`, which detaches the system object before invoking the
+thread cleanup callback. This Host stub invokes cleanup synchronously from
+Detach/Semaphore-wait paths instead. Its recursive mutex models controlled
+single-core call interleavings, not the actual scheduler lock, idle-thread
+defunct queue latency, semaphore wake-up, PRIMASK, interrupt nesting,
+DMA/ISR quiescence, or hardware Close/STOP behavior. Real RT-Thread lifecycle
+validation remains NOT_RUN until the package tree is generated, the Cortex-M7
+image builds, and the H723 target test is executed.
 
 
 ## Startup rollback coverage
