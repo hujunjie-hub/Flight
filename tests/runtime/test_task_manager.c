@@ -300,9 +300,13 @@ static void test_normal_stop_and_restart(void)
 
 static void test_partial_start_rollback(void)
 {
+    const unsigned shutdown_before = shutdown_calls;
+
     fail_start_at = 3u;
     assert(runtime_start() != RT_EOK);
-    assert(!running && shutdown_calls == 1u && shutdown_result == STATUS_OK);
+    assert(!running);
+    assert(shutdown_calls == shutdown_before + 1u);
+    assert(shutdown_result == STATUS_OK);
     assert(startup_calls == 3u);
     assert(detach_calls == EXPECTED_TASK_COUNT - 2u);
     assert(cleanup_calls == EXPECTED_TASK_COUNT);
