@@ -167,32 +167,29 @@ Flight 是面向多旋翼自主飞行的嵌入式飞控工程。当前唯一实�
 
 预期构建命令：**scons -Q -j8**
 
-**当前 main 快照存在构建接入缺口，不能宣称上述命令已完成 clean build：**
+当前不能声明 clean build 已通过：SConstruct 使用仓库内现存的 RT-Thread package-tree 检查器；当前检出没有生成的 `packages/` 树，而根 SConscript 仍要求 `packages/SConscript`。在受控生成/安装 package tree 并完成实际构建前，完整固件构建状态保持 BLOCKED。
 
-1. SConstruct 导入 tools.check_rtt_package_tree，但当前仓库没有根目录 tools/，构建会在入口导入阶段受阻。
-2. SConscript 无条件引用 packages/SConscript，但当前仓库没有根目录 packages/。
-3. 当前 .config 启用 FLIGHT_TARGET_UTEST，SConscript 因此引用 tests/target/SConscript；当前仓库没有根目录 tests/。
-4. .github/workflows/ 中多个工作流仍引用 tests/ 和 tools/ 下的脚本；这些入口与当前仓库树不一致，不能把工作流配置本身视为验证通过。
-
-恢复真实依赖或调整构建入口后，必须重新执行完整构建和对应验证，再更新本节状态。
+项目不启用板载 UTest 注册。未提供实现的 target-test 集成入口已从 Kconfig 和 SCons 入口移除；当前 Host 验证只通过实际存在的 Runtime 与 M7 测试脚本执行。
 
 ### 5.2 当前配置
 
 - **已启用：** FLIGHT_RUNTIME_ENABLE、FLIGHT_BENCH_TUNING、FLIGHT_LOGGER_ENABLE、FLIGHT_NOR_LOG_ENABLE、INS_BACKEND_ENABLE、INS_REPLAY_ENABLE、SENSOR_PROCESSING_ENABLE、SENSOR_INTEGRITY_ENABLE、FMS_ENABLE、GUIDANCE_ENABLE、CONTROLLER_ENABLE。
-- **未启用：** FLIGHT_SIM_LINK。
-- **当前配置存在接入缺口：** FLIGHT_TARGET_UTEST 已启用，但对应 tests/ 目录缺失。
+- **未启用：** FLIGHT_SIM_LINK、Flight target UTest。
 
-### 5.3 验证状态
+### 5.3 当前验证状态
 
-| 验证层级 | 当前判断 |
-|---|---|
-| 文档与静态检查 | 规范和静态审查记录存在；以当前 main 的可复现命令和证据为准 |
-| Host / SIL | 当前仓库缺少根目录 tests/，历史测试记录不能直接视为当前分支全量通过 |
-| ARM 完整固件构建 | 被缺失的 tools、packages 和 tests 接入路径阻塞，尚不能声明当前 main 完整构建通过 |
-| H723 目标板 | 栈水位、WCET/RTA、DMA/Cache、传感器时序、PPS 和 DShot 波形仍需目标板证据 |
-| HIL / 实机 | 仍需按 09 号规范完成；当前没有实机飞行放行证据 |
+| 验证范围 | 当前结果 | 证据 |
+|---|---|---|
+| Runtime / Task Manager / 启动与关闭故障矩阵 | PASS | [Runtime CI](https://github.com/hujunjie-hub/Flight/actions/runs/46284286038) |
+| M7 Guard Host + ASan/UBSan | PASS | [M7 CI](https://github.com/hujunjie-hub/Flight/actions/runs/46284286053) |
+| 完整 SCons / Cortex-M7 固件链接 | BLOCKED | 当前 package tree 未生成，尚无当前固件 map/ELF |
+| M3 数值回归、M4/M5/M6 集成及完整 SIL | NOT_RUN | 当前仓库未保留对应可执行测试套件 |
+| H723 目标板、DMA/Cache、WCET、栈水位和波形 | NOT_RUN | 需要目标板实测 |
+| 完整 HIL 与实机飞行 | NOT_RUN | 尚无完整闭环与飞行放行证据 |
 
-目标板资源、HIL、实机和发布门禁的唯一验收依据为 [09 需求验证与发布管理](spec/09_需求验证实施与发布管理.md)。历史测试结果必须连同对应源码 SHA、配置、工具链和验证范围一起解读。
+当前飞行放行状态为 `FLIGHT_RELEASE_NOT_AUTHORIZED`。Host 测试通过不代表 ARM 完整构建、H723 硬件验收或实机飞行通过。
+
+目标板资源、HIL、实机和发布门禁的唯一验收依据为 [09 需求验证与发布管理](spec/09_需求验证实施与发布管理.md)。
 
 ## 6. 设计规范
 

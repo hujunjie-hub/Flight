@@ -50,14 +50,6 @@ config FLIGHT_SKIP_ABI_LOCK
       the released ABI fingerprint. The HIL wire protocol and runtime contract
       checks are still in effect.
 
-config FLIGHT_TARGET_UTEST
-    bool "Register Flight board unit tests"
-    default n
-    depends on FLIGHT_RUNTIME_ENABLE && FINSH_USING_MSH && RT_USING_HEAP
-    select RT_USING_UTEST
-    help
-      Registers protocol and IPC cases for manual use from FinSH.
-
 config FLIGHT_LOGGER_ENABLE
     bool "Record Flight data on SD"
     default y

@@ -5,7 +5,7 @@
 > **规范性：** 本文件是 M4 FMS 状态、权限、Failsafe 和 MAVLink 命令安全的唯一详细来源。所有状态/接口字段以 02 ICD 为准。
 
 
-> **项目落位：** M1 的 RC/GCS/数传任务在 `applications/tasks/communication/`，协议解析在 `middleware/protocol/`，`middleware/communication/` 提供遥测队列和 HIL 链路。M4 公共入口在 `middleware/model/fms/fms_interface.c/.h`，QUAD_X4 实现在 `middleware/model/fms/quad_x4/`。当前编译布局在 `middleware/protocol/mavlink/fcu_mavlink_layout.h`，来源清单在 `wire_generation.json`；其引用的 `spec/contracts/FCU.xml` 和 `tools/generate_fcu_mavlink_layout.py` 已从当前 main 删除，故当前布局可供编译但不可从仓库内原始 Dialect 重新生成。HIL 启用时 `task_sim` 独占共用数传 UART，先通过 `telemetry_link_release_radio()` 关闭 M1 数传设备并 detach TX 队列；HIL 退出后关闭 `hil_link` 并恢复 IMU 原生采集源，M1 再通过 `telemetry_link_reclaim_radio()` 重新建立数传设备和队列。UART/CAN 传输复用 `libraries/HAL_Drivers/` 和 RT-Thread 原生设备类。目录和接入见 03 §0。
+> **项目落位：** M1 的 RC/GCS/数传任务在 `applications/tasks/communication/`，协议解析在 `middleware/protocol/`，`middleware/communication/` 提供遥测队列和 HIL 链路。M4 公共入口在 `middleware/model/fms/fms_interface.c/.h`，QUAD_X4 实现在 `middleware/model/fms/quad_x4/`。当前编译布局在 `middleware/protocol/mavlink/fcu_mavlink_layout.h`，来源信息在同目录 `wire_generation.json`；当前仓库没有可复现的私有 Dialect 生成输入链，因此现存布局是编译快照，不得宣称可以从仓库内重新生成或重新证明 CRC_EXTRA。HIL 启用时 `task_sim` 独占共用数传 UART，先通过 `telemetry_link_release_radio()` 关闭 M1 数传设备并 detach TX 队列；HIL 退出后关闭 `hil_link` 并恢复 IMU 原生采集源，M1 再通过 `telemetry_link_reclaim_radio()` 重新建立数传设备和队列。UART/CAN 传输复用 `libraries/HAL_Drivers/` 和 RT-Thread 原生设备类。目录和接入见 03 §0。
 
 ## 1. M1 IO & COMMUNICATION
 
@@ -643,7 +643,7 @@ MAVProxy只转发原始签名帧，不修改签名内容、不代替FCU重新签
 | AUTOPILOT_VERSION | 连接时/请求时 | 固件、能力和版本 |
 | STATUSTEXT | 事件触发 | 人类可读告警/诊断摘要 |
 
-FCU Dialect 定义 14 个私有消息：`FCU_OPERATION_STATUS`、`FCU_NAV_STATUS`、`FCU_SENSOR_HEALTH`、`FCU_CONTROL_STATUS`、`FCU_ACTUATOR_STATUS`、`FCU_LINK_STATUS`、`FCU_STORAGE_STATUS`、`FCU_RESOURCE_STATUS`、`FCU_TIME_STATUS`、`FCU_EVENT`、`FCU_PREARM_STATUS`、`FCU_RC_INPUT_STATUS`、`FCU_BUILD_INFO`、`FCU_SENSOR_METRICS`。其中PREARM_STATUS提供逐项检查ID/结果/原因/检查版本；RC_INPUT_STATUS提供帧新鲜度、质量和failsafe；BUILD_INFO提供Firmware/ABI/Profile/参数集标识。SENSOR_METRICS 提供逐字段有效的衍生诊断，GNSS 星座计数来自 SIL。消息 ID 43000–43013 的当前编译布局保留在 `middleware/protocol/mavlink/fcu_mavlink_layout.h`，`wire_generation.json` 记录了原始输入文件及生成信息。但原始 `spec/contracts/FCU.xml`、`message_registry.json` 和生成脚本已不在当前 main，当前不能复现 mavgen 生成过程或重新证明 CRC_EXTRA。此处的14条消息清单是现存代码布局描述，不等同于当前可再生成的协议源文件；恢复 Dialect 与生成器并重新核验前，不得修改消息 ID/CRC 并宣称协议源闭环。
+FCU Dialect 定义 14 个私有消息：`FCU_OPERATION_STATUS`、`FCU_NAV_STATUS`、`FCU_SENSOR_HEALTH`、`FCU_CONTROL_STATUS`、`FCU_ACTUATOR_STATUS`、`FCU_LINK_STATUS`、`FCU_STORAGE_STATUS`、`FCU_RESOURCE_STATUS`、`FCU_TIME_STATUS`、`FCU_EVENT`、`FCU_PREARM_STATUS`、`FCU_RC_INPUT_STATUS`、`FCU_BUILD_INFO`、`FCU_SENSOR_METRICS`。其中PREARM_STATUS提供逐项检查ID/结果/原因/检查版本；RC_INPUT_STATUS提供帧新鲜度、质量和failsafe；BUILD_INFO提供Firmware/ABI/Profile/参数集标识。SENSOR_METRICS 提供逐字段有效的衍生诊断，GNSS 星座计数来自 SIL。消息 ID 43000–43013 的当前编译布局保留在 `middleware/protocol/mavlink/fcu_mavlink_layout.h`，`wire_generation.json` 记录布局来源与生成信息。当前仓库未保留可复现的私有 Dialect 生成输入链，因此14条消息清单仅描述现存编译布局，不等于协议源文件可在仓库内再生成。修改消息 ID、字段或 CRC_EXTRA 前，必须先建立受控协议源并重新核验；在此之前不得宣称协议生成闭环已完成。
 
 原始1kHz IMU、KF-GINS_QUAD内部协方差、MPC矩阵、完整地图Cell和高频调试数据默认写SD，按需导出，不持续通过115200链路发送。
 

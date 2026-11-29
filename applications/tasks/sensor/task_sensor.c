@@ -27,29 +27,17 @@ static uint32_t consistency_state_epoch;
 static uint32_t sensor_rejects[4], sensor_gaps[4];
 static sensor_context_t imu_context;
 static uint64_t policy_refresh;
-/* Spec 05 §5.3 re-admission: the measured H723 double-precision repropagation
- * cost cannot sustain 100 Hz aiding inside the 8% replay server. Baro/Mag
- * sampling is unchanged; only the admitted aiding rate is decimated and the
- * skipped samples are counted as measurement_rejected admission evidence. */
-/* CR direction A fusion-rate policy. The 2026-11-29 full-rate experiment
- * (all 100 Hz BARO samples fused) saturated the replay server: CPU 18.7%,
- * 4,154 deadline misses and 245 lost GNSS records in 600 s. Raw samples are
- * never lost (the driver, calibration service and health metrics consume every
- * sample); only the FUSION rate is bounded to what the replay server can serve.
- * Zero data loss is enforced for admitted observations by the M3 retry path. */
+/* Production admits at most one Baro/Mag aiding sample per 30 ms.
+ * Bench-only full-rate admission is selected explicitly at compile time. */
 #if defined(FLIGHT_M3_BENCH_ALL_AIDING)
 #define AIDING_MIN_INTERVAL_US 0u
 #else
 #define AIDING_MIN_INTERVAL_US 30000u
 #endif
-/* P9 replay supply. Spec 05 requires <=400 us per 5 ms; bench accuracy work can
- * request a larger measured supply via -DFLIGHT_M3_REPLAY_BUDGET_US without
- * changing the production default (CR: M3-REPLAY-SUPPLY-02). */
-/* Baseline correction (2026-11-28): measured replay step cost is ~85 us against
- * the 30 us reference used when 400 us/5 ms was chosen; full-rate GNSS+BARO
- * admission needs ~85 ms/s, i.e. more than the 8% server. The budget is now a
- * token bucket: 800 us/5 ms average with bounded burst credit (see
- * replay_credit_refill). CR: M3-REPLAY-SUPPLY-02. */
+/* Replay budget is a token bucket over a 5 ms accounting period.
+ * Production defaults to 800 us; the bench all-aiding profile defaults to
+ * 3600 us. Overrides must remain within the 5 ms period and be justified by
+ * measured replay cost and target scheduling evidence. */
 #ifndef FLIGHT_M3_REPLAY_BUDGET_US
 #if defined(FLIGHT_M3_BENCH_ALL_AIDING)
 /* Bench four-source profile: full-rate BARO+MAG+GNSS admission plus mapped
