@@ -20,10 +20,10 @@ def bsp_pkg_check():
     missing = missing_generated_metadata(os.path.abspath("."))
     if missing:
         print("\n===============================================================================")
-        print("RT-Thread generated package metadata is missing:")
+        print("RT-Thread locked package tree is missing or does not match the build lock:")
         for path in missing:
             print("  - " + path)
-        print("Install the OWNER-approved, locked package set with 'pkgs --update'.")
+        print("Run: python tools/bootstrap_rtt_packages.py")
         print("===============================================================================")
         exit(1)
 

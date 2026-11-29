@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "rt_thread_version": "5.3.0",
+  "package_index": {
+    "repository": "https://github.com/RT-Thread/packages.git",
+    "ref": "master",
+    "commit": "a665bac16035c77f09b744bb303acbb44af2e56f",
+    "observed_at": "2026-11-30"
+  },
+  "packages": [
+    {
+      "kconfig_name": "CMSIS_CORE",
+      "package_name": "CMSIS-Core",
+      "version": "latest",
+      "index_path": "/system/CMSIS/CMSIS-Core",
+      "repository": "https://github.com/RT-Thread-packages/CMSIS-Core.git",
+      "commit": "39d8e01f0be84b83a8f11d33756e82ce1ef07a84",
+      "source_path": "packages/CMSIS-Core-latest",
+      "bridge_path": null
+    },
+    {
+      "kconfig_name": "STM32H7_HAL_DRIVER",
+      "package_name": "stm32h7_hal_driver",
+      "version": "latest",
+      "index_path": "/peripherals/hal-sdk/stm32/stm32h7_hal_driver",
+      "repository": "https://github.com/RT-Thread-packages/stm32h7xx-hal-driver.git",
+      "commit": "26d22e5d5e39eb4e9e50c888ee6889cd4d8632b7",
+      "source_path": "libraries/stm32h7_hal_driver-latest",
+      "bridge_path": "packages/stm32h7_hal_driver-latest/SConscript"
+    },
+    {
+      "kconfig_name": "STM32H7_CMSIS_DRIVER",
+      "package_name": "stm32h7_cmsis_driver",
+      "version": "latest",
+      "index_path": "/peripherals/hal-sdk/stm32/stm32h7_cmsis_driver",
+      "repository": "https://github.com/RT-Thread-packages/cmsis-device-h7.git",
+      "commit": "e6cc7377d39fbc99bc732e49bdeba70d5680a668",
+      "source_path": "libraries/stm32h7_cmsis_driver-latest",
+      "bridge_path": "packages/stm32h7_cmsis_driver-latest/SConscript"
+    }
+  ]
+}\n

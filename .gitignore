@@ -52,3 +52,7 @@ work/validation/archives/
 
 # Agent scratch files (never commit)
 .agent_tmp*
+
+# RT-Thread Env HAL-SDK package source checkouts (locked by build_support).
+/libraries/stm32h7_hal_driver-latest/
+/libraries/stm32h7_cmsis_driver-latest/

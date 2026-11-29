@@ -165,9 +165,15 @@ Flight 是面向多旋翼自主飞行的嵌入式飞控工程。当前唯一实�
 
 工程使用根目录 Kconfig、.config、rtconfig.h 和 rtconfig.py 管理配置，默认工具链为 GNU Arm GCC，目标 Cortex-M7 hard-float。RTT_EXEC_PATH 可覆盖工具链目录，RTT_BUILD=debug 可选择调试构建。
 
-预期构建命令：**scons -Q -j8**
+首次构建先按仓库锁定版本安装 RT-Thread 软件包，再执行编译：
 
-当前不能声明 clean build 已通过：SConstruct 使用仓库内现存的 RT-Thread package-tree 检查器；当前检出没有生成的 `packages/` 树，而根 SConscript 仍要求 `packages/SConscript`。在受控生成/安装 package tree 并完成实际构建前，完整固件构建状态保持 BLOCKED。
+```sh
+python tools/bootstrap_rtt_packages.py
+python tools/check_rtt_package_tree.py
+scons -Q -j8
+```
+
+`build_support/rtt_package_lock.json` 固定 RT-Thread 5.3.0 所需的 CMSIS-Core、STM32H7 HAL 和 STM32H7 CMSIS 源码提交。Kconfig 中的 `latest` 仅保留为 Env 包索引的版本选择名；SCons 构建前会核对实际 Git SHA 和 origin，禁止无提示漂移。HAL-SDK 源码按 RT-Thread Env 的共享 `libraries/` 布局安装，`packages/` 中只保留生成的 SCons bridge。
 
 项目当前不启用板载 UTest 注册；自动化 Host 验证由 Runtime 生命周期/资源故障矩阵和 M7 Guard 两组实际测试脚本执行。
 
