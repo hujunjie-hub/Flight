@@ -433,10 +433,10 @@ static void test_cleanup_ack_is_per_thread_and_idempotent(void)
 int main(void)
 {
     test_normal_stop_and_restart();
-    test_stop_request_during_initialization_rolls_back();
     test_reentrant_start_is_rejected();
     test_concurrent_stop_is_serialized();
     test_partial_start_rollback();
+    test_stop_request_during_initialization_rolls_back();
     test_timeout_retains_resources_then_retries();
     test_owner_cannot_join_itself();
     test_detach_failure_is_retryable();
