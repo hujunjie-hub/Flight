@@ -392,8 +392,9 @@ static void test_stop_during_initialization_publishes_cancel_only(void)
     assert(call_count == 0u);
 
     runtime_cancel_start();
-    assert(!runtime_start_cancelled());
+    assert(runtime_start_cancelled()); /* STOPPED is not an active Start transaction. */
     assert(runtime_prepare_start() == RT_EOK);
+    assert(!runtime_start_cancelled());
     runtime_cancel_start();
 }
 
