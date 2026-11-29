@@ -49,6 +49,20 @@ bool hil_serial_is_open(void)
     return serial != RT_NULL;
 }
 
+bool hil_serial_close(void)
+{
+    if (!serial)
+    {
+        return true;
+    }
+    if (rt_device_close(serial) != RT_EOK)
+    {
+        return false;
+    }
+    serial = RT_NULL;
+    return true;
+}
+
 size_t hil_serial_read(uint8_t *buffer, size_t capacity)
 {
     if (!serial || !buffer || capacity == 0u)

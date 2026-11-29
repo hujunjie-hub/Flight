@@ -22,6 +22,18 @@ bool hil_link_is_open(void)
     return hil_serial_is_open();
 }
 
+Status hil_link_close(void)
+{
+    if (!hil_serial_close())
+    {
+        return STATUS_NOT_READY;
+    }
+
+    memset(&rx, 0, sizeof(rx));
+    tx_sequence = 0u;
+    return STATUS_OK;
+}
+
 void hil_link_poll_receive(void (*handle_frame)(const mavlink_hil_frame_t *))
 {
     uint8_t chunk[HIL_RX_CHUNK];

@@ -8,6 +8,9 @@
 #include "fms_interface.h"
 #include "guidance_update/guidance.h"
 #include "telemetry_link/telemetry_link.h"
+#ifdef FLIGHT_SIM_LINK
+#include "sim/hil_link.h"
+#endif
 #include "parameter_store.h"
 #include <math.h>
 #include <string.h>
@@ -539,7 +542,14 @@ int runtime_initialize(void)
 #ifdef FLIGHT_SIM_LINK
     /* The HIL link takes the telemetry UART before any task polls it; M1 then
      * never opens that device, so only task_sim reads HIL frames from it. */
-    telemetry_link_release_radio();
+    {
+        const Status status = telemetry_link_release_radio();
+        if (status != STATUS_OK)
+        {
+            runtime_stats.last_error = status;
+            goto stop_runtime;
+        }
+    }
 #endif
     {
         const Status status = actuator_device_start();
@@ -675,6 +685,21 @@ void runtime_shutdown(void)
     {
         goto shutdown_deferred;
     }
+
+#ifdef FLIGHT_SIM_LINK
+    /* task_sim has exited and released its UART before the telemetry owner
+     * attempts to reclaim the shared port. Failed close/reclaim is retryable. */
+    status = hil_link_close();
+    if (status != STATUS_OK)
+    {
+        goto shutdown_deferred;
+    }
+    status = telemetry_link_reclaim_radio();
+    if (status != STATUS_OK)
+    {
+        goto shutdown_deferred;
+    }
+#endif
 
     status = sensor_imu_stop();
     if (status != STATUS_OK)

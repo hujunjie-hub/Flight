@@ -563,6 +563,17 @@ static void task_sim_entry(void *parameter)
         task_sim_step(now_us, &next_imu_us, &next_actuator_us, &next_heartbeat_us);
         rt_thread_delay_until(&last, rt_tick_from_millisecond(TASK_SIM_PERIOD_MS));
     }
+
+    /* The HIL task owns the UART and external-source selection. Release both
+     * before its RT-Thread cleanup callback acknowledges task exit. */
+    sensor_imu_use_external_source(false);
+    {
+        const Status close_status = hil_link_close();
+        if (close_status != STATUS_OK)
+        {
+            runtime_stats.last_error = close_status;
+        }
+    }
 }
 
 const TaskDescriptor task_sim = {

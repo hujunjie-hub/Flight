@@ -10,11 +10,14 @@ static uint32_t radio_rx, tx_dropped;
 static uint8_t tx_sequence;
 static uint8_t radio_active;
 static uint8_t radio_released;
+static uint8_t tx_queue_ready;
 enum { TX_CAPACITY = 8, TX_FRAME_SIZE = 128 };
 static struct rt_messagequeue tx_queue;
 rt_align(RT_ALIGN_SIZE) static uint8_t tx_pool[RT_MQ_BUF_SIZE(TX_FRAME_SIZE, TX_CAPACITY)];
 static uint8_t tx_frame[TX_FRAME_SIZE];
 static unsigned tx_pending;
+
+static Status open_radio(void);
 
 static uint8_t rx_frame[280]; /* 10-byte header, 255-byte payload, CRC, signature */
 static unsigned rx_length;
@@ -64,16 +67,66 @@ static void receive_byte(uint8_t byte, TelemetryReceive receive)
   receive(id, payload, system, component);
 }
 
-void telemetry_link_release_radio(void)
+Status telemetry_link_release_radio(void)
 {
   radio_released = 1u;
-  if(radio_active) {
-    data_radio_close();
-    radio_active=0u;
-    (void)rt_mq_detach(&tx_queue);
-    tx_pending = 0u;
-    rx_length = 0u;
+
+  if (radio_active)
+  {
+    if (!data_radio_close())
+    {
+      return STATUS_NOT_READY;
+    }
+    radio_active = 0u;
   }
+
+  if (tx_queue_ready)
+  {
+    if (rt_mq_detach(&tx_queue) != RT_EOK)
+    {
+      return STATUS_NOT_READY;
+    }
+    tx_queue_ready = 0u;
+  }
+
+  tx_pending = 0u;
+  rx_length = 0u;
+  return STATUS_OK;
+}
+
+Status telemetry_link_reclaim_radio(void)
+{
+  if (!radio_released)
+  {
+    return STATUS_OK;
+  }
+
+  /* A previous release may have failed after closing the UART but before
+   * detaching its TX queue. Retry that ownership transition before reopening. */
+  if (radio_active)
+  {
+    if (!data_radio_close())
+    {
+      return STATUS_NOT_READY;
+    }
+    radio_active = 0u;
+  }
+  if (tx_queue_ready)
+  {
+    if (rt_mq_detach(&tx_queue) != RT_EOK)
+    {
+      return STATUS_NOT_READY;
+    }
+    tx_queue_ready = 0u;
+  }
+
+  radio_released = 0u;
+  if (open_radio() != STATUS_OK)
+  {
+    radio_released = 1u;
+    return STATUS_NOT_READY;
+  }
+  return STATUS_OK;
 }
 
 void telemetry_link_send(uint32_t id,unsigned extra,const uint8_t *payload,unsigned len) {
@@ -94,15 +147,25 @@ bool telemetry_link_tx_idle(void) {
   return radio_active && !tx_pending && !data_radio_tx_busy();
 }
 
-static void open_radio(void)
+static Status open_radio(void)
 {
-  if (!data_radio_open()) return;
-  if (rt_mq_init(&tx_queue, "telem", tx_pool, TX_FRAME_SIZE, sizeof(tx_pool), RT_IPC_FLAG_FIFO) != RT_EOK)
+  if (radio_active)
   {
-    data_radio_close();
-    return;
+    return STATUS_OK;
   }
+  if (tx_queue_ready || !data_radio_open())
+  {
+    return STATUS_NOT_READY;
+  }
+  if (rt_mq_init(&tx_queue, "telem", tx_pool, TX_FRAME_SIZE,
+                 sizeof(tx_pool), RT_IPC_FLAG_FIFO) != RT_EOK)
+  {
+    (void)data_radio_close();
+    return STATUS_NOT_READY;
+  }
+  tx_queue_ready = 1u;
   radio_active = 1u;
+  return STATUS_OK;
 }
 
 uint32_t telemetry_link_poll_rc(void)
@@ -124,7 +187,7 @@ bool telemetry_link_request_rc_bind(void)
 void telemetry_link_poll_receive(TelemetryReceive receive) {
   uint8_t bytes[256];
   if (!radio_released) {
-    if (!radio_active) open_radio();
+    if (!radio_active) (void)open_radio();
     if (radio_active) {
       const uint32_t tick = rt_tick_get();
       if (tick - last_rx_tick > rt_tick_from_millisecond(100)) rx_length = 0;

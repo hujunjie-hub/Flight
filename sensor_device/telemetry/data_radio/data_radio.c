@@ -41,15 +41,22 @@ bool data_radio_open(void)
     return true;
 }
 
-void data_radio_close(void)
+bool data_radio_close(void)
 {
-    if (radio)
+    if (!radio)
     {
-        (void)rt_device_set_tx_complete(radio, RT_NULL);
-        (void)rt_device_close(radio);
-        radio = RT_NULL;
-        tx_busy = false;
+        return true;
     }
+
+    (void)rt_device_set_tx_complete(radio, RT_NULL);
+    if (rt_device_close(radio) != RT_EOK)
+    {
+        return false;
+    }
+
+    radio = RT_NULL;
+    tx_busy = false;
+    return true;
 }
 
 size_t data_radio_read(uint8_t *buffer, size_t capacity)

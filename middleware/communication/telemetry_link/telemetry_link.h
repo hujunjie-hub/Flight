@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "ports/port_types.h"
 
 enum {
   PARAM_REQUEST_READ = 20, PARAM_REQUEST_LIST = 21, PARAM_VALUE = 22, PARAM_SET = 23,
@@ -28,6 +29,7 @@ void telemetry_link_print_diagnostics(void);
 
 /* Select HIL ownership of the shared radio UART before starting the I/O tasks.
  * ELRS reception stays on its own UART. */
-void telemetry_link_release_radio(void);
+Status telemetry_link_release_radio(void);
+Status telemetry_link_reclaim_radio(void);
 
 #endif
