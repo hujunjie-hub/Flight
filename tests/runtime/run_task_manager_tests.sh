@@ -13,6 +13,7 @@ build_and_run() {
         -I"$ROOT/applications/tasks" \
         "$@" \
         "$ROOT/applications/tasks/task_manager.c" \
+        "$ROOT/applications/runtime/runtime_service.c" \
         "$ROOT/tests/runtime/test_task_manager.c" \
         -o "$BUILD_DIR/$name"
     "$BUILD_DIR/$name"

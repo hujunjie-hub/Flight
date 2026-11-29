@@ -23,6 +23,7 @@ static int running;
 static rt_thread_t self_thread;
 static unsigned shutdown_calls;
 static Status shutdown_result;
+static unsigned shutdown_pending;
 static unsigned cleanup_sem_releases;
 static unsigned hold_deferred_cleanup;
 static unsigned interrupt_nest;
@@ -112,6 +113,7 @@ int runtime_initialize(void)
     cleanup_calls = 0u;
     cleanup_sem_detaches = 0u;
     cleanup_sem_releases = 0u;
+    shutdown_pending = 0u;
     hold_deferred_cleanup = 0u;
     critical_depth = 0u;
     fake_tick = 0u;
@@ -133,11 +135,21 @@ void runtime_request_stop(void)
     running = 0;
 }
 
+int runtime_shutdown_pending(void)
+{
+    return shutdown_pending != 0u;
+}
+
 Status runtime_shutdown(void)
 {
     ++shutdown_calls;
+    shutdown_pending = 1u;
     runtime_request_stop();
     shutdown_result = task_manager_stop();
+    if (shutdown_result == STATUS_OK)
+    {
+        shutdown_pending = 0u;
+    }
     return shutdown_result;
 }
 
@@ -354,9 +366,14 @@ static void test_owner_cannot_join_itself(void)
      * owners when Task Manager rejects self-join. The main-thread service then
      * retries the same shutdown transaction from a non-owner context. */
     assert(runtime_shutdown() == STATUS_NOT_PERMITTED);
+    assert(runtime_shutdown_pending());
     assert(cleanup_calls == 0u && cleanup_sem_detaches == 0u);
     self_thread = RT_NULL;
-    assert(runtime_shutdown() == STATUS_OK);
+
+    /* Exercise the production service wrapper: it retries only the pending
+     * STOPPING transaction and delegates final ownership cleanup to Runtime. */
+    assert(runtime_service() == STATUS_OK);
+    assert(!runtime_shutdown_pending());
     assert(task_manager_can_start());
 }
 
