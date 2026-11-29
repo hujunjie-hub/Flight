@@ -16,9 +16,14 @@ typedef struct {
 
 extern RuntimeData runtime_data;
 
+int runtime_prepare_start(void);
+void runtime_cancel_start(void);
+int runtime_start_cancelled(void);
+int runtime_mark_running(void);
+int runtime_start(void);
 int runtime_initialize(void);
 void runtime_request_stop(void);
-void runtime_shutdown(void);
+Status runtime_shutdown(void);
 int runtime_running(void);
 int task_manager_can_start(void);
 Status task_manager_stop(void);

@@ -32,6 +32,7 @@ static RuntimeConfig config;
 static volatile uint8_t running;
 static volatile uint8_t runtime_lifecycle;
 static volatile uint8_t shutdown_in_progress;
+static volatile uint8_t shutdown_requested;
 static uint32_t initialized_modules;
 static rt_base_t permit_irq_level;
 
@@ -205,12 +206,13 @@ int runtime_initialize(void)
     ClockInstant clock;
     rt_base_t level = rt_hw_interrupt_disable();
 
-    if (runtime_lifecycle != RUNTIME_LIFECYCLE_STOPPED || !task_manager_can_start())
+    /* runtime_prepare_start() reserves INITIALIZING before the Task Manager
+     * reserves STARTING. Do not re-open the start gate from inside init. */
+    if (runtime_lifecycle != RUNTIME_LIFECYCLE_INITIALIZING || shutdown_requested)
     {
         rt_hw_interrupt_enable(level);
         return -RT_EBUSY;
     }
-    runtime_lifecycle = RUNTIME_LIFECYCLE_INITIALIZING;
     running = 0u;
     initialized_modules = 0u;
     rt_hw_interrupt_enable(level);
@@ -325,29 +327,97 @@ int runtime_initialize(void)
     (void)actuator_poll(runtime_now_us(), &runtime_data.actuator);
     (void)actuator_get_capability(&runtime_data.actuator_cap);
     level = rt_hw_interrupt_disable();
+    if (shutdown_requested)
+    {
+        running = 0u;
+        rt_hw_interrupt_enable(level);
+        goto stop_runtime;
+    }
     running = 1u;
-    runtime_lifecycle = RUNTIME_LIFECYCLE_RUNNING;
     rt_hw_interrupt_enable(level);
-    runtime_stats.started = 1u;
     runtime_stats.provisional_parameters = config.provisional;
     runtime_data_record_event(SOURCE_PLATFORM, 0, 19, 1, clock.monotonic_us);
 #ifdef FLIGHT_HOST_SIL
-    LOG_I("Flight pipeline running with SIM_CONTROLLED_STOP.");
+    LOG_I("Flight pipeline initialized; task startup pending (SIM_CONTROLLED_STOP).");
 #else
-    LOG_I("Flight pipeline running: BENCH_INHIBIT; provisional parameters, ARM unavailable.");
+    LOG_I("Flight pipeline initialized; task startup pending: BENCH_INHIBIT, ARM unavailable.");
 #endif
     return RT_EOK;
 
 stop_runtime:
-    runtime_shutdown();
+    runtime_request_stop();
     return -RT_ERROR;
 }
 
 int runtime_running(void) { return running; }
 
+int runtime_prepare_start(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+
+    if (runtime_lifecycle != RUNTIME_LIFECYCLE_STOPPED || shutdown_in_progress)
+    {
+        rt_hw_interrupt_enable(level);
+        return -RT_EBUSY;
+    }
+
+    runtime_lifecycle = RUNTIME_LIFECYCLE_INITIALIZING;
+    running = 0u;
+    runtime_stats.started = 0u;
+    runtime_stats.last_error = STATUS_OK;
+    shutdown_requested = 0u;
+    initialized_modules = 0u;
+    rt_hw_interrupt_enable(level);
+    return RT_EOK;
+}
+
+void runtime_cancel_start(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+
+    /* Called only if the Task Manager could not reserve STARTING. No Runtime
+     * resource initialization has begun in that case. */
+    if (runtime_lifecycle == RUNTIME_LIFECYCLE_INITIALIZING &&
+        initialized_modules == 0u && !running)
+    {
+        runtime_lifecycle = RUNTIME_LIFECYCLE_STOPPED;
+        shutdown_requested = 0u;
+    }
+    rt_hw_interrupt_enable(level);
+}
+
+int runtime_start_cancelled(void)
+{
+    int cancelled;
+    rt_base_t level = rt_hw_interrupt_disable();
+
+    cancelled = shutdown_requested ||
+                runtime_lifecycle != RUNTIME_LIFECYCLE_INITIALIZING;
+    rt_hw_interrupt_enable(level);
+    return cancelled;
+}
+
+int runtime_mark_running(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+
+    if (runtime_lifecycle != RUNTIME_LIFECYCLE_INITIALIZING ||
+        shutdown_requested || !running)
+    {
+        rt_hw_interrupt_enable(level);
+        return -RT_EBUSY;
+    }
+
+    runtime_lifecycle = RUNTIME_LIFECYCLE_RUNNING;
+    runtime_stats.started = 1u;
+    rt_hw_interrupt_enable(level);
+    return RT_EOK;
+}
+
 void runtime_request_stop(void)
 {
     running = 0u;
+    runtime_stats.started = 0u;
 }
 
 static Status runtime_stop_module(uint32_t module, Status (*stop)(void))
@@ -360,29 +430,73 @@ static Status runtime_stop_module(uint32_t module, Status (*stop)(void))
     }
 
     status = stop();
-    if (status == STATUS_OK || status == STATUS_NOT_READY)
+    if (status == STATUS_OK)
     {
         initialized_modules &= ~module;
-        return STATUS_OK;
     }
     return status;
 }
 
-void runtime_shutdown(void)
+
+Status runtime_stop(void)
+{
+    rt_base_t level;
+
+    /* A synchronous teardown from an ISR is never valid. During STARTING,
+     * request cancellation and let runtime_start() perform the rollback once
+     * the current initialization step has returned. */
+    if (rt_interrupt_get_nest() != 0u)
+    {
+        return STATUS_NOT_PERMITTED;
+    }
+
+    level = rt_hw_interrupt_disable();
+    if (runtime_lifecycle == RUNTIME_LIFECYCLE_STOPPED)
+    {
+        rt_hw_interrupt_enable(level);
+        return STATUS_OK;
+    }
+    if (runtime_lifecycle == RUNTIME_LIFECYCLE_INITIALIZING)
+    {
+        shutdown_requested = 1u;
+        running = 0u;
+        runtime_stats.started = 0u;
+        rt_hw_interrupt_enable(level);
+        return STATUS_NOT_READY;
+    }
+    rt_hw_interrupt_enable(level);
+
+    runtime_request_stop();
+    return runtime_shutdown();
+}
+
+Status runtime_shutdown(void)
 {
     Status status;
     Status actuator_stop_status;
-    rt_base_t level = rt_hw_interrupt_disable();
+    rt_base_t level;
 
-    if (shutdown_in_progress || runtime_lifecycle == RUNTIME_LIFECYCLE_STOPPED)
+    if (rt_interrupt_get_nest() != 0u)
+    {
+        return STATUS_NOT_PERMITTED;
+    }
+
+    level = rt_hw_interrupt_disable();
+    if (shutdown_in_progress)
     {
         rt_hw_interrupt_enable(level);
-        return;
+        return STATUS_NOT_READY;
+    }
+    if (runtime_lifecycle == RUNTIME_LIFECYCLE_STOPPED)
+    {
+        rt_hw_interrupt_enable(level);
+        return STATUS_OK;
     }
 
     shutdown_in_progress = 1u;
     runtime_lifecycle = RUNTIME_LIFECYCLE_STOPPING;
     running = 0u;
+    runtime_stats.started = 0u;
     rt_hw_interrupt_enable(level);
 
     /* Physical inhibit and guard revocation precede all task joins. The device
@@ -393,7 +507,15 @@ void runtime_shutdown(void)
         runtime_stats.last_error = status;
         LOG_E("Actuator driver inhibit not confirmed; retaining device ownership");
     }
-    actuator_stop_status = runtime_stop_module(RUNTIME_MODULE_ACTUATOR, actuator_stop);
+    /* Revoke M7's permit/demand path before joining its task. Keep the module
+     * ownership bit until the post-join Stop succeeds, so a failed join cannot
+     * make the guard appear fully released. */
+    actuator_stop_status = actuator_stop();
+    if (actuator_stop_status != STATUS_OK)
+    {
+        runtime_stats.last_error = actuator_stop_status;
+        LOG_E("M7 guard revocation failed; retaining actuator ownership");
+    }
 
     status = task_manager_stop();
     if (status != STATUS_OK)
@@ -422,13 +544,11 @@ void runtime_shutdown(void)
         goto shutdown_deferred;
     }
 
-    if (actuator_stop_status != STATUS_OK)
+    /* Complete module Stop only after every task has acknowledged exit. */
+    status = runtime_stop_module(RUNTIME_MODULE_ACTUATOR, actuator_stop);
+    if (status != STATUS_OK)
     {
-        status = runtime_stop_module(RUNTIME_MODULE_ACTUATOR, actuator_stop);
-        if (status != STATUS_OK)
-        {
-            goto shutdown_deferred;
-        }
+        goto shutdown_deferred;
     }
 
     status = runtime_stop_module(RUNTIME_MODULE_GUIDANCE, guidance_stop);
@@ -461,12 +581,12 @@ void runtime_shutdown(void)
         goto shutdown_deferred;
     }
 
-    runtime_stats.started = 0u;
     level = rt_hw_interrupt_disable();
     runtime_lifecycle = RUNTIME_LIFECYCLE_STOPPED;
+    shutdown_requested = 0u;
     shutdown_in_progress = 0u;
     rt_hw_interrupt_enable(level);
-    return;
+    return STATUS_OK;
 
 shutdown_deferred:
     runtime_stats.last_error = status;
@@ -474,4 +594,5 @@ shutdown_deferred:
     level = rt_hw_interrupt_disable();
     shutdown_in_progress = 0u;
     rt_hw_interrupt_enable(level);
+    return status;
 }

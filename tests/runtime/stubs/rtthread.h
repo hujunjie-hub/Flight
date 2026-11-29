@@ -45,6 +45,7 @@ rt_err_t rt_thread_init(struct rt_thread *thread, const char *name,
 rt_err_t rt_thread_startup(rt_thread_t thread);
 rt_err_t rt_thread_detach(rt_thread_t thread);
 rt_thread_t rt_thread_self(void);
+rt_uint8_t rt_interrupt_get_nest(void);
 
 rt_base_t rt_enter_critical(void);
 void rt_exit_critical(void);

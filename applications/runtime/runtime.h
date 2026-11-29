@@ -7,6 +7,9 @@ extern "C" {
 #endif
 /* Starts the modules and the statically configured RT-Thread tasks. */
 int runtime_start(void);
+/* Requests a fail-closed stop. May be retried from a non-ISR, non-owner
+ * context after STATUS_NOT_READY / STATUS_NOT_PERMITTED. */
+Status runtime_stop(void);
 
 /* These entry points copy typed input into bounded mailboxes. Only a trusted
  * protocol adapter may call them; they do not grant authority or ARM. */
