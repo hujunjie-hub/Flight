@@ -162,6 +162,7 @@ build_and_run_runtime_startup_fault_matrix() {
         -I"$ROOT/middleware/model/control" \
         -I"$ROOT/middleware/model/fms" \
         -I"$ROOT/middleware/guidance" \
+        -I"$ROOT/sensor_device" \
         -I"$ROOT/tests/runtime/stubs" \
         "$ROOT/applications/runtime/runtime.c" \
         "$ROOT/applications/runtime/runtime_service.c" \
