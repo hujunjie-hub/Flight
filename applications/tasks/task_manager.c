@@ -104,7 +104,6 @@ static int task_manager_mark_running(void)
 static void task_thread_cleanup(struct rt_thread *thread)
 {
     unsigned i;
-
     if (!thread)
     {
         return;

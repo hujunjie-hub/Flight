@@ -31,6 +31,8 @@ static int nested_start_result;
 static unsigned reenter_stop;
 static Status nested_stop_result;
 
+int runtime_start(void);
+
 #if defined(FLIGHT_SIM_LINK)
 #define BASE_TASK_COUNT 7u
 #elif defined(FLIGHT_HOST_TEST)
@@ -270,8 +272,6 @@ rt_base_t rt_hw_interrupt_disable(void) { return 0; }
 void rt_hw_interrupt_enable(rt_base_t level) { (void)level; }
 rt_tick_t rt_tick_from_millisecond(rt_int32_t ms) { return (rt_tick_t)ms; }
 rt_tick_t rt_tick_get(void) { return fake_tick; }
-
-int runtime_start(void);
 
 static void test_normal_stop_and_restart(void)
 {
