@@ -32,6 +32,7 @@ static unsigned interrupt_nest;
 static unsigned reenter_start;
 static int nested_start_result;
 static unsigned cancel_start_after_prepare;
+static unsigned cancel_during_runtime_init;
 static unsigned cancel_during_startup_at;
 static unsigned runtime_initialize_calls;
 static unsigned reenter_stop;
@@ -124,6 +125,10 @@ int runtime_initialize(void)
     hold_deferred_cleanup = 0u;
     critical_depth = 0u;
     fake_tick = 0u;
+    if (cancel_during_runtime_init)
+    {
+        cancel_start_after_init = 1u;
+    }
     memset(threads, 0, sizeof(threads));
     memset(detach_attempts, 0, sizeof(detach_attempts));
     runtime_data.imu_event.initialized = 1;
@@ -512,7 +517,8 @@ static void test_stop_request_during_initialization_rolls_back(void)
 {
     const unsigned shutdown_before = shutdown_calls;
 
-    cancel_start_after_init = 1u;
+    cancel_start_after_init = 0u;
+    cancel_during_runtime_init = 1u;
     assert(runtime_start() != RT_EOK);
     assert(startup_calls == 0u && detach_calls == 0u && cleanup_calls == 0u);
     assert(shutdown_calls == shutdown_before + 1u);
@@ -520,6 +526,7 @@ static void test_stop_request_during_initialization_rolls_back(void)
     assert(task_manager_can_start());
 
     cancel_start_after_init = 0u;
+    cancel_during_runtime_init = 0u;
     assert(runtime_start() == RT_EOK);
     runtime_request_stop();
     assert(task_manager_stop() == STATUS_OK);
