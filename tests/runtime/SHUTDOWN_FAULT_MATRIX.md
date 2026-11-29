@@ -29,6 +29,7 @@ initialization must reject the still-live owner state.
 Run sh tests/runtime/run_task_manager_tests.sh to execute:
 
 - HIL UART Close failure, retained handle, retry, and idempotent repeated Close.
+- HIL link Close failure preserves RX parser state and a later Close retry clears it.
 - IMU injection-queue detach failure, RX callback unregister failure, device
   Close failure, callback quiescence, retry, and restart.
 - DShot inhibit failure and device Close failure through the adapter boundary.

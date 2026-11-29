@@ -147,3 +147,16 @@ build_and_run_runtime_shutdown_fault_matrix() {
     "$BUILD_DIR/runtime_shutdown_fault_matrix"
 }
 build_and_run_runtime_shutdown_fault_matrix
+
+build_and_run_hil_link_ownership() {
+    cc -std=c99 -Wall -Wextra -Werror \
+        -I"$ROOT/middleware/communication" \
+        -I"$ROOT/middleware/protocol" \
+        -I"$ROOT/middleware/contracts" \
+        -I"$ROOT/sensor_device" \
+        "$ROOT/middleware/communication/sim/hil_link.c" \
+        "$ROOT/tests/runtime/test_hil_link_ownership.c" \
+        -o "$BUILD_DIR/hil_link_ownership"
+    "$BUILD_DIR/hil_link_ownership"
+}
+build_and_run_hil_link_ownership
