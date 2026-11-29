@@ -169,21 +169,21 @@ Flight 是面向多旋翼自主飞行的嵌入式飞控工程。当前唯一实�
 
 当前不能声明 clean build 已通过：SConstruct 使用仓库内现存的 RT-Thread package-tree 检查器；当前检出没有生成的 `packages/` 树，而根 SConscript 仍要求 `packages/SConscript`。在受控生成/安装 package tree 并完成实际构建前，完整固件构建状态保持 BLOCKED。
 
-项目不启用板载 UTest 注册。未提供实现的 target-test 集成入口已从 Kconfig 和 SCons 入口移除；当前 Host 验证只通过实际存在的 Runtime 与 M7 测试脚本执行。
+项目当前不启用板载 UTest 注册；自动化 Host 验证由 Runtime 生命周期/资源故障矩阵和 M7 Guard 两组实际测试脚本执行。
 
 ### 5.2 当前配置
 
 - **已启用：** FLIGHT_RUNTIME_ENABLE、FLIGHT_BENCH_TUNING、FLIGHT_LOGGER_ENABLE、FLIGHT_NOR_LOG_ENABLE、INS_BACKEND_ENABLE、INS_REPLAY_ENABLE、SENSOR_PROCESSING_ENABLE、SENSOR_INTEGRITY_ENABLE、FMS_ENABLE、GUIDANCE_ENABLE、CONTROLLER_ENABLE。
-- **未启用：** FLIGHT_SIM_LINK、Flight target UTest。
+- **未启用：** FLIGHT_SIM_LINK。
 
 ### 5.3 当前验证状态
 
 | 验证范围 | 当前结果 | 证据 |
 |---|---|---|
-| Runtime / Task Manager / 启动与关闭故障矩阵 | PASS | [Runtime CI](https://github.com/hujunjie-hub/Flight/actions/runs/46284286038) |
-| M7 Guard Host + ASan/UBSan | PASS | [M7 CI](https://github.com/hujunjie-hub/Flight/actions/runs/46284286053) |
+| Runtime / Task Manager / Startup 与 Shutdown 故障矩阵 | PASS | [Runtime CI](https://github.com/hujunjie-hub/Flight/actions/runs/46286371113) |
+| M7 Guard Host + ASan/UBSan | PASS | [M7 CI](https://github.com/hujunjie-hub/Flight/actions/runs/46286371132) |
 | 完整 SCons / Cortex-M7 固件链接 | BLOCKED | 当前 package tree 未生成，尚无当前固件 map/ELF |
-| M3 数值回归、M4/M5/M6 集成及完整 SIL | NOT_RUN | 当前仓库未保留对应可执行测试套件 |
+| M3 数值回归、M4/M5/M6 集成及完整 SIL | NOT_RUN | 当前基线尚未执行完整算法与闭环验证 |
 | H723 目标板、DMA/Cache、WCET、栈水位和波形 | NOT_RUN | 需要目标板实测 |
 | 完整 HIL 与实机飞行 | NOT_RUN | 尚无完整闭环与飞行放行证据 |
 
