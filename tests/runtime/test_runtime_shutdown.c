@@ -23,6 +23,7 @@ static Status nested_service_result;
 static unsigned imu_stop_failures, guidance_failures, fms_failures;
 static unsigned controller_failures, estimator_failures;
 static unsigned dshot_close_failures, data_deinit_failures;
+static unsigned interrupt_nest;
 
 static void record_call(unsigned call)
 {
@@ -53,12 +54,13 @@ static void reset_state(void)
     imu_stop_failures = guidance_failures = fms_failures = 0u;
     controller_failures = estimator_failures = 0u;
     dshot_close_failures = data_deinit_failures = 0u;
+    interrupt_nest = 0u;
     runtime_test_prepare_shutdown();
 }
 
 rt_base_t rt_hw_interrupt_disable(void) { return 0; }
 void rt_hw_interrupt_enable(rt_base_t level) { (void)level; }
-rt_uint8_t rt_interrupt_get_nest(void) { return 0u; }
+rt_uint8_t rt_interrupt_get_nest(void) { return (rt_uint8_t)interrupt_nest; }
 rt_err_t rt_sem_release(struct rt_semaphore *sem) { (void)sem; return RT_EOK; }
 
 static void reset_state_to_stopped(void)
@@ -494,8 +496,61 @@ static void test_runtime_data_failure_retry_shutdown_and_restart(void)
     assert(!runtime_shutdown_pending());
 }
 
+static void test_runtime_stop_from_interrupt_is_rejected_without_teardown(void)
+{
+    reset_state();
+    interrupt_nest = 1u;
+
+    assert(runtime_stop() == STATUS_NOT_PERMITTED);
+    assert(runtime_running());
+    assert(!runtime_shutdown_pending());
+    assert(call_count == 0u);
+
+    interrupt_nest = 0u;
+    assert(runtime_stop() == STATUS_OK);
+    assert(!runtime_shutdown_pending());
+}
+
+static void test_runtime_shutdown_from_interrupt_is_rejected_without_teardown(void)
+{
+    reset_state();
+    interrupt_nest = 1u;
+
+    assert(runtime_shutdown() == STATUS_NOT_PERMITTED);
+    assert(runtime_running());
+    assert(!runtime_shutdown_pending());
+    assert(call_count == 0u);
+
+    interrupt_nest = 0u;
+    assert(runtime_shutdown() == STATUS_OK);
+    assert(!runtime_shutdown_pending());
+}
+
+static void test_runtime_service_from_interrupt_does_not_retry_shutdown(void)
+{
+    unsigned calls_before;
+
+    reset_state();
+    hil_close_failures = 1u;
+    assert(runtime_shutdown() == STATUS_NOT_READY);
+    assert(runtime_shutdown_pending());
+    calls_before = call_count;
+
+    interrupt_nest = 1u;
+    assert(runtime_service() == STATUS_NOT_PERMITTED);
+    assert(runtime_shutdown_pending());
+    assert(call_count == calls_before);
+
+    interrupt_nest = 0u;
+    assert(runtime_service() == STATUS_OK);
+    assert(!runtime_shutdown_pending());
+}
+
 int main(void)
 {
+    test_runtime_stop_from_interrupt_is_rejected_without_teardown();
+    test_runtime_shutdown_from_interrupt_is_rejected_without_teardown();
+    test_runtime_service_from_interrupt_does_not_retry_shutdown();
     test_inhibit_failure_holds_all_downstream_owners();
     test_first_inhibit_failure_recovers_after_join();
     test_task_join_failure_blocks_peripheral_release();
