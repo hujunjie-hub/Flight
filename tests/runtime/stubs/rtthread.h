@@ -29,6 +29,7 @@ struct rt_semaphore {
 };
 
 #define RT_EOK 0
+#define RT_EBUSY 1
 #define RT_IPC_FLAG_FIFO 0u
 #define RT_NULL ((void *)0)
 
