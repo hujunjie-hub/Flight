@@ -23,11 +23,11 @@ static volatile int g_isr_task_stop_status;
 static volatile int g_isr_service_status;
 
 /*
- * EXTI0 is unused by the current CubeMX board configuration. Pend its NVIC
- * vector in software to enter a real Cortex-M interrupt without depending on
- * an external pin or peripheral event.
+ * The BSP uses IWDG for watchdog servicing and does not install a WWDG IRQ
+ * handler. Pend the unused WWDG NVIC vector in software to enter a real
+ * Cortex-M interrupt without depending on an external pin or peripheral event.
  */
-void EXTI0_IRQHandler(void)
+void WWDG_IRQHandler(void)
 {
     rt_interrupt_enter();
 
@@ -55,18 +55,18 @@ static int run_isr_boundary_test(void)
     g_isr_task_stop_status = STATUS_OK;
     g_isr_service_status = STATUS_NOT_READY;
 
-    NVIC_ClearPendingIRQ(EXTI0_IRQn);
-    NVIC_SetPriority(EXTI0_IRQn, 6u);
-    NVIC_EnableIRQ(EXTI0_IRQn);
-    NVIC_SetPendingIRQ(EXTI0_IRQn);
+    NVIC_ClearPendingIRQ(WWDG_IRQn);
+    NVIC_SetPriority(WWDG_IRQn, 6u);
+    NVIC_EnableIRQ(WWDG_IRQn);
+    NVIC_SetPendingIRQ(WWDG_IRQn);
 
     for (wait_ms = 0u; wait_ms < 1000u && !g_isr_test_done; ++wait_ms)
     {
         rt_thread_mdelay(1);
     }
 
-    NVIC_DisableIRQ(EXTI0_IRQn);
-    NVIC_ClearPendingIRQ(EXTI0_IRQn);
+    NVIC_DisableIRQ(WWDG_IRQn);
+    NVIC_ClearPendingIRQ(WWDG_IRQn);
 
     if (!g_isr_test_done ||
         g_isr_running_before != 1 ||

@@ -47,7 +47,7 @@ config FLIGHT_RUNTIME_TARGET_VALIDATION
     depends on FLIGHT_RUNTIME_ENABLE && FINSH_USING_MSH && SOC_STM32H723ZG
     help
       Adds the flight_lifecycle_test MSH command for H723 bench validation.
-      It software-pends the unused EXTI0 vector to verify ISR-safe stop
+      It software-pends the unused WWDG vector to verify ISR-safe stop
       requests, then repeats Runtime Start/Stop and verifies that every
       started TCB cleanup callback runs in the RT-Thread idle thread.
       Requires BENCH_INHIBIT and disconnected propellers.
