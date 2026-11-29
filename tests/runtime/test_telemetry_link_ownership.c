@@ -11,6 +11,7 @@ static unsigned adapter_close_calls;
 static unsigned queue_init_calls;
 static unsigned queue_detach_calls;
 static unsigned fail_queue_init;
+static unsigned fail_queue_detach;
 static unsigned fail_adapter_close;
 static unsigned fail_adapter_open_after_acquire;
 static unsigned adapter_owned;
@@ -106,6 +107,11 @@ rt_err_t rt_mq_detach(struct rt_messagequeue *mq)
 {
     assert(mq && mq->initialized);
     ++queue_detach_calls;
+    if (fail_queue_detach)
+    {
+        --fail_queue_detach;
+        return -1;
+    }
     mq->initialized = 0;
     return RT_EOK;
 }
@@ -138,6 +144,7 @@ static void reset_state(void)
     queue_init_calls = 0u;
     queue_detach_calls = 0u;
     fail_queue_init = 0u;
+    fail_queue_detach = 0u;
     fail_adapter_close = 0u;
     fail_adapter_open_after_acquire = 0u;
     adapter_callback_ready = 0u;
@@ -218,6 +225,31 @@ static void test_close_failure_keeps_release_pending_for_retry(void)
     assert(!adapter_owned && queue_detach_calls == 2u);
 }
 
+static void test_queue_detach_failure_retains_queue_owner(void)
+{
+    reset_state();
+    telemetry_link_poll_receive(NULL);
+    assert(adapter_owned && queue_init_calls == 1u);
+
+    fail_queue_detach = 1u;
+    assert(telemetry_link_release_radio() == STATUS_NOT_READY);
+    assert(!adapter_owned);
+    assert(queue_detach_calls == 1u);
+
+    /* UART close succeeded, but the TX queue is still owned. Reclaim must
+     * detach that exact queue before creating a replacement or reopening. */
+    assert(telemetry_link_reclaim_radio() == STATUS_OK);
+    assert(adapter_owned);
+    assert(adapter_open_calls == 2u);
+    assert(adapter_close_calls == 2u);
+    assert(queue_detach_calls == 2u);
+    assert(queue_init_calls == 2u);
+
+    assert(telemetry_link_release_radio() == STATUS_OK);
+    assert(!adapter_owned);
+    assert(queue_detach_calls == 3u);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -232,6 +264,10 @@ int main(int argc, char **argv)
     else if (strcmp(argv[1], "close-retry") == 0)
     {
         test_close_failure_keeps_release_pending_for_retry();
+    }
+    else if (strcmp(argv[1], "queue-detach-failure") == 0)
+    {
+        test_queue_detach_failure_retains_queue_owner();
     }
     else
     {

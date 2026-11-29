@@ -16,6 +16,8 @@ static unsigned calls[64], call_count;
 static unsigned inhibit_calls, inhibit_fail_mask;
 static unsigned actuator_stop_calls, actuator_stop_fail_at;
 static unsigned task_stop_failures, hil_close_failures, radio_failures;
+static unsigned reenter_shutdown;
+static Status nested_shutdown_result;
 static unsigned imu_stop_failures, guidance_failures, fms_failures;
 static unsigned controller_failures, estimator_failures;
 static unsigned dshot_close_failures, data_deinit_failures;
@@ -42,6 +44,8 @@ static void reset_state(void)
     call_count = inhibit_calls = inhibit_fail_mask = 0u;
     actuator_stop_calls = actuator_stop_fail_at = 0u;
     task_stop_failures = hil_close_failures = radio_failures = 0u;
+    reenter_shutdown = 0u;
+    nested_shutdown_result = STATUS_OK;
     imu_stop_failures = guidance_failures = fms_failures = 0u;
     controller_failures = estimator_failures = 0u;
     dshot_close_failures = data_deinit_failures = 0u;
@@ -70,6 +74,11 @@ Status actuator_stop(void)
 Status task_manager_stop(void)
 {
     record_call(CALL_TASK_STOP);
+    if (reenter_shutdown)
+    {
+        reenter_shutdown = 0u;
+        nested_shutdown_result = runtime_shutdown();
+    }
     if (task_stop_failures) { --task_stop_failures; return STATUS_DEADLINE_MISSED; }
     return STATUS_OK;
 }
@@ -238,6 +247,107 @@ static void test_algorithm_stop_failure_blocks_following_modules(void)
     assert(runtime_service() == STATUS_OK);
 }
 
+static void test_fms_stop_failure_blocks_controller_and_later_owners(void)
+{
+    reset_state();
+    fms_failures = 1u;
+    assert(runtime_shutdown() == STATUS_NOT_READY);
+    assert(count_call(CALL_GUIDANCE_STOP) == 1u);
+    assert(count_call(CALL_FMS_STOP) == 1u);
+    assert_not_called(CALL_CONTROLLER_STOP);
+    assert_not_called(CALL_ESTIMATOR_STOP);
+    assert_not_called(CALL_DSHOT_CLOSE);
+    assert(runtime_service() == STATUS_OK);
+    assert(count_call(CALL_FMS_STOP) == 2u);
+}
+
+static void test_controller_stop_failure_blocks_estimator_and_later_owners(void)
+{
+    reset_state();
+    controller_failures = 1u;
+    assert(runtime_shutdown() == STATUS_NOT_READY);
+    assert(count_call(CALL_GUIDANCE_STOP) == 1u);
+    assert(count_call(CALL_FMS_STOP) == 1u);
+    assert(count_call(CALL_CONTROLLER_STOP) == 1u);
+    assert_not_called(CALL_ESTIMATOR_STOP);
+    assert_not_called(CALL_DSHOT_CLOSE);
+    assert(runtime_service() == STATUS_OK);
+    assert(count_call(CALL_CONTROLLER_STOP) == 2u);
+}
+
+static void test_estimator_stop_failure_blocks_output_release(void)
+{
+    reset_state();
+    estimator_failures = 1u;
+    assert(runtime_shutdown() == STATUS_NOT_READY);
+    assert(count_call(CALL_GUIDANCE_STOP) == 1u);
+    assert(count_call(CALL_FMS_STOP) == 1u);
+    assert(count_call(CALL_CONTROLLER_STOP) == 1u);
+    assert(count_call(CALL_ESTIMATOR_STOP) == 1u);
+    assert_not_called(CALL_DSHOT_CLOSE);
+    assert_not_called(CALL_DATA_DEINIT);
+    assert(runtime_service() == STATUS_OK);
+    assert(count_call(CALL_ESTIMATOR_STOP) == 2u);
+}
+
+static void test_multiple_release_failures_advance_one_owner_per_retry(void)
+{
+    reset_state();
+    hil_close_failures = 1u;
+    radio_failures = 1u;
+    imu_stop_failures = 1u;
+    guidance_failures = 1u;
+    dshot_close_failures = 1u;
+    data_deinit_failures = 1u;
+
+    assert(runtime_shutdown() == STATUS_NOT_READY);
+    assert(count_call(CALL_HIL_CLOSE) == 1u);
+    assert_not_called(CALL_RADIO_RECLAIM);
+    assert_not_called(CALL_IMU_STOP);
+
+    assert(runtime_service() == STATUS_NOT_READY);
+    assert(count_call(CALL_HIL_CLOSE) == 2u);
+    assert(count_call(CALL_RADIO_RECLAIM) == 1u);
+    assert_not_called(CALL_IMU_STOP);
+
+    assert(runtime_service() == STATUS_NOT_READY);
+    assert(count_call(CALL_HIL_CLOSE) == 3u);
+    assert(count_call(CALL_RADIO_RECLAIM) == 2u);
+    assert(count_call(CALL_IMU_STOP) == 1u);
+    assert_not_called(CALL_GUIDANCE_STOP);
+
+    assert(runtime_service() == STATUS_NOT_READY);
+    assert(count_call(CALL_IMU_STOP) == 2u);
+    assert(count_call(CALL_GUIDANCE_STOP) == 1u);
+    assert_not_called(CALL_DSHOT_CLOSE);
+
+    assert(runtime_service() == STATUS_NOT_READY);
+    assert(count_call(CALL_GUIDANCE_STOP) == 2u);
+    assert(count_call(CALL_FMS_STOP) == 1u);
+    assert(count_call(CALL_CONTROLLER_STOP) == 1u);
+    assert(count_call(CALL_ESTIMATOR_STOP) == 1u);
+    assert(count_call(CALL_DSHOT_CLOSE) == 1u);
+    assert_not_called(CALL_DATA_DEINIT);
+
+    assert(runtime_service() == STATUS_NOT_READY);
+    assert(count_call(CALL_DSHOT_CLOSE) == 2u);
+    assert(count_call(CALL_DATA_DEINIT) == 1u);
+
+    assert(runtime_service() == STATUS_OK);
+    assert(count_call(CALL_DATA_DEINIT) == 2u);
+    assert(!runtime_shutdown_pending());
+}
+
+static void test_reentrant_runtime_shutdown_is_serialized(void)
+{
+    reset_state();
+    reenter_shutdown = 1u;
+    assert(runtime_shutdown() == STATUS_OK);
+    assert(nested_shutdown_result == STATUS_NOT_READY);
+    assert(count_call(CALL_TASK_STOP) == 1u);
+    assert(!runtime_shutdown_pending());
+}
+
 static void test_final_inhibit_failure_blocks_dshot_close_and_ipc_detach(void)
 {
     reset_state();
@@ -295,6 +405,11 @@ int main(void)
     test_radio_reclaim_failure_blocks_later_owners();
     test_imu_stop_failure_blocks_later_owners();
     test_algorithm_stop_failure_blocks_following_modules();
+    test_fms_stop_failure_blocks_controller_and_later_owners();
+    test_controller_stop_failure_blocks_estimator_and_later_owners();
+    test_estimator_stop_failure_blocks_output_release();
+    test_multiple_release_failures_advance_one_owner_per_retry();
+    test_reentrant_runtime_shutdown_is_serialized();
     test_final_inhibit_failure_blocks_dshot_close_and_ipc_detach();
     test_dshot_close_failure_blocks_runtime_data_detach();
     test_runtime_data_failure_retry_shutdown_and_restart();

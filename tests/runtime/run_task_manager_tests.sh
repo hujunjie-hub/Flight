@@ -45,6 +45,7 @@ build_and_run_telemetry_ownership() {
     "$BUILD_DIR/telemetry_link" partial
     "$BUILD_DIR/telemetry_link" queue-failure
     "$BUILD_DIR/telemetry_link" close-retry
+    "$BUILD_DIR/telemetry_link" queue-detach-failure
 }
 
 build_and_run_telemetry_ownership

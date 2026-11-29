@@ -17,6 +17,7 @@ static unsigned fail_start_at;
 static unsigned fail_detach_at;
 static unsigned timeout_once;
 static unsigned fail_sem_init;
+static unsigned fail_cleanup_sem_detach;
 static unsigned fail_runtime_init;
 static unsigned critical_depth;
 static unsigned fake_tick;
@@ -234,6 +235,11 @@ rt_err_t rt_sem_detach(struct rt_semaphore *sem)
     if (sem->name && strcmp(sem->name, "flight_exit") == 0)
     {
         ++cleanup_sem_detaches;
+        if (fail_cleanup_sem_detach)
+        {
+            --fail_cleanup_sem_detach;
+            return -1;
+        }
     }
     sem->initialized = 0;
     return RT_EOK;
@@ -433,6 +439,31 @@ static void test_partial_detach_failure_retries_only_unreleased_suffix(void)
     assert(task_manager_stop() == STATUS_OK);
 }
 
+static void test_cleanup_semaphore_detach_failure_is_retryable(void)
+{
+    assert(runtime_start() == RT_EOK);
+    runtime_request_stop();
+    fail_cleanup_sem_detach = 1u;
+
+    assert(task_manager_stop() == STATUS_NOT_READY);
+    assert(cleanup_calls == EXPECTED_TASK_COUNT);
+    assert(cleanup_sem_detaches == 1u);
+    assert(!task_manager_can_start());
+
+    /* Every TCB has already acknowledged cleanup. The failed IPC detach must
+     * be retried without rerunning cleanup or making the manager startable. */
+    assert(task_manager_stop() == STATUS_OK);
+    assert(cleanup_calls == EXPECTED_TASK_COUNT);
+    assert(cleanup_sem_detaches == 2u);
+    assert(task_manager_can_start());
+    fail_cleanup_sem_detach = 0u;
+
+    assert(runtime_start() == RT_EOK);
+    runtime_request_stop();
+    assert(task_manager_stop() == STATUS_OK);
+    assert(task_manager_can_start());
+}
+
 static void test_init_failures_leave_manager_reusable(void)
 {
     fail_runtime_init = 1u;
@@ -553,6 +584,7 @@ int main(void)
     test_owner_cannot_join_itself();
     test_detach_failure_is_retryable();
     test_partial_detach_failure_retries_only_unreleased_suffix();
+    test_cleanup_semaphore_detach_failure_is_retryable();
     test_stop_from_interrupt_is_rejected();
     test_cleanup_ack_is_per_thread_and_idempotent();
     test_init_failures_leave_manager_reusable();

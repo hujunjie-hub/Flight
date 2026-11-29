@@ -36,10 +36,13 @@ Run sh tests/runtime/run_task_manager_tests.sh to execute:
 - Every RuntimeData IPC detach failure position, suffix retention, retry,
   repeated Deinit, and partial-initialization rollback.
 - Runtime shutdown ordering gates for task join, M7 Stop, DShot inhibit, HIL
-  Close, telemetry reclaim, IMU stop, algorithm Stop, DShot Close, and
-  RuntimeData Deinit.
-- Task Manager partial TCB-detach prefix preservation, retry of the failed
-  suffix, repeated Shutdown service, and restart after cleanup.
+  Close, telemetry reclaim, IMU stop, each Guidance/FMS/Controller/Estimator
+  Stop gate, DShot Close, and RuntimeData Deinit.
+- Chained HIL, telemetry, IMU, Guidance, DShot, and RuntimeData failures across
+  successive Shutdown service retries, plus reentrant Shutdown serialization.
+- Task Manager partial TCB-detach prefix preservation, cleanup-semaphore
+  Detach failure/retry after all TCB acknowledgements, repeated Shutdown
+  service, and restart after cleanup.
 
 The host fault matrix is not HIL/board evidence. Hardware Close/STOP behavior,
 DMA/ISR quiescence, and target RT-Thread failure semantics still require the
