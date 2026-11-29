@@ -1,6 +1,9 @@
+#define _POSIX_C_SOURCE 200809L
 #include <assert.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "runtime_internal.h"
 #include "task_config.h"
@@ -71,13 +74,109 @@ static unsigned calls[STEP_COUNT];
 static unsigned stop_calls[5];
 static struct rt_thread *rt_threads[16];
 static unsigned rt_thread_count;
-static unsigned rt_critical_depth;
+static __thread unsigned rt_critical_depth;
 static unsigned rt_fake_tick;
 static unsigned rt_sem_init_failures;
 static unsigned rt_thread_init_fail_at;
 static unsigned rt_thread_start_fail_at;
 static unsigned rt_thread_init_calls;
 static unsigned rt_thread_start_calls;
+
+/* Host-side RT-Thread critical-section model. Recursive locking is required
+ * because production paths nest interrupt masking inside scheduler critical
+ * sections (and cleanup callbacks query Runtime state while joining). */
+static pthread_mutex_t rt_kernel_mutex;
+
+static void rt_kernel_mutex_init(void)
+{
+    pthread_mutexattr_t attr;
+    assert(pthread_mutexattr_init(&attr) == 0);
+    assert(pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE) == 0);
+    assert(pthread_mutex_init(&rt_kernel_mutex, &attr) == 0);
+    assert(pthread_mutexattr_destroy(&attr) == 0);
+}
+
+static void rt_kernel_lock(void)
+{
+    assert(pthread_mutex_lock(&rt_kernel_mutex) == 0);
+}
+
+static void rt_kernel_unlock(void)
+{
+    assert(pthread_mutex_unlock(&rt_kernel_mutex) == 0);
+}
+
+typedef struct {
+    pthread_mutex_t mutex;
+    pthread_cond_t condition;
+    int armed;
+    int entered;
+    int released;
+} TestPause;
+
+static TestPause parameters_pause = {
+    PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0
+};
+static TestPause inhibit_pause = {
+    PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0
+};
+
+static void pause_reset(TestPause *pause)
+{
+    assert(pthread_mutex_lock(&pause->mutex) == 0);
+    pause->armed = 0;
+    pause->entered = 0;
+    pause->released = 1;
+    assert(pthread_cond_broadcast(&pause->condition) == 0);
+    assert(pthread_mutex_unlock(&pause->mutex) == 0);
+}
+
+static void pause_arm(TestPause *pause)
+{
+    assert(pthread_mutex_lock(&pause->mutex) == 0);
+    pause->armed = 1;
+    pause->entered = 0;
+    pause->released = 0;
+    assert(pthread_mutex_unlock(&pause->mutex) == 0);
+}
+
+static void pause_wait(TestPause *pause)
+{
+    assert(pthread_mutex_lock(&pause->mutex) == 0);
+    if (pause->armed)
+    {
+        pause->entered = 1;
+        assert(pthread_cond_broadcast(&pause->condition) == 0);
+        while (!pause->released)
+        {
+            assert(pthread_cond_wait(&pause->condition, &pause->mutex) == 0);
+        }
+        pause->armed = 0;
+    }
+    assert(pthread_mutex_unlock(&pause->mutex) == 0);
+}
+
+static void pause_wait_entered(TestPause *pause)
+{
+    struct timespec deadline;
+    assert(clock_gettime(CLOCK_REALTIME, &deadline) == 0);
+    deadline.tv_sec += 5;
+    assert(pthread_mutex_lock(&pause->mutex) == 0);
+    while (!pause->entered)
+    {
+        assert(pthread_cond_timedwait(&pause->condition, &pause->mutex,
+                                      &deadline) == 0);
+    }
+    assert(pthread_mutex_unlock(&pause->mutex) == 0);
+}
+
+static void pause_release(TestPause *pause)
+{
+    assert(pthread_mutex_lock(&pause->mutex) == 0);
+    pause->released = 1;
+    assert(pthread_cond_broadcast(&pause->condition) == 0);
+    assert(pthread_mutex_unlock(&pause->mutex) == 0);
+}
 
 static void dummy_task(void *parameter) { (void)parameter; }
 #define DEFINE_TASK(symbol, label, prio) \
@@ -115,6 +214,8 @@ static Status step_status(StartupStep step)
 
 static void reset_fixture(void)
 {
+    pause_reset(&parameters_pause);
+    pause_reset(&inhibit_pause);
     fail_at = STEP_NONE;
     cancel_at = STEP_NONE;
     data_deinit_failures = 0u;
@@ -224,6 +325,7 @@ void sensor_imu_default_encoding(sensor_imu_config_t *config)
 Status runtime_parameters_init(const ProductControllerConfigPayload *defaults)
 {
     (void)defaults;
+    pause_wait(&parameters_pause);
     return step_status(STEP_PARAMETERS);
 }
 
@@ -298,6 +400,7 @@ Status actuator_device_start(void)
 
 Status actuator_device_inhibit_checked(void)
 {
+    pause_wait(&inhibit_pause);
     if (!dshot_open) return STATUS_OK;
     if (inhibit_failures)
     {
@@ -637,10 +740,28 @@ rt_err_t rt_thread_detach(rt_thread_t thread)
 
 rt_thread_t rt_thread_self(void) { return RT_NULL; }
 rt_uint8_t rt_interrupt_get_nest(void) { return 0u; }
-rt_base_t rt_enter_critical(void) { return (rt_base_t)rt_critical_depth++; }
-void rt_exit_critical(void) { assert(rt_critical_depth); --rt_critical_depth; }
-rt_base_t rt_hw_interrupt_disable(void) { return 0; }
-void rt_hw_interrupt_enable(rt_base_t level) { (void)level; }
+rt_base_t rt_enter_critical(void)
+{
+    rt_kernel_lock();
+    ++rt_critical_depth;
+    return (rt_base_t)rt_critical_depth;
+}
+void rt_exit_critical(void)
+{
+    assert(rt_critical_depth);
+    --rt_critical_depth;
+    rt_kernel_unlock();
+}
+rt_base_t rt_hw_interrupt_disable(void)
+{
+    rt_kernel_lock();
+    return 0;
+}
+void rt_hw_interrupt_enable(rt_base_t level)
+{
+    (void)level;
+    rt_kernel_unlock();
+}
 rt_tick_t rt_tick_from_millisecond(rt_int32_t ms) { return (rt_tick_t)ms; }
 rt_tick_t rt_tick_get(void) { return rt_fake_tick; }
 
@@ -926,8 +1047,153 @@ static void test_successful_initialization_has_one_complete_release(void)
     assert_all_released();
 }
 
+typedef struct {
+    int result;
+} IntCallResult;
+
+typedef struct {
+    Status result;
+} StatusCallResult;
+
+static void *call_runtime_start(void *argument)
+{
+    IntCallResult *result = (IntCallResult *)argument;
+    result->result = runtime_start();
+    return RT_NULL;
+}
+
+static void *call_runtime_stop(void *argument)
+{
+    StatusCallResult *result = (StatusCallResult *)argument;
+    result->result = runtime_stop();
+    return RT_NULL;
+}
+
+static void *call_runtime_service(void *argument)
+{
+    StatusCallResult *result = (StatusCallResult *)argument;
+    result->result = runtime_service();
+    return RT_NULL;
+}
+
+static void test_concurrent_start_stop_service_during_initialization(void)
+{
+    pthread_t start_thread, stop_thread, service_thread;
+    IntCallResult start_result = {0};
+    StatusCallResult stop_result = {STATUS_OK};
+    StatusCallResult service_result = {STATUS_NOT_READY};
+
+    reset_fixture();
+    pause_arm(&parameters_pause);
+    assert(pthread_create(&start_thread, RT_NULL, call_runtime_start,
+                          &start_result) == 0);
+    pause_wait_entered(&parameters_pause);
+
+    /* Start is held inside Runtime initialization. Stop must only publish
+     * cancellation; Service must not tear down a partially acquired generation. */
+    assert(pthread_create(&stop_thread, RT_NULL, call_runtime_stop,
+                          &stop_result) == 0);
+    assert(pthread_create(&service_thread, RT_NULL, call_runtime_service,
+                          &service_result) == 0);
+    assert(pthread_join(stop_thread, RT_NULL) == 0);
+    assert(pthread_join(service_thread, RT_NULL) == 0);
+
+    assert(stop_result.result == STATUS_NOT_READY);
+    assert(service_result.result == STATUS_OK);
+    assert(!runtime_shutdown_pending());
+
+    pause_release(&parameters_pause);
+    assert(pthread_join(start_thread, RT_NULL) == 0);
+    assert(start_result.result != RT_EOK);
+    assert(!runtime_running());
+    assert(!runtime_shutdown_pending());
+    assert(task_manager_can_start());
+    assert_all_released();
+}
+
+static void test_concurrent_second_start_is_rejected(void)
+{
+    pthread_t first_thread, second_thread;
+    IntCallResult first_result = {0};
+    IntCallResult second_result = {0};
+
+    reset_fixture();
+    pause_arm(&parameters_pause);
+    assert(pthread_create(&first_thread, RT_NULL, call_runtime_start,
+                          &first_result) == 0);
+    pause_wait_entered(&parameters_pause);
+
+    assert(pthread_create(&second_thread, RT_NULL, call_runtime_start,
+                          &second_result) == 0);
+    assert(pthread_join(second_thread, RT_NULL) == 0);
+    assert(second_result.result == -RT_EBUSY);
+
+    pause_release(&parameters_pause);
+    assert(pthread_join(first_thread, RT_NULL) == 0);
+    assert(first_result.result == RT_EOK);
+    assert(runtime_running());
+    assert(runtime_stop() == STATUS_OK);
+    assert(task_manager_can_start());
+    assert_all_released();
+}
+
+static void test_concurrent_stop_and_service_reentry_is_serialized(void)
+{
+    enum { SERVICE_CALLERS = 4, STOP_CALLERS = 2 };
+    pthread_t first_stop_thread;
+    pthread_t service_threads[SERVICE_CALLERS];
+    pthread_t stop_threads[STOP_CALLERS];
+    StatusCallResult first_stop = {STATUS_NOT_READY};
+    StatusCallResult service_results[SERVICE_CALLERS];
+    StatusCallResult stop_results[STOP_CALLERS];
+
+    reset_fixture();
+    assert(runtime_start() == RT_EOK);
+    pause_arm(&inhibit_pause);
+    assert(pthread_create(&first_stop_thread, RT_NULL, call_runtime_stop,
+                          &first_stop) == 0);
+    pause_wait_entered(&inhibit_pause);
+
+    /* The first Stop owns the teardown transaction and is blocked in the
+     * injected inhibit operation. Concurrent Service/Stop calls must not
+     * enter a second teardown or release any owner twice. */
+    for (unsigned i = 0u; i < SERVICE_CALLERS; ++i)
+    {
+        service_results[i].result = STATUS_OK;
+        assert(pthread_create(&service_threads[i], RT_NULL,
+                              call_runtime_service, &service_results[i]) == 0);
+    }
+    for (unsigned i = 0u; i < STOP_CALLERS; ++i)
+    {
+        stop_results[i].result = STATUS_OK;
+        assert(pthread_create(&stop_threads[i], RT_NULL,
+                              call_runtime_stop, &stop_results[i]) == 0);
+    }
+
+    for (unsigned i = 0u; i < SERVICE_CALLERS; ++i)
+    {
+        assert(pthread_join(service_threads[i], RT_NULL) == 0);
+        assert(service_results[i].result == STATUS_NOT_READY);
+    }
+    for (unsigned i = 0u; i < STOP_CALLERS; ++i)
+    {
+        assert(pthread_join(stop_threads[i], RT_NULL) == 0);
+        assert(stop_results[i].result == STATUS_NOT_READY);
+    }
+    assert(runtime_shutdown_pending());
+
+    pause_release(&inhibit_pause);
+    assert(pthread_join(first_stop_thread, RT_NULL) == 0);
+    assert(first_stop.result == STATUS_OK);
+    assert(!runtime_shutdown_pending());
+    assert(runtime_service() == STATUS_OK);
+    assert(task_manager_can_start());
+    assert_all_released();
+}
+
 int main(void)
 {
+    rt_kernel_mutex_init();
     test_every_startup_stage_rolls_back_and_restarts();
     test_stop_request_at_resource_boundaries_rolls_back();
     test_partial_startup_cleanup_failure_blocks_restart_until_retry();
@@ -941,6 +1207,12 @@ int main(void)
     test_partial_tcb_init_failure_rolls_back_initialized_prefix();
     test_partial_thread_start_failure_joins_started_prefix_and_detaches_suffix();
     test_successful_initialization_has_one_complete_release();
-    puts("Runtime startup rollback fault matrix tests: PASS");
+    test_concurrent_start_stop_service_during_initialization();
+    test_concurrent_second_start_is_rejected();
+    for (unsigned cycle = 0u; cycle < 16u; ++cycle)
+    {
+        test_concurrent_stop_and_service_reentry_is_serialized();
+    }
+    puts("Runtime startup rollback and concurrent lifecycle tests: PASS");
     return 0;
 }

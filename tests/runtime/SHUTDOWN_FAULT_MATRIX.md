@@ -44,6 +44,12 @@ Run sh tests/runtime/run_task_manager_tests.sh to execute:
 - Start rejection while a previous Shutdown is pending; Stop during Runtime
   INITIALIZING publishes cancellation without allowing Service to tear down
   partially initialized owners.
+- Pthread-backed concurrent lifecycle interleavings using the production
+  Runtime and Task Manager: Start held during initialization while Stop and
+  Runtime Service run on separate threads; a second Start rejected during
+  INITIALIZING; and multiple concurrent Stop/Service callers while one
+  shutdown transaction is blocked in the inhibit owner. Repeat the concurrent
+  shutdown/reentry case across 16 complete start/stop generations.
 - Stop cancellation between Runtime preparation and Task Manager reservation,
   during Runtime initialization, during TCB initialization, and during the
   TCB startup prefix; rollback must stop acquiring new owners and clean only
@@ -54,9 +60,13 @@ Run sh tests/runtime/run_task_manager_tests.sh to execute:
   Detach failure/retry after all TCB acknowledgements, repeated Shutdown
   service, and restart after cleanup.
 
-The host fault matrix is not HIL/board evidence. Hardware Close/STOP behavior,
-DMA/ISR quiescence, and target RT-Thread failure semantics still require the
-separate H723/HIL validation plan.
+The host fault matrix is not HIL/board evidence. The pthread concurrency
+fixture uses a recursive host mutex to model the short single-core
+RT-Thread interrupt/scheduler critical sections; it verifies controlled call
+interleavings but does not reproduce target scheduling latency, idle-thread
+cleanup timing, interrupt nesting, DMA/ISR quiescence, or hardware
+Close/STOP behavior. Those still require the separate H723/HIL validation
+plan.
 
 
 ## Startup rollback coverage

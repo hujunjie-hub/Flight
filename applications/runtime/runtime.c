@@ -404,7 +404,15 @@ stop_runtime:
     return -RT_ERROR;
 }
 
-int runtime_running(void) { return running; }
+int runtime_running(void)
+{
+    int is_running;
+    rt_base_t level = rt_hw_interrupt_disable();
+
+    is_running = running != 0u;
+    rt_hw_interrupt_enable(level);
+    return is_running;
+}
 
 int runtime_shutdown_pending(void)
 {
@@ -481,8 +489,11 @@ int runtime_mark_running(void)
 
 void runtime_request_stop(void)
 {
+    rt_base_t level = rt_hw_interrupt_disable();
+
     running = 0u;
     runtime_stats.started = 0u;
+    rt_hw_interrupt_enable(level);
 }
 
 static Status runtime_stop_module(uint32_t module, Status (*stop)(void))

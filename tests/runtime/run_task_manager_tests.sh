@@ -127,7 +127,7 @@ build_and_run_runtime_data_lifecycle() {
 build_and_run_runtime_data_lifecycle
 
 build_and_run_runtime_shutdown_fault_matrix() {
-    cc -std=c99 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+    cc -std=c99 -Wall -Wextra -Werror -pthread -ffunction-sections -fdata-sections \
         -DFLIGHT_SIM_LINK -DFLIGHT_RUNTIME_SHUTDOWN_TEST \
         -I"$ROOT/applications/runtime" \
         -I"$ROOT/applications/tasks" \

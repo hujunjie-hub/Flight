@@ -14,5 +14,5 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-      - name: Exercise task start, rollback, deferred cleanup and retry
+      - name: Exercise concurrent lifecycle, startup rollback, deferred cleanup and retry
         run: sh tests/runtime/run_task_manager_tests.sh
