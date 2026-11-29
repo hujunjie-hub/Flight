@@ -1,5 +1,4 @@
 #include "runtime_internal.h"
-#include "calibration/sensor_calibration_service.h"
 #include "sample_acquisition/sensor_input.h"
 #include "device_adapter/actuator_device.h"
 #include "output_guard/actuator_guard.h"

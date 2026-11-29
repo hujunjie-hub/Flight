@@ -18,17 +18,34 @@
 #include <math.h>
 #include <string.h>
 
+/* Enforce the released telemetry ABI in every production image. */
+/* Enforce the released ABI unless a simulation build explicitly opts out. */
+#ifdef FLIGHT_SKIP_ABI_LOCK
+#if !defined(FLIGHT_HOST_SIL) && !defined(FLIGHT_SIM_LINK)
+#error "FLIGHT_SKIP_ABI_LOCK is only supported in simulation builds"
+#endif
+#define FLIGHT_TELEMETRY_ABI_LOCK 0
+#else
+#define FLIGHT_TELEMETRY_ABI_LOCK 1
+#include "product_contract/abi_lock.h"
+
+CONTRACT_STATIC_ASSERT(ABI_LOCK_SCHEMA_MAJOR == CONTRACT_SCHEMA_MAJOR, "telemetry ABI schema major");
+CONTRACT_STATIC_ASSERT(ABI_LOCK_SCHEMA_MINOR == CONTRACT_SCHEMA_MINOR, "telemetry ABI schema minor");
+CONTRACT_STATIC_ASSERT(ABI_LOCK_PORT_API_REVISION == PORT_API_REVISION, "telemetry ABI Port revision");
+CONTRACT_STATIC_ASSERT(ABI_LOCK_PRODUCT_CONTRACT_REVISION == PRODUCT_CONTRACT_REVISION,
+                       "telemetry ABI Product revision");
+#endif
+
+
 static void fill_telemetry_header(uint8_t *p,uint64_t now,uint64_t boot) {
   memset(p,0,128); wire_u64(p,now); wire_u64(p+8,boot); wire_u32(p+16,PRODUCT_PROFILE_ID);
 }
 /* One extra diagnostic per status period bounds UART load and queue burst.
  * Unknown hardware metrics keep their validity bits clear. */
-static void publish_rotating_diagnostic(uint64_t now,uint64_t boot) {
+static void publish_rotating_diagnostic(uint64_t now, uint64_t boot) {
   static unsigned slot;
-  static ControlCapability cap;
-  static ControlHealth health;
-  static ActuatorDemand demand;
-  uint8_t p[128]; RuntimeStats stats;
+  uint8_t p[128];
+  RuntimeStats stats;
   fill_telemetry_header(p,now,boot);runtime_get_stats(&stats);
   if(slot<4) {
     RuntimeSensorHealth h;
@@ -42,19 +59,29 @@ static void publish_rotating_diagnostic(uint64_t now,uint64_t boot) {
       /* action remains NONE: this message grants no command or authority. */
       telemetry_link_send(FCU_SENSOR_HEALTH_ID,FCU_SENSOR_HEALTH_CRC,p,FCU_SENSOR_HEALTH_LEN);
     }
-  } else if(slot==4) {
-    uint32_t reference=0;
-    (void)runtime_get_control(&cap,&health,&demand,&reference);
-    wire_u32(p+FCU_CONTROL_STATUS_CONTROL_SEQUENCE,demand.control_sequence);
-    wire_u32(p+FCU_CONTROL_STATUS_REFERENCE_ID,reference);
-    wire_u32(p+FCU_CONTROL_STATUS_REFERENCE_EPOCH,demand.reference_epoch);
-    if(now<cap.header.valid_until_us) {
-      wire_u32(p+FCU_CONTROL_STATUS_CONTROLLABLE_DOF_MASK,cap.controllable_dof_mask);
-      wire_u32(p+FCU_CONTROL_STATUS_DEGRADED_DOF_MASK,cap.degraded_dof_mask);
+  } else if (slot == 4) {
+    ControlCapability cap = {0};
+    ControlHealth health = {0};
+    ActuatorDemand demand = {0};
+    uint32_t reference = 0u;
+    const bool have_control =
+        runtime_get_control(&cap, &health, &demand, &reference) == STATUS_OK &&
+        runtime_data_header_is_current(&cap.header, now);
+    if (have_control) {
+      wire_u32(p + FCU_CONTROL_STATUS_CONTROL_SEQUENCE, demand.control_sequence);
+      wire_u32(p + FCU_CONTROL_STATUS_REFERENCE_ID, reference);
+      wire_u32(p + FCU_CONTROL_STATUS_REFERENCE_EPOCH, demand.reference_epoch);
+      if (now < cap.header.valid_until_us) {
+        wire_u32(p + FCU_CONTROL_STATUS_CONTROLLABLE_DOF_MASK, cap.controllable_dof_mask);
+        wire_u32(p + FCU_CONTROL_STATUS_DEGRADED_DOF_MASK, cap.degraded_dof_mask);
+      }
+      wire_u32(p + FCU_CONTROL_STATUS_REASON_CODE, cap.reason_code);
+      wire_u16(p + FCU_CONTROL_STATUS_SOLVER_STATUS, (uint16_t)health.solver_status);
+    } else {
+      wire_u32(p + FCU_CONTROL_STATUS_REASON_CODE, (uint32_t)-stats.control_status);
     }
-    wire_u32(p+FCU_CONTROL_STATUS_REASON_CODE,cap.reason_code);
-    wire_u16(p+FCU_CONTROL_STATUS_SOLVER_STATUS,(uint16_t)health.solver_status);
-    telemetry_link_send(FCU_CONTROL_STATUS_ID,FCU_CONTROL_STATUS_CRC,p,FCU_CONTROL_STATUS_LEN);
+    telemetry_link_send(FCU_CONTROL_STATUS_ID, FCU_CONTROL_STATUS_CRC, p,
+                        FCU_CONTROL_STATUS_LEN);
   } else if(slot==5) {
     comm_rc_publish_status(p);
   } else if(slot<8) {

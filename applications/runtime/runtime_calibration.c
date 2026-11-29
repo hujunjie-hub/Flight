@@ -27,6 +27,12 @@ static bool calibration_flag(const char *name)
     return calibration_value(name) >= 0.5f;
 }
 
+static float calibration_scale(const char *name)
+{
+    const float value = calibration_value(name);
+    return isfinite(value) && fabsf(value) > 1.0e-6f ? value : 1.0f;
+}
+
 static void store_calibration_value(const char *name, float value)
 {
     const int index = parameter_store_find(name);
@@ -75,9 +81,9 @@ static void runtime_refresh_calibration(void)
         static const char *const mag_scale_names[3] = {"CAL_MAG_SX", "CAL_MAG_SY", "CAL_MAG_SZ"};
         gyro_bias[axis] = calibration_flag("CAL_GYRO_OK") ? calibration_value(gyro_names[axis]) : 0.0f;
         accel_bias[axis] = calibration_flag("CAL_ACC_OK") ? calibration_value(accel_names[axis]) : 0.0f;
-        accel_scale[axis] = calibration_flag("CAL_ACC_OK") ? calibration_value(accel_scale_names[axis]) : 1.0f;
+        accel_scale[axis] = calibration_flag("CAL_ACC_OK") ? calibration_scale(accel_scale_names[axis]) : 1.0f;
         mag_offset[axis] = calibration_flag("CAL_MAG_OK") ? calibration_value(mag_names[axis]) : 0.0f;
-        mag_scale[axis] = calibration_flag("CAL_MAG_OK") ? calibration_value(mag_scale_names[axis]) : 1.0f;
+        mag_scale[axis] = calibration_flag("CAL_MAG_OK") ? calibration_scale(mag_scale_names[axis]) : 1.0f;
     }
     if (calibration_flag("CAL_LVL_OK"))
         level_trim_rotation(calibration_value("CAL_LVL_ROLL"),
@@ -114,26 +120,26 @@ static void calibration_complete(const SensorCalibrationStatus *status)
         break;
     case SENSOR_CAL_ACCEL:
         store_calibration_value("CAL_ACC_X", calibration_value("CAL_ACC_X") +
-                                status->accel_bias_mps2[0] / calibration_value("CAL_ACC_SX"));
+                                status->accel_bias_mps2[0] / calibration_scale("CAL_ACC_SX"));
         store_calibration_value("CAL_ACC_Y", calibration_value("CAL_ACC_Y") +
-                                status->accel_bias_mps2[1] / calibration_value("CAL_ACC_SY"));
+                                status->accel_bias_mps2[1] / calibration_scale("CAL_ACC_SY"));
         store_calibration_value("CAL_ACC_Z", calibration_value("CAL_ACC_Z") +
-                                status->accel_bias_mps2[2] / calibration_value("CAL_ACC_SZ"));
-        store_calibration_value("CAL_ACC_SX", calibration_value("CAL_ACC_SX") * status->accel_scale[0]);
-        store_calibration_value("CAL_ACC_SY", calibration_value("CAL_ACC_SY") * status->accel_scale[1]);
-        store_calibration_value("CAL_ACC_SZ", calibration_value("CAL_ACC_SZ") * status->accel_scale[2]);
+                                status->accel_bias_mps2[2] / calibration_scale("CAL_ACC_SZ"));
+        store_calibration_value("CAL_ACC_SX", calibration_scale("CAL_ACC_SX") * status->accel_scale[0]);
+        store_calibration_value("CAL_ACC_SY", calibration_scale("CAL_ACC_SY") * status->accel_scale[1]);
+        store_calibration_value("CAL_ACC_SZ", calibration_scale("CAL_ACC_SZ") * status->accel_scale[2]);
         store_calibration_value("CAL_ACC_OK", 1.0f);
         break;
     case SENSOR_CAL_MAG:
         store_calibration_value("CAL_MAG_X", calibration_value("CAL_MAG_X") +
-                                status->mag_offset_ut[0] / calibration_value("CAL_MAG_SX"));
+                                status->mag_offset_ut[0] / calibration_scale("CAL_MAG_SX"));
         store_calibration_value("CAL_MAG_Y", calibration_value("CAL_MAG_Y") +
-                                status->mag_offset_ut[1] / calibration_value("CAL_MAG_SY"));
+                                status->mag_offset_ut[1] / calibration_scale("CAL_MAG_SY"));
         store_calibration_value("CAL_MAG_Z", calibration_value("CAL_MAG_Z") +
-                                status->mag_offset_ut[2] / calibration_value("CAL_MAG_SZ"));
-        store_calibration_value("CAL_MAG_SX", calibration_value("CAL_MAG_SX") * status->mag_scale[0]);
-        store_calibration_value("CAL_MAG_SY", calibration_value("CAL_MAG_SY") * status->mag_scale[1]);
-        store_calibration_value("CAL_MAG_SZ", calibration_value("CAL_MAG_SZ") * status->mag_scale[2]);
+                                status->mag_offset_ut[2] / calibration_scale("CAL_MAG_SZ"));
+        store_calibration_value("CAL_MAG_SX", calibration_scale("CAL_MAG_SX") * status->mag_scale[0]);
+        store_calibration_value("CAL_MAG_SY", calibration_scale("CAL_MAG_SY") * status->mag_scale[1]);
+        store_calibration_value("CAL_MAG_SZ", calibration_scale("CAL_MAG_SZ") * status->mag_scale[2]);
         store_calibration_value("CAL_MAG_OK", 1.0f);
         break;
     case SENSOR_CAL_LEVEL:

@@ -310,23 +310,6 @@ void comm_gcs_receive(uint8_t id, const uint8_t *p, uint8_t system, uint8_t comp
   }
 }
 
-/* Enforce the released ABI unless a simulation build explicitly opts out. */
-#ifdef FLIGHT_SKIP_ABI_LOCK
-#if !defined(FLIGHT_HOST_SIL) && !defined(FLIGHT_SIM_LINK)
-#error "FLIGHT_SKIP_ABI_LOCK is only supported in simulation builds"
-#endif
-#define FLIGHT_TELEMETRY_ABI_LOCK 0
-#else
-#define FLIGHT_TELEMETRY_ABI_LOCK 1
-#include "product_contract/abi_lock.h"
-
-CONTRACT_STATIC_ASSERT(ABI_LOCK_SCHEMA_MAJOR == CONTRACT_SCHEMA_MAJOR, "telemetry ABI schema major");
-CONTRACT_STATIC_ASSERT(ABI_LOCK_SCHEMA_MINOR == CONTRACT_SCHEMA_MINOR, "telemetry ABI schema minor");
-CONTRACT_STATIC_ASSERT(ABI_LOCK_PORT_API_REVISION == PORT_API_REVISION, "telemetry ABI Port revision");
-CONTRACT_STATIC_ASSERT(ABI_LOCK_PRODUCT_CONTRACT_REVISION == PRODUCT_CONTRACT_REVISION,
-                       "telemetry ABI Product revision");
-#endif
-
 static void send_pending_parameter(void)
 {
   if (next_parameter < parameter_store_exposed_count() && telemetry_link_tx_idle())
