@@ -776,6 +776,103 @@ static void test_algorithm_stop_failure_retains_output_and_ipc_owners(void)
     assert(runtime_stop() == STATUS_OK);
 }
 
+static void test_output_guard_stop_failure_retains_all_downstream_owners(void)
+{
+    reset_fixture();
+    fail_at = STEP_SENSOR_PREPARE;
+    actuator_stop_failures = 2u;
+
+    assert(runtime_start() != RT_EOK);
+    assert(runtime_shutdown_pending());
+    assert(dshot_open == 1u && data_owned == 1u);
+    assert(estimator_active == 1u && actuator_active == 1u);
+    assert(runtime_prepare_start() == -RT_EBUSY);
+
+    assert(runtime_service() == STATUS_OK);
+    assert_all_released();
+
+    fail_at = STEP_NONE;
+    assert(runtime_start() == RT_EOK);
+    assert(runtime_stop() == STATUS_OK);
+}
+
+static void test_dshot_inhibit_and_close_failures_are_retryable(void)
+{
+    reset_fixture();
+    fail_at = STEP_SENSOR_PREPARE;
+    inhibit_failures = 2u;
+    dshot_close_failures = 1u;
+
+    assert(runtime_start() != RT_EOK);
+    assert(runtime_shutdown_pending());
+    assert(dshot_open == 1u && data_owned == 1u);
+    assert(runtime_prepare_start() == -RT_EBUSY);
+
+    /* The first service retry confirms inhibit, releases modules, then the
+     * injected device Close failure must retain the DShot handle and IPCs. */
+    assert(runtime_service() == STATUS_NOT_READY);
+    assert(dshot_open == 1u && dshot_inhibited == 1u);
+    assert(data_owned == 1u);
+    assert(runtime_prepare_start() == -RT_EBUSY);
+
+    assert(runtime_service() == STATUS_OK);
+    assert_all_released();
+
+    fail_at = STEP_NONE;
+    assert(runtime_start() == RT_EOK);
+    assert(runtime_stop() == STATUS_OK);
+}
+
+static void test_radio_reclaim_failure_preserves_remaining_owners(void)
+{
+    reset_fixture();
+    fail_at = STEP_SENSOR_PREPARE;
+    radio_reclaim_failures = 1u;
+
+    assert(runtime_start() != RT_EOK);
+    assert(runtime_shutdown_pending());
+    assert(radio_released == 1u && radio_open == 0u);
+    assert(imu_open == 1u && dshot_open == 1u && data_owned == 1u);
+
+    assert(runtime_service() == STATUS_OK);
+    assert_all_released();
+
+    fail_at = STEP_NONE;
+    assert(runtime_start() == RT_EOK);
+    assert(runtime_stop() == STATUS_OK);
+}
+
+static void test_chained_startup_rollback_failures_recover_in_owner_order(void)
+{
+    reset_fixture();
+    fail_at = STEP_SENSOR_PREPARE;
+    inhibit_failures = 2u;
+    radio_reclaim_failures = 1u;
+    imu_stop_failures = 1u;
+    guidance_stop_failures = 1u;
+    fms_stop_failures = 1u;
+    controller_stop_failures = 1u;
+    estimator_stop_failures = 1u;
+    dshot_close_failures = 1u;
+    data_deinit_failures = 1u;
+
+    assert(runtime_start() != RT_EOK);
+    assert(runtime_shutdown_pending());
+    assert(runtime_prepare_start() == -RT_EBUSY);
+
+    for (unsigned retry = 0u; retry < 16u && runtime_shutdown_pending(); ++retry)
+    {
+        (void)runtime_service();
+        assert(runtime_prepare_start() == -RT_EBUSY);
+    }
+    assert(!runtime_shutdown_pending());
+    assert_all_released();
+
+    fail_at = STEP_NONE;
+    assert(runtime_start() == RT_EOK);
+    assert(runtime_stop() == STATUS_OK);
+}
+
 static void test_cleanup_semaphore_init_failure_rolls_back_modules(void)
 {
     reset_fixture();
@@ -833,6 +930,10 @@ int main(void)
     test_partial_startup_cleanup_failure_blocks_restart_until_retry();
     test_imu_stop_failure_retains_later_startup_owners();
     test_algorithm_stop_failure_retains_output_and_ipc_owners();
+    test_output_guard_stop_failure_retains_all_downstream_owners();
+    test_dshot_inhibit_and_close_failures_are_retryable();
+    test_radio_reclaim_failure_preserves_remaining_owners();
+    test_chained_startup_rollback_failures_recover_in_owner_order();
     test_cleanup_semaphore_init_failure_rolls_back_modules();
     test_partial_tcb_init_failure_rolls_back_initialized_prefix();
     test_partial_thread_start_failure_joins_started_prefix_and_detaches_suffix();
