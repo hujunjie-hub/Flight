@@ -4,6 +4,13 @@
 
 RuntimeData runtime_data;
 RuntimeStats runtime_stats;
+#if defined(FLIGHT_M3_COST_PROBE)
+/* TEMPORARY bench diagnostic for the M2->M3 hand-off:
+ * [0] accepted submissions, [1] lock/header failures, [2] measurement-queue
+ * overruns, [3] total submissions, [4..7] lock/header failures per sensor
+ * instance 1..4 (IMU, MAG, BARO, GNSS). */
+volatile uint32_t runtime_submit_probe[8];
+#endif
 
 static uint64_t heartbeats[RUNTIME_OWNER_COUNT];
 enum { EVENT_CAPACITY = 32 };
@@ -329,17 +336,34 @@ Status runtime_submit_mission(const MissionUploadCandidate *candidate)
 
 Status runtime_submit_measurement(const SensorMeasurement *measurement)
 {
+#if defined(FLIGHT_M3_COST_PROBE)
+    ++runtime_submit_probe[3];
+#endif
     Status result = lock_input(measurement ? &measurement->header : NULL);
     if (result != STATUS_OK)
     {
+#if defined(FLIGHT_M3_COST_PROBE)
+        ++runtime_submit_probe[1];
+        if (measurement) {
+            const unsigned instance = measurement->sensor_instance_id;
+            if (instance >= 1u && instance <= 4u)
+                ++runtime_submit_probe[3u + instance];
+        }
+#endif
         return result;
     }
     if (rt_mq_send(&measurement_queue, measurement, sizeof(*measurement)) != RT_EOK)
     {
         runtime_stats.queue_overruns++;
+#if defined(FLIGHT_M3_COST_PROBE)
+        ++runtime_submit_probe[2];
+#endif
         runtime_data_unlock();
         return STATUS_BUFFER_FULL;
     }
+#if defined(FLIGHT_M3_COST_PROBE)
+    ++runtime_submit_probe[0];
+#endif
     runtime_data_unlock();
     (void)rt_sem_release(&runtime_data.imu_event);
     return STATUS_OK;

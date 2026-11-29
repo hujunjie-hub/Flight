@@ -16,6 +16,23 @@
 
 #include "drv_hard_i2c.h"
 
+/* Hot-path I2C error logging is rate limited. Synchronous ULOG console output
+ * costs roughly 0.1 ms per character; on the H723 bench the BMP585 abort+retry
+ * path logged 2-3 lines and grew to 18-61 ms, past the sensor's 8 ms DRDY
+ * association window, so every bus hiccup lost a conversion. The failure
+ * counters/statistics remain the authoritative evidence. */
+static rt_tick_t s_i2c_error_log_tick;
+static rt_bool_t i2c_error_log_due(void)
+{
+    const rt_tick_t now = rt_tick_get();
+    if ((rt_tick_t)(now - s_i2c_error_log_tick) < rt_tick_from_millisecond(5000))
+    {
+        return RT_FALSE;
+    }
+    s_i2c_error_log_tick = now;
+    return RT_TRUE;
+}
+
 #if defined(BSP_HARDWARE_I2C)
 
 // #define DRV_DEBUG
@@ -254,7 +271,8 @@ static rt_err_t stm32_i2c4_reinitialize(struct stm32_i2c *i2c_obj)
         return -RT_EFAULT;
     }
 
-    LOG_W("I2C[%s] controller reinitialized", cfg->name);
+    if (i2c_error_log_due())
+        LOG_W("I2C[%s] controller reinitialized", cfg->name);
     return RT_EOK;
 }
 
@@ -654,14 +672,16 @@ static rt_ssize_t stm32_i2c_master_xfer(struct rt_i2c_bus_device *bus,
                 if (ret != RT_EOK)
                 {
                     need_abort = RT_TRUE;
-                    LOG_W("I2C[%s] receive wait failed %d, timeout %u ms", bus->parent.parent.name, ret, route.timeout);
+                    if (i2c_error_log_due())
+                        LOG_W("I2C[%s] receive wait failed %d, timeout %u ms", bus->parent.parent.name, ret, route.timeout);
                     goto out;
                 }
 
                 if (handle->ErrorCode != HAL_I2C_ERROR_NONE)
                 {
                     need_abort = RT_TRUE;
-                    LOG_E("I2C[%s] receive failed, error code: 0x%08x", bus->parent.parent.name, handle->ErrorCode);
+                    if (i2c_error_log_due())
+                        LOG_E("I2C[%s] receive failed, error code: 0x%08x", bus->parent.parent.name, handle->ErrorCode);
                     goto out;
                 }
             }
@@ -683,14 +703,16 @@ static rt_ssize_t stm32_i2c_master_xfer(struct rt_i2c_bus_device *bus,
                 if (ret != RT_EOK)
                 {
                     need_abort = RT_TRUE;
-                    LOG_W("I2C[%s] transmit wait failed %d, timeout %u ms", bus->parent.parent.name, ret, route.timeout);
+                    if (i2c_error_log_due())
+                        LOG_W("I2C[%s] transmit wait failed %d, timeout %u ms", bus->parent.parent.name, ret, route.timeout);
                     goto out;
                 }
 
                 if (handle->ErrorCode != HAL_I2C_ERROR_NONE)
                 {
                     need_abort = RT_TRUE;
-                    LOG_E("I2C[%s] transmit failed, error code: 0x%08x", bus->parent.parent.name, handle->ErrorCode);
+                    if (i2c_error_log_due())
+                        LOG_E("I2C[%s] transmit failed, error code: 0x%08x", bus->parent.parent.name, handle->ErrorCode);
                     goto out;
                 }
             }
@@ -718,14 +740,16 @@ out:
      */
     if (handle->ErrorCode & HAL_I2C_ERROR_AF)
     {
-        LOG_W("I2C[%s] NACK Error", bus->parent.parent.name);
+        if (i2c_error_log_due())
+            LOG_W("I2C[%s] NACK Error", bus->parent.parent.name);
 #if defined(STM32_I2C_TIMINGR_IP)
         handle->Instance->CR1 |= I2C_IT_STOPI;
 #endif /* defined(STM32_I2C_TIMINGR_IP) */
     }
     if (handle->ErrorCode & HAL_I2C_ERROR_BERR)
     {
-        LOG_W("I2C[%s] BUS Error", bus->parent.parent.name);
+        if (i2c_error_log_due())
+            LOG_W("I2C[%s] BUS Error", bus->parent.parent.name);
 #if defined(STM32_I2C_TIMINGR_IP)
         handle->Instance->CR1 |= I2C_IT_STOPI;
 #else
@@ -736,7 +760,11 @@ out:
 #if defined(STM32_I2C4_IRQ_RECOVERY)
     if (recover_i2c4 && async_allowed)
     {
-        stm32_i2c4_finish_failed_transfer(i2c_obj, (uint16_t)(msg->addr << 1), route.timeout);
+        /* Do not inherit a long transfer timeout in the abort wait: the
+         * BMP585 latched conversion is only recoverable within its 8 ms DRDY
+         * association window, so a stuck controller is reset quickly. */
+        const rt_uint32_t abort_timeout = route.timeout < 2u ? route.timeout : 2u;
+        stm32_i2c4_finish_failed_transfer(i2c_obj, (uint16_t)(msg->addr << 1), abort_timeout);
         return ret;
     }
 #endif /* STM32_I2C4_IRQ_RECOVERY */

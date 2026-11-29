@@ -51,7 +51,12 @@ static uint64_t policy_refresh;
  * replay_credit_refill). CR: M3-REPLAY-SUPPLY-02. */
 #ifndef FLIGHT_M3_REPLAY_BUDGET_US
 #if defined(FLIGHT_M3_BENCH_ALL_AIDING)
-#define FLIGHT_M3_REPLAY_BUDGET_US 1800u
+/* Bench four-source profile: full-rate BARO+MAG+GNSS admission plus mapped
+ * GNSS observations whose replay base is ~130-200 ms behind the live state.
+ * 3600 us / 5 ms (72% token-bucket ceiling, burst-capped) keeps every admitted
+ * batch inside the extended bench job window; measured usage stays far below
+ * the ceiling. Production remains 800 us / 5 ms. */
+#define FLIGHT_M3_REPLAY_BUDGET_US 3600u
 #else
 #define FLIGHT_M3_REPLAY_BUDGET_US 800u
 #endif
@@ -63,6 +68,10 @@ static uint64_t last_aiding_us[2];
  * [2] push rejects baro [3] push rejects gnss [4] push rejects mag
  * [5] measurements taken [6] gnss measurements [7] baro measurements. */
 volatile int32_t task_diag_probe[8];
+/* TEMPORARY bench diagnostic: why M3 rejected an M2-submitted observation.
+ * Indexed [(sensor_instance_id-1)*16 + (-Status)] so the failure cause is a
+ * board-visible fact instead of an inference. */
+volatile uint32_t m3_push_reject_hist[64];
 #endif
 #if defined(FLIGHT_M3_COST_PROBE)
 /* TEMPORARY H723 bring-up FDIR recovery probe: why a consistent shadow
@@ -450,8 +459,15 @@ static void task_sensor_step(void) {
 #else
     (void)last_aiding_us;
 #endif
-    if(estimator_push_measurement(&m)) {
+    const Status push_status = estimator_push_measurement(&m);
+    if(push_status) {
 #if defined(FLIGHT_M3_COST_PROBE)
+      {
+        const unsigned instance = m.sensor_instance_id;
+        const unsigned code = (unsigned)(-push_status);
+        if (instance >= 1u && instance <= 4u && code >= 1u && code < 16u)
+          ++m3_push_reject_hist[(instance - 1u) * 16u + code];
+      }
       if (m.measurement_kind == PRODUCT_MEASUREMENT_BARO) ++task_diag_probe[2];
       else if (m.measurement_kind == PRODUCT_MEASUREMENT_GNSS) ++task_diag_probe[3];
       else if (m.measurement_kind == PRODUCT_MEASUREMENT_MAG) ++task_diag_probe[4];

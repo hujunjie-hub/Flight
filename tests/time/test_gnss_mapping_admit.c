@@ -13,6 +13,13 @@
  *    and its uncertainty is carried in event_time_uncertainty_us.
  * 4. Uncertainty above the 1 ms delivery bound is rejected.
  * 5. An expired mapping (valid_until <= now) is rejected on delivery.
+ * 6. While the local timebase is LOCKED and the newest 1 Hz PPS edge is fresh,
+ *    the UTC mapping grows at the disciplined rate (~6.25 ppm residual gate,
+ *    20 ppm design bound). A 2.0 s RECTIME skip with the PPS train continuing
+ *    must therefore keep the uncertainty under 1 ms, keep the mapping LOCKED
+ *    and still deliver a BESTNAV observation. With the 500 ppm free-run bound
+ *    this same sequence rejects the frame as SENSOR_GNSS_BESTNAV_UNCERTAINTY
+ *    (the H723 bench failure: 1.021832 ms at a 1995 ms reference age).
  *
  * Host-only contract test: real systime.c + real sensor_gnss.c through the
  * rt_device frame path. No H723 timing, HIL or flight claim is made.
@@ -179,17 +186,95 @@ static void test_anchor_gate_and_mapping_admission(void)
   /* The degraded mapping is never reported as LOCKED. */
   CHECK(time_get_mapping_status(CLOCK_DOMAIN_UTC_POSIX, &mapping) == STATUS_OK);
   CHECK(mapping.mapping_state == CLOCK_MAPPING_DEGRADED);
+}
+
+/* GNSS-DISCIPLINED-RATE-01: the H723 bench lost 3 of 1199 BESTNAV frames
+ * because a 2 s RECTIME gap grew the UTC mapping bound at the 500 ppm
+ * free-run rate (max 1.021832 ms at a 1995 ms reference age), crossing the
+ * 1 ms delivery gate. While 1 Hz PPS keeps the local oscillator LOCKED and
+ * the newest edge is fresh, the mapping must grow at the disciplined rate
+ * only (spec 05 section 8.1: 8-interval 50 us residual gate ~= 6.25 ppm;
+ * 20 ppm design bound with >=3x margin). */
+static void test_disciplined_utc_bound_while_pps_fresh(void)
+{
+  ClockDomainMappingStatus mapping;
+  LocalTimebaseDisciplineStatus discipline;
+  uint32_t before[R_COUNT];
+  uint32_t after[R_COUNT];
+
+  CHECK(gnss_host_time_init(500000u, 0u) == STATUS_OK); /* production bound */
+  feed_pps_config();
+  train_pps();
+  gnss_host_set_time_us(9027000ull);
+  feed_rectime(UNICORE_REF_TOW_MS, 3.992625328e-08); /* anchor accuracy 1120 ns */
+  gnss_host_poll(sink);
+  CHECK(time_get_mapping_status(CLOCK_DOMAIN_UTC_POSIX, &mapping) == STATUS_OK);
+  CHECK(mapping.mapping_state == CLOCK_MAPPING_LOCKED);
+
+  /* Keep the 1 Hz PPS train, but skip RECTIME for 2.0 s. */
+  gnss_host_set_time_us(10000000ull);
+  CHECK(gnss_host_submit_pps(10u) == STATUS_OK);
+  gnss_host_set_time_us(11000000ull);
+  CHECK(gnss_host_submit_pps(11u) == STATUS_OK);
+  CHECK(time_get_local_discipline_status(&discipline) == STATUS_OK);
+  CHECK(discipline.discipline_state == LOCAL_TIMEBASE_LOCKED);
+
+  /* The newest edge is 26 ms old while the mapping anchor is 2.026 s old. */
+  gnss_host_set_time_us(11026000ull);
+  CHECK(time_get_mapping_status(CLOCK_DOMAIN_UTC_POSIX, &mapping) == STATUS_OK);
+  CHECK(mapping.uncertainty_ns < GNSS_OBS_MAPPING_MAX_UNCERTAINTY_NS);
+  CHECK(mapping.uncertainty_ns < 120000u);
+  CHECK(mapping.uncertainty_ns >= 1120u);
+  CHECK(mapping.mapping_state == CLOCK_MAPPING_LOCKED);
+  CHECK(mapping.valid_until_local_us > 11026000ull);
+  CHECK(mapping.mapping_epoch >= 1u);
+
+  /* The 2 s-old anchor still delivers a BESTNAV observation. With the 500 ppm
+   * free-run bound the same frame was rejected as bestnav_uncertainty. */
+  submissions = 0u;
+  memset(&last_measurement, 0, sizeof(last_measurement));
+  snapshot(before);
+  feed_bestnav(UNICORE_REF_TOW_MS + 2000u);
+  gnss_host_poll(sink);
+  snapshot(after);
+  CHECK(submissions == 1u);
+  CHECK(last_measurement.measurement_kind == PRODUCT_MEASUREMENT_GNSS);
+  CHECK(last_measurement.payload.gnss.header.source_mapping_epoch == mapping.mapping_epoch);
+  CHECK(last_measurement.payload.gnss.header.event_time_uncertainty_us <= 120u);
+  CHECK(last_measurement.payload.gnss.header.timestamp_sample_us >= 10999000ull);
+  CHECK(last_measurement.payload.gnss.header.timestamp_sample_us <= 11026000ull);
+  CHECK(delta_at(before, after, R_UNCERTAINTY) == 0);
+  CHECK(delta_at(before, after, R_REFERENCE) == 0);
+  CHECK(delta_at(before, after, R_MAPPING) == 0);
+}
+
+static void test_uncertainty_and_expiry_rejection(void)
+{
+  ClockDomainMappingStatus mapping;
+  uint32_t before[R_COUNT];
+  uint32_t after[R_COUNT];
+  unsigned submissions_before;
 
   /* (4) Uncertainty over the 1 ms delivery bound is rejected. The mapping
-   * reference is still fresh (< 2.5 s) so only the bound can reject it. */
+   * reference is still fresh (< 2.5 s) so only the bound can reject it. The
+   * PPS train deliberately stops at the 9 s anchor: once the newest edge is
+   * older than the 1.5 s disciplined window, growth reverts to the configured
+   * 500 ppm free-run bound. */
+  CHECK(gnss_host_time_init(500000u, 0u) == STATUS_OK);
+  feed_pps_config();
+  train_pps();
+  gnss_host_set_time_us(9027000ull);
+  feed_rectime(UNICORE_REF_TOW_MS, 3.992625328e-08);
+  gnss_host_poll(sink);
+  submissions_before = submissions;
   snapshot(before);
-  gnss_host_set_time_us(11426000ull);
+  gnss_host_set_time_us(11100000ull);
   feed_bestnav(UNICORE_REF_TOW_MS + 2400u);
   gnss_host_poll(sink);
   snapshot(after);
   CHECK(delta_at(before, after, R_UNCERTAINTY) == 1);
   CHECK(delta_at(before, after, R_REFERENCE) == 0);
-  CHECK(submissions == 1u);
+  CHECK(submissions == submissions_before);
 
   /* (5) Expired mapping (valid_until <= now) is rejected on delivery. Use a
    * dedicated time service with a tight 600 us UTC budget so the mapping
@@ -221,16 +306,18 @@ static void test_anchor_gate_and_mapping_admission(void)
   CHECK(delta_at(before, after, R_UNCERTAINTY) == 0);
   CHECK(delta_at(before, after, R_REFERENCE) == 0);
   CHECK(submissions == submissions_before_expiry);
-
-  printf("GNSS-MAP-ADMIT-01 policy: acc=1120ns PASS(LOCKED); "
-         "acc=2552722ns BLOCK(anchor gate, >1ms delivery bound); "
-         "degraded mapping (bound<=1ms) PASS for aiding but stays DEGRADED; "
-         ">1ms BLOCK; expired mapping BLOCK\n");
 }
 
 int main(void)
 {
   test_anchor_gate_and_mapping_admission();
+  test_disciplined_utc_bound_while_pps_fresh();
+  test_uncertainty_and_expiry_rejection();
+  printf("GNSS-MAP-ADMIT-01 policy: acc=1120ns PASS(LOCKED); "
+         "acc=2552722ns BLOCK(anchor gate, >1ms delivery bound); "
+         "degraded mapping (bound<=1ms) PASS for aiding but stays DEGRADED; "
+         ">1ms BLOCK; expired mapping BLOCK; PPS-fresh 2 s mapping gap "
+         "PASS(disc. rate)\n");
   printf("GNSS-MAP-ADMIT-01: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

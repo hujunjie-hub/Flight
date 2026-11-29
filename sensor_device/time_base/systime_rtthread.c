@@ -92,6 +92,10 @@ static int board_systime_init(void)
     cfg.boot_id = board_boot_id();
     cfg.time_epoch = 1u;
     cfg.tick_hz = tick_hz;
+    /* Free-run oscillator bound: governs UTC mapping uncertainty growth during
+     * HOLDOVER/ACQUIRING and whenever the newest PPS edge is stale. While the
+     * PPS discipline is LOCKED and fresh the service applies the disciplined
+     * bound TIME_UTC_DISCIPLINED_RATE_BOUND_PPB (systime.h). */
     cfg.holdover_rate_bound_ppb = 500000u;
     cfg.gnss_pps_installed = 1u;
 

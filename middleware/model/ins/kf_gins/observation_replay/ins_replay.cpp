@@ -25,6 +25,9 @@
 #if defined(FLIGHT_M3_COST_PROBE)
 extern "C" {
 volatile long long m3_cursor_probe[8];
+/* Per-kind innovation-gate rejections during replay evaluation; the record is
+ * still committed/evaluated, so this is filter-level evidence, not data loss. */
+volatile long long m3_nis_kind[5];
 }
 #endif
 
@@ -508,16 +511,34 @@ kfg::Status ReplayEngine::replay(const InsHistory &history, std::uint32_t checkp
         return status;
     }
 
-    /* Collect and order the journal observations inside the replay window. */
+    /* Collect and order the journal observations inside the replay window.
+     * A record whose sample epoch is newer than the newest retained IMU
+     * increment cannot be quantized to an IMU boundary yet: the slow aiding
+     * streams (100 Hz) capture ahead of the 1 kHz IMU increments the
+     * navigation task has not pushed yet, so this window is normal.  Defer the
+     * record to a later job (it stays pending in the journal) instead of
+     * failing the whole batch; the deferred record never joins 'count', so the
+     * 'next_observation != count' completeness check below stays consistent. */
     std::uint32_t order[kJournalSlots];
     std::uint64_t quantized[kJournalSlots];
     std::uint32_t count = 0u;
+    const std::uint32_t imu_count = history.imuCount();
+    const std::uint64_t imu_end = imu_count ? history.imuSampleTime(imu_count - 1u) : 0u;
     for (std::uint32_t i = 0; i < history.journalCount(); ++i) {
         const ObservationRecord &record = history.journal(i);
         if ((record.sample_time_us > base.sample_time_us) &&
             (record.sample_time_us <= target_time_us)) {
-            if(!history.nearestImuTime(record.sample_time_us,&quantized[i])||
-               quantized[i]<=base.sample_time_us)return kfg::kErrTimeDiscontinuity;
+            if (!imu_count || (record.sample_time_us > imu_end)) {
+                continue; /* not quantizable yet: delay, keep pending */
+            }
+            if (!history.nearestImuTime(record.sample_time_us, &quantized[i]) ||
+                quantized[i] <= base.sample_time_us) {
+                /* The epoch is inside the retained IMU history but has no
+                 * usable quantization endpoint (gap/non-uniform interval) or
+                 * maps at/before the checkpoint base: a genuine discontinuity,
+                 * not a not-yet-pushed sample.  Fail closed. */
+                return kfg::kErrTimeDiscontinuity;
+            }
             order[count++] = i;
         }
     }
@@ -585,6 +606,12 @@ kfg::Status ReplayEngine::replay(const InsHistory &history, std::uint32_t checkp
             M3_AP_END(0, record.id.kind);
             if(observation_status!=kfg::kOk && observation_status!=kfg::kErrNisRejected)
                 return observation_status;
+#if defined(FLIGHT_M3_COST_PROBE)
+            if (observation_status == kfg::kErrNisRejected) {
+                const unsigned nis_kind = static_cast<unsigned>(record.id.kind);
+                if (nis_kind >= 1u && nis_kind <= 4u) ++m3_nis_kind[nis_kind];
+            }
+#endif
             {
                 unsigned kind=static_cast<unsigned>(record.id.kind);
                 if(kind>=1 && kind<=4) candidate->latest_evaluation[kind-1]={
@@ -646,8 +673,14 @@ kfg::Status ReplayCursor::begin(const InsHistory &h, std::uint32_t index,
         unsigned slot=i<h.journalCount() ? i : kJournalSlots+i-h.journalCount();
         const auto &r=record(h,slot);
         if(r.sample_time_us<=base_time_ || r.sample_time_us>target) continue;
-        if(!imu_count || r.sample_time_us>imu_end)
-            return kfg::kErrTimeDiscontinuity;
+        /* A slow aiding stream can capture slightly ahead of the newest IMU
+         * increment the navigation task has pushed.  Such a record cannot be
+         * quantized to a retained IMU boundary yet; defer it to a later job
+         * (it stays pending in the journal) instead of refusing the batch.  It
+         * does not enter 'count_', so the job completes over the records it can
+         * serve and the caller's existing NOT_READY path waits for the next IMU
+         * batch to cover the deferred epoch (CR M3-REPLAY-ADMIT-01). */
+        if(!imu_count || r.sample_time_us>imu_end) continue;
         std::uint64_t endpoint=0;
         if(!h.nearestImuTime(r.sample_time_us,&endpoint) || endpoint<=base_time_)
             return kfg::kErrTimeDiscontinuity;
@@ -737,6 +770,10 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
         M3_AP_END(probe_count_ ? 2 : 0, observation.id.kind);
         if(result!=kfg::kOk && result!=kfg::kErrNisRejected) return result;
         const auto kind=static_cast<unsigned>(observation.id.kind);
+#if defined(FLIGHT_M3_COST_PROBE)
+        if (result == kfg::kErrNisRejected && kind >= 1u && kind <= 4u)
+            ++m3_nis_kind[kind];
+#endif
         if(kind>=1 && kind<=4) latest_evaluation_[kind-1]={observation.id.source_id,
             observation.id.source_sequence,observation.policy_epoch,observation.sample_time_us,result==kfg::kOk};
         if(result==kfg::kOk) {

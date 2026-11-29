@@ -2116,7 +2116,9 @@ static uint8_t g_mag_opened; /* single owner currently holds the device open */
 static volatile uint32_t g_mag_drdy_tick, g_mag_drdy_sequence;
 static uint32_t g_mag_drdy_consumed, g_mag_tick_hz, g_mag_drdy_min_ticks;
 #if defined(FLIGHT_M3_COST_PROBE)
-volatile uint32_t bmm350_capture_probe[4]; /* early edge, ambiguous latch, stale/missing, captured */
+volatile uint32_t bmm350_capture_probe[8]; /* early edge, ambiguous latch, stale/missing, captured,
+                                            * [4] sequence already consumed, [5] newer edge during read,
+                                            * [6] timebase read failed, [7] capture older than window */
 #endif
 
 static void mag_drdy_isr(void *parameter)
@@ -2361,17 +2363,54 @@ static rt_err_t mag_control(rt_device_t dev, int cmd, void *args)
         {
             timed->capture_tick = 0u;
             uint64_t now_ticks;
-            if (!result && latch_cleared && capture_sequence != g_mag_drdy_consumed &&
-                timebase_now(&now_ticks) == 0 && capture_sequence == g_mag_drdy_sequence)
+            if (!result)
             {
-                const uint32_t age = (uint32_t)now_ticks - capture_raw;
-                if (age < g_mag_tick_hz / 125u && now_ticks >= age)
-                    timed->capture_tick = now_ticks - age;
+                if (!latch_cleared)
+                {
+#if defined(FLIGHT_M3_COST_PROBE)
+                    ++bmm350_capture_probe[1];
+#endif
+                }
+                else if (capture_sequence == g_mag_drdy_consumed)
+                {
+#if defined(FLIGHT_M3_COST_PROBE)
+                    ++bmm350_capture_probe[2];
+                    ++bmm350_capture_probe[4];
+#endif
+                }
+                else if (capture_sequence != g_mag_drdy_sequence)
+                {
+#if defined(FLIGHT_M3_COST_PROBE)
+                    ++bmm350_capture_probe[2];
+                    ++bmm350_capture_probe[5];
+#endif
+                }
+                else if (timebase_now(&now_ticks) != 0)
+                {
+#if defined(FLIGHT_M3_COST_PROBE)
+                    ++bmm350_capture_probe[2];
+                    ++bmm350_capture_probe[6];
+#endif
+                }
+                else
+                {
+                    const uint32_t age = (uint32_t)now_ticks - capture_raw;
+                    if (age < g_mag_tick_hz / 125u && now_ticks >= age)
+                    {
+                        timed->capture_tick = now_ticks - age;
+                    }
+#if defined(FLIGHT_M3_COST_PROBE)
+                    else
+                    {
+                        ++bmm350_capture_probe[2];
+                        ++bmm350_capture_probe[7];
+                    }
+#endif
+                }
             }
 #if defined(FLIGHT_M3_COST_PROBE)
-            if (!result)
-                ++bmm350_capture_probe[timed->capture_tick != 0u ? 3u :
-                                       latch_cleared ? 2u : 1u];
+            if (!result && timed->capture_tick != 0u)
+                ++bmm350_capture_probe[3];
 #endif
         }
         if (latch_cleared)

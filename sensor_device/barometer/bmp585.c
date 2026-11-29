@@ -108,6 +108,17 @@ static inline bool bmp585_retry_window(uint32_t now, uint32_t edge, uint32_t tic
     return (uint32_t)(now - edge) < 7u * (tick_hz / 1000u);
 }
 
+/* A failed bus transaction has NOT necessarily lost the conversion: the BMP585
+ * data register keeps its content and the latch stays asserted until a
+ * successful INT_STATUS read. Keep the captured edge for a bounded retry only
+ * while the very same edge is still pending AND its latch is still high; a
+ * newer edge means the old conversion has already been replaced. */
+static inline bool bmp585_edge_retryable(uint32_t pending_edges, bool latched_now,
+                                         uint32_t captured_seq, uint32_t newest_seq)
+{
+    return pending_edges != 0u && latched_now && captured_seq == newest_seq;
+}
+
 #if !defined(FLIGHT_DRIVER_CODEC_TEST)
 #include "timer_capture.h"
 
@@ -1728,6 +1739,21 @@ static int8_t bmp5_set_osr_odr_press_config(const struct bmp5_osr_odr_press_conf
 #define BMP585_READY_OFFSET (BMP5_REG_INT_STATUS - BMP5_REG_TEMP_DATA_XLSB)
 
 static uint8_t g_baro_address;
+#if defined(FLIGHT_M3_COST_PROBE)
+/* Full-rate bench admission-loss attribution for BMP585 reads.
+ * [0] capture tick outside the 8 ms window, [1] a newer DRDY edge replaced the
+ * latched one during the burst, [2] no pending edge for this read,
+ * [3] timebase snapshot read failed, [4] burst transactions, [5] burst failures,
+ * [6] longest failed-burst duration in microseconds, [7] last failed-burst
+ * duration in microseconds, [8] bus transfers, [9] bus-transfer failures,
+ * [10] longest failed bus transfer in microseconds, [11] last failed bus
+ * transfer in microseconds. */
+volatile uint32_t bmp585_miss_probe[12];
+static uint32_t bmp585_bus_probe_start;
+#endif
+/* TIM2 tick rate resolved during init; used by the capture/retry and
+ * probe-duration arithmetic below. */
+static uint32_t g_baro_tick_hz;
 
 static BMP5_INTF_RET_TYPE bmp5_bus_read(uint8_t reg, uint8_t *data, uint32_t len, void *bus)
 {
@@ -1740,7 +1766,23 @@ static BMP5_INTF_RET_TYPE bmp5_bus_read(uint8_t reg, uint8_t *data, uint32_t len
         { .addr = g_baro_address, .flags = RT_I2C_WR, .buf = &reg, .len = 1u },
         { .addr = g_baro_address, .flags = RT_I2C_RD, .buf = data, .len = (rt_uint16_t)len },
     };
-    return rt_i2c_transfer(bus, messages, 2u) == 2 ? BMP5_INTF_RET_SUCCESS : -1;
+#if defined(FLIGHT_M3_COST_PROBE)
+    bmp585_bus_probe_start = timebase_raw_ticks();
+#endif
+    const rt_ssize_t transferred = rt_i2c_transfer(bus, messages, 2u);
+#if defined(FLIGHT_M3_COST_PROBE)
+    ++bmp585_miss_probe[8];
+    if (transferred != 2)
+    {
+        ++bmp585_miss_probe[9];
+        const uint64_t elapsed_us = g_baro_tick_hz ?
+            (uint64_t)(timebase_raw_ticks() - bmp585_bus_probe_start) * 1000000u / g_baro_tick_hz : 0u;
+        bmp585_miss_probe[11] = elapsed_us > UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed_us;
+        if (bmp585_miss_probe[11] > bmp585_miss_probe[10])
+            bmp585_miss_probe[10] = bmp585_miss_probe[11];
+    }
+#endif
+    return transferred == 2 ? BMP5_INTF_RET_SUCCESS : -1;
 }
 
 static BMP5_INTF_RET_TYPE bmp5_bus_write(uint8_t reg, const uint8_t *data, uint32_t len, void *bus)
@@ -1779,7 +1821,6 @@ static uint8_t g_baro_ready; /* part configured, bus and timebase held */
 static volatile uint32_t g_baro_drdy_raw; /* TIM2 counter latched on the DRDY edge */
 static volatile uint32_t g_baro_drdy_seq; /* DRDY edges observed by EXTI1 */
 static uint32_t g_baro_drdy_consumed;     /* DRDY edges already claimed by a read */
-static uint32_t g_baro_tick_hz;           /* TIM2 tick rate for capture extension */
 #if defined(FLIGHT_M3_COST_PROBE)
 volatile uint32_t bmp585_read_probe[3]; /* bus failure, clock failure, retry retained */
 volatile uint32_t bmp585_recovery_probe[3]; /* retry attempted, ready read recovered, edge too old */
@@ -2014,7 +2055,23 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
     bool edge_matches_data = drdy_asserted;
     if (drdy_asserted)
     {
+#if defined(FLIGHT_M3_COST_PROBE)
+        const uint32_t burst_start = timebase_raw_ticks();
+        ++bmp585_miss_probe[4];
+#endif
         result = baro_read_data_and_status(sample, &ready);
+#if defined(FLIGHT_M3_COST_PROBE)
+        if (result)
+        {
+            const uint32_t elapsed_ticks = timebase_raw_ticks() - burst_start;
+            const uint64_t elapsed_us = g_baro_tick_hz ?
+                (uint64_t)elapsed_ticks * 1000000u / g_baro_tick_hz : 0u;
+            ++bmp585_miss_probe[5];
+            bmp585_miss_probe[7] = elapsed_us > UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed_us;
+            if (bmp585_miss_probe[7] > bmp585_miss_probe[6])
+                bmp585_miss_probe[6] = bmp585_miss_probe[7];
+        }
+#endif
         if (result && drdy_seq != g_baro_drdy_consumed)
         {
             const rt_base_t level = rt_hw_interrupt_disable();
@@ -2064,12 +2121,14 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
     {
         /* INT_STATUS is clear-on-read. A failed transfer may occur before
          * reaching it. Keep the captured edge only while the same latch
-         * remains asserted, so a bounded retry can still timestamp it. */
+         * remains asserted, so a bounded retry can still timestamp it. A
+         * failed status/read does not clear the latch either, so the same
+         * rule applies whether the entry snapshot saw the pin asserted or
+         * a later edge raised it. */
         const rt_base_t level = rt_hw_interrupt_disable();
-        const bool keep_edge = pending_edges != 0u &&
-            bmp585_retry_edge(drdy_asserted,
-                              rt_pin_read(BAROMETER_DATA_READY_PIN) == PIN_HIGH,
-                              drdy_seq, g_baro_drdy_seq);
+        const bool latched_now = rt_pin_read(BAROMETER_DATA_READY_PIN) == PIN_HIGH;
+        const bool keep_edge = bmp585_edge_retryable(pending_edges, latched_now,
+                                                      drdy_seq, g_baro_drdy_seq);
         rt_hw_interrupt_enable(level);
 #if defined(FLIGHT_M3_COST_PROBE)
         ++bmp585_read_probe[0];
@@ -2098,6 +2157,7 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
         {
 #if defined(FLIGHT_M3_COST_PROBE)
             ++bmp585_read_probe[1];
+            ++bmp585_miss_probe[3];
 #endif
             result = -1;
         }
@@ -2105,14 +2165,22 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
         {
             sample->capture_tick = now_ticks;
             uint64_t capture_tick;
-            if (pending_edges != 0u && edge_matches_data && drdy_seq == g_baro_drdy_seq &&
+            const bool captured = pending_edges != 0u && edge_matches_data &&
+                drdy_seq == g_baro_drdy_seq &&
                 bmp585_resolve_capture_tick(now_ticks, drdy_raw, g_baro_tick_hz,
-                                            &capture_tick))
+                                            &capture_tick);
+            if (captured)
             {
                 sample->capture_tick = capture_tick;
                 sample->flags = BAROMETER_SAMPLE_DRDY_CAPTURED;
                 g_baro_stats.drdy_captures++;
             }
+#if defined(FLIGHT_M3_COST_PROBE)
+            else if (pending_edges == 0u) ++bmp585_miss_probe[2];
+            else if (!edge_matches_data || drdy_seq != g_baro_drdy_seq)
+                ++bmp585_miss_probe[1];
+            else ++bmp585_miss_probe[0]; /* capture older than the 8 ms window */
+#endif
         }
     }
     g_baro_stats.drdy_missed += pending_edges -

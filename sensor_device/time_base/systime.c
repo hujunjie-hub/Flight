@@ -9,6 +9,10 @@
 
 #define TIME_MAX_EXTRAPOLATE_US 60000000ull /* 60 s of forward extrapolation */
 #define TIME_REANCHOR_US 1000000ull          /* 1 s continuous re-anchor */
+/* A 1 Hz PPS may miss a single edge and stay inside the disciplined window;
+ * older than 1.5 s the service is extrapolating and the configured free-run
+ * oscillator bound must govern the UTC mapping growth. */
+#define TIME_UTC_PPS_FRESH_US 1500000ull
 
 static TimeService time;
 static TimeService *time_active;
@@ -357,6 +361,35 @@ static uint64_t time_holdover_uncertainty_ns(uint64_t initial_ns, uint64_t age_u
   return initial_ns + seconds * rate_bound_ppb + partial_ns;
 }
 
+/* The disciplined rate bound only holds while the UTC mapping exists, local
+ * time is valid, the oscillator discipline is LOCKED and the newest accepted
+ * PPS edge is fresh. HOLDOVER/ACQUIRING/INVALID or a PPS edge older than the
+ * fresh window mean the service is free-running, so the configured
+ * holdover_rate_bound_ppb must be used instead. */
+static uint8_t time_utc_rate_disciplined(const TimeService *service, uint64_t now_us)
+{
+  return (service->utc_have_mapping != 0u && service->local_valid != 0u &&
+          service->discipline_state == LOCAL_TIMEBASE_LOCKED &&
+          service->pps_have_last != 0u && now_us >= service->pps_last_valid_mono_us &&
+          now_us - service->pps_last_valid_mono_us <= TIME_UTC_PPS_FRESH_US)
+             ? 1u
+             : 0u;
+}
+
+/* Never grow faster than the configured free-run bound: on a board whose
+ * oscillator bound is already tighter than the disciplined design bound the
+ * published uncertainty stays conservative. */
+static uint32_t time_utc_rate_bound_ppb(const TimeService *service, uint64_t now_us)
+{
+  uint32_t bound = service->config.holdover_rate_bound_ppb;
+
+  if (time_utc_rate_disciplined(service, now_us) &&
+      TIME_UTC_DISCIPLINED_RATE_BOUND_PPB < bound) {
+    bound = TIME_UTC_DISCIPLINED_RATE_BOUND_PPB;
+  }
+  return bound;
+}
+
 static uint64_t time_utc_uncertainty_ns(const TimeService *service, uint64_t now_us)
 {
   if (service->utc_have_mapping == 0u) {
@@ -365,7 +398,7 @@ static uint64_t time_utc_uncertainty_ns(const TimeService *service, uint64_t now
   const uint64_t age_us = now_us > service->utc_anchor_mono_us ?
       now_us - service->utc_anchor_mono_us : 0u;
   return time_holdover_uncertainty_ns(service->utc_accuracy_ns, age_us,
-                                      service->config.holdover_rate_bound_ppb);
+                                      time_utc_rate_bound_ppb(service, now_us));
 }
 
 static uint8_t time_utc_reference_timed_out(const TimeService *service, uint64_t now_us)
@@ -504,6 +537,9 @@ static Status impl_time_get_mapping_status(uint32_t source_clock_domain_id, Cloc
     out->source_rate_error_ppb = time.utc_rate_ppb;
     out->uncertainty_ns = uncertainty;
     out->last_sync_local_us = time.utc_last_update_mono_us;
+    /* valid_until stays a projection at the configured free-run bound: it must
+     * remain conservative if PPS is lost right after this call, so the
+     * disciplined rate window is deliberately not applied here. */
     if (time.config.utc_max_uncertainty_ns > time.utc_accuracy_ns &&
         time.config.holdover_rate_bound_ppb > 0u) {
       uint64_t budget_ns = (uint64_t)time.config.utc_max_uncertainty_ns -

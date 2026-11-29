@@ -75,6 +75,12 @@ static void check_bmp585_retry_edge(void)
     CHECK(!bmp585_retry_window(170000u, 100000u, 10000000u));
     CHECK(bmp585_retry_window(20000u, 0xfffffff0u, 10000000u));
     CHECK(!bmp585_retry_window(20000u, 10000u, 0u));
+    /* A failed transaction keeps the conversion only while the same latched
+     * edge is still pending; a newer edge replaced it. */
+    CHECK(bmp585_edge_retryable(1u, true, 5u, 5u));
+    CHECK(!bmp585_edge_retryable(0u, true, 5u, 5u));
+    CHECK(!bmp585_edge_retryable(1u, false, 5u, 5u));
+    CHECK(!bmp585_edge_retryable(1u, true, 5u, 6u));
 }
 
 int main(void)

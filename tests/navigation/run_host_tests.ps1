@@ -1,6 +1,7 @@
 <#
     Builds and runs the M3 replay/journal, observation bridge and CR covariance
-    decimation Host tests, plus the Cortex-M7 compile check.
+    decimation Host tests, the replay-admission span bound test (production and
+    bench profiles), plus the Cortex-M7 compile check.
     Logs go to build/validation/b_replay_fdir/.  Each Host test is a separate
     executable so a failure names the exact CR validation item (M3-COV-DEC-01/02
     /03) instead of hiding it in one binary.
@@ -49,11 +50,13 @@ function Invoke-HostTest {
         [string]$Name,
         [string]$Source,
         [string[]]$Includes = @(),
-        [string[]]$ExtraSources = @()
+        [string[]]$ExtraSources = @(),
+        [string[]]$Defines = @()
     )
     $exe = Join-Path $work ($Name + '.exe')
     $log = Join-Path $OutDir ($Name + '.log')
     $arguments = @($common)
+    $arguments += $Defines
     foreach ($inc in $Includes) { $arguments += @('-I', $inc) }
     $arguments += @($Source) + $ExtraSources + $replaySources + $coreSources
     $arguments += @('-o', $exe)
@@ -115,6 +118,14 @@ Invoke-HostTest -Name 'test_m3_bridge' -Source (Join-Path $PSScriptRoot 'test_m3
     -Includes $contractIncludes `
     -ExtraSources @((Join-Path $pkg 'observation_replay/ins_observation.cpp'))
 Invoke-HostTest -Name 'test_cov_decimation' -Source (Join-Path $PSScriptRoot 'test_cov_decimation.cpp')
+Invoke-HostTest -Name 'test_replay_admission' -Source (Join-Path $PSScriptRoot 'test_replay_admission.cpp')
+# Same admission test under the bench-only profile macro, so both branches of
+# the compile-time replay span bound are compiled and exercised (CR
+# M3-REPLAY-ADMIT-02).  The define is passed to every TU in the compile command
+# so ins_replay.cpp and the test see the same kImuSlots/kMaxReplaySpanUs.
+Invoke-HostTest -Name 'test_replay_admission_bench' `
+    -Source (Join-Path $PSScriptRoot 'test_replay_admission.cpp') `
+    -Defines @('-DFLIGHT_M3_BENCH_ALL_AIDING')
 Invoke-ArmCompile
 
 $results | Format-Table -AutoSize | Out-String | Write-Host

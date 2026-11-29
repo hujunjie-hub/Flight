@@ -184,8 +184,12 @@ static void test_six_reasons(void)
   /* (6) Mapping uncertainty over the 1 ms delivery bound:
    * bestnav_uncertainty. The mapping reference is still fresh (< 2.5 s) and
    * the observation epoch is far enough ahead that its mapped age stays small;
-   * only the growing bound rejects it. */
-  gnss_host_set_time_us(20426000ull);
+   * only the growing bound rejects it. The newest PPS edge must be older than
+   * the 1.5 s disciplined window (else the 20 ppm LOCKED bound applies, not
+   * the 500 ppm free-run bound), but younger than the 2.5 s PPS timeout and
+   * the 2.5 s reference timeout. 20.51 s: PPS edge 1.51 s old, reference
+   * 2.483 s old. */
+  gnss_host_set_time_us(20510000ull);
   snapshot(before);
   feed_bestnav(UNICORE_REF_TOW_MS + 2400u);
   gnss_host_poll(sink);

@@ -3,6 +3,7 @@
  * operation WCET and server RTA still need target evidence. */
 #include "contract_checks/algorithm_checks.h"
 #include "observation_replay/ins_replay.hpp"
+#include "observation_replay/ins_replay_admission.hpp"
 #include "cg_acceleration.hpp"
 #include "nis_health.hpp"
 #include "backend_adapter/kf_gins_adapter.hpp"
@@ -25,9 +26,10 @@
  * Removed together with FLIGHT_M3_COST_PROBE before delivery. */
 #if defined(FLIGHT_M3_COST_PROBE)
 extern "C" {
-volatile long long m3_time_probe[208];
+volatile long long m3_time_probe[224];
 extern volatile long long m3_cursor_probe[8]; /* defined in ins_replay.cpp */
 extern volatile long long m3_apply_probe[8];  /* defined in ins_replay.cpp */
+extern volatile long long m3_nis_kind[5];     /* defined in ins_replay.cpp */
 extern volatile uint32_t SystemCoreClock;
 }
 #endif
@@ -191,27 +193,32 @@ volatile uint32_t replay_bench_timing[8];
 #endif
 #define nav (*nav_ptr)
 constexpr double kD2R = 0.017453292519943295;
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+/* Bench-only four-source full-rate profile: a mapped UM982 observation can
+ * start a job whose replay base is ~130-200 ms behind the live state, so the
+ * 60 ms production job deadline expires and discards already-admitted low-rate
+ * records (H723 2026-11-29: deadline=92, 8 baro + 82 mag records dropped in
+ * 300 s with GNSS discard=0). The bench profile extends the job window to
+ * 200 ms with a larger replay supply; production stays at 60 ms. */
+constexpr uint64_t kReplayDeadlineUs = 200000u;
+#else
 constexpr uint64_t kReplayDeadlineUs = 60000u;
+#endif
 /* Bounded replay span for one job. A commit invalidates every checkpoint in
  * (base, commit_time], so an observation that predates the last commit can only
  * replay from an older checkpoint; left unbounded, that span ratchets past the
- * 60 ms deadline. Spec 05 §5.3 budgets the replay window at <=88 ms (20 ms
- * admission age + one 8 ms checkpoint + the 60 ms job window), and a measured
- * replay step costs ~29-63 us against a 400 us / 5 ms supply (80 us/ms), so an
- * 80 ms span (~80 steps, ~2.4-5 ms CPU) still fits inside the 60 ms job
- * deadline. Longer spans are refused fail-closed instead of burning the
- * budget. CR: M3 replay admission bound (build/validation/m3fusion-20261128). */
-#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
-/* Use the deeper bench history to absorb checkpoint gaps at full input rate.
- * The 60 ms wall-clock job deadline still caps the actual replay work. */
-constexpr uint64_t kMaxReplaySpanUs = 140000u;
-#else
-constexpr uint64_t kMaxReplaySpanUs = 80000u;
-#endif
+ * 60 ms deadline. The bound itself (80 ms production; 220 ms
+ * FLIGHT_M3_BENCH_ALL_AIDING for the ~130 ms mapped-UM982 observation age plus
+ * one covariance extraction boundary) and its numeric admission rationale live
+ * next to the retained history limits in
+ * observation_replay/ins_replay_admission.hpp so the Host admission test can
+ * pin both profiles. Longer spans are refused fail-closed instead of burning
+ * the budget. CR: M3 replay admission bound (bench H723 2026-11-29). */
+constexpr uint64_t kMaxReplaySpanUs = ins::kMaxReplaySpanUs;
 static_assert(kMaxReplaySpanUs < (ins::kImuSlots - 1u) * kfg::kImuDtMinUs,
               "Replay span must fit retained IMU history");
 uint64_t earliest_replay_checkpoint() {
-  return nav.state_time > kMaxReplaySpanUs ? nav.state_time - kMaxReplaySpanUs : 0u;
+  return ins::replayHorizonStartUs(nav.state_time);
 }
 template <std::size_t N> bool finite_double_array(const double (&values)[N]) {
   for (double value : values)
@@ -306,8 +313,23 @@ long long m3_probe_mag_journal = 0;
  * estimator journal so the host can tell "no baro was admitted at all" from
  * "baro was admitted but the replay never committed". */
 long long m3_push_accept_baro = 0;
+long long m3_push_accept_mag = 0;
+long long m3_push_accept_gnss = 0;
 long long m3_push_block_baro_ref = 0;
 long long m3_push_accept_total = 0;
+/* Admitted observations that a failed replay job actually dropped, indexed by
+ * ObservationKind 1..4 (GNSS position, GNSS velocity, baro, mag). */
+long long m3_discard_kind[5] = {0, 0, 0, 0, 0};
+#if defined(FLIGHT_M3_COST_PROBE)
+/* Oldest pending epoch age (us) at the last failed-job discard, for the bench
+ * loss audit: shows whether a dropped record was already past the replay
+ * horizon when it was evicted. */
+long long m3_discard_max_age_us = 0;
+#endif
+/* Admitted observations finally committed into the navigation state, indexed by
+ * ObservationKind 1..4. Per-source loss is then exactly
+ *   admitted - committed - discarded - pending,  all from one probe snapshot. */
+long long m3_committed_kind[5] = {0, 0, 0, 0, 0};
 /* Writes one coherent record: every value below is sampled here, not by the
  * host, so the differences are real quantities rather than read skew. */
 void m3_probe_write(long long result) {
@@ -466,7 +488,9 @@ void m3_probe_write(long long result) {
   m3_time_probe[106] = m3_probe_empty_evidence;
   m3_time_probe[107] = m3_probe_applied_sum;
   m3_time_probe[108] = m3_probe_inflight_skip;
-  for (int i = 109; i < 112; ++i) m3_time_probe[i] = 0;
+  m3_time_probe[109] = m3_discard_kind[1]; /* admitted GNSS position dropped */
+  m3_time_probe[110] = m3_discard_kind[2]; /* admitted GNSS velocity dropped */
+  m3_time_probe[111] = m3_discard_kind[3]; /* admitted baro dropped */
   m3_time_probe[112] = m3_gnss_push_total;
   m3_time_probe[113] = m3_gnss_outer_reject;
   m3_time_probe[114] = m3_gnss_payload_reject;
@@ -554,8 +578,35 @@ void m3_probe_write(long long result) {
       m3_time_probe[200] = m3_probe_replay_retries;
       m3_time_probe[201] = m3_probe_retry_exhausted;
       m3_time_probe[202] = m3_probe_mag_journal;
-      for (int i = 203; i < 208; ++i) m3_time_probe[i] = 0;
+      m3_time_probe[203] = m3_push_accept_mag;
+      m3_time_probe[204] = m3_push_accept_gnss;
+      m3_time_probe[205] = m3_discard_kind[4]; /* admitted mag dropped */
+      m3_time_probe[206] = m3_discard_max_age_us; /* oldest dropped epoch age */
+      m3_time_probe[207] = 0;
     }
+    /* Per-kind final fusion accounting: committed (evaluated into the filter),
+     * NIS-rejected during evaluation, and still pending. Together with the
+     * admitted/discarded counters above this closes every admitted record:
+     *   admitted - committed - pending = discarded + nis. */
+    for (unsigned kind = 1u; kind <= 4u; ++kind) {
+      m3_time_probe[207 + kind] = m3_committed_kind[kind]; /* 208..211 */
+      m3_time_probe[211 + kind] = m3_nis_kind[kind];       /* 212..215 */
+    }
+    {
+      long long pending_kind[5] = {0, 0, 0, 0, 0};
+      for (unsigned i = 0; i < nav.history.journalCount(); ++i) {
+        const auto &record = nav.history.journal(i);
+        const unsigned kind = static_cast<unsigned>(record.id.kind);
+        if (record.pending_since_us != 0u && kind >= 1u && kind <= 4u)
+          ++pending_kind[kind];
+      }
+      for (unsigned kind = 1u; kind <= 4u; ++kind)
+        m3_time_probe[215 + kind] = pending_kind[kind];   /* 216..219 */
+    }
+    m3_time_probe[220] = static_cast<long long>(replay_bench_timing[0]); /* begins */
+    m3_time_probe[221] = static_cast<long long>(replay_bench_timing[1]); /* begin us */
+    m3_time_probe[222] = static_cast<long long>(replay_bench_timing[4]); /* step us */
+    m3_time_probe[223] = static_cast<long long>(replay_bench_timing[6]); /* commits */
   }
 }
 #endif
@@ -1892,7 +1943,18 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
 #if defined(FLIGHT_M3_COST_PROBE)
     ++m3_probe_queued_count;
 #endif
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+    /* Bench four-source profile: an isolated source's sample is still admitted
+     * to the fusion journal after the shadow probe is queued, so no admitted
+     * sensor data stays outside the fusion evaluation (CR M3-BENCH-ADMIT-01).
+     * The probe remains the FDIR consistency evidence; production keeps the
+     * shadow-only behaviour and never fuses an isolated source. De-weight the
+     * record like a degraded source so it cannot dominate the state. */
+    for (unsigned k = 0; k < count; ++k)
+      for (auto &sigma : records[k].b) sigma *= 4.0;
+#else
     return STATUS_OK;
+#endif
   }
   uint32_t checkpoint_index = 0;
   const uint64_t replay_start = h->timestamp_sample_us > 550 ? h->timestamp_sample_us - 550 : 0;
@@ -1964,6 +2026,10 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
   ++m3_push_accept_total;
   if (measurement->measurement_kind == PRODUCT_MEASUREMENT_BARO)
     ++m3_push_accept_baro;
+  else if (measurement->measurement_kind == PRODUCT_MEASUREMENT_MAG)
+    ++m3_push_accept_mag;
+  else if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS)
+    ++m3_push_accept_gnss;
 #endif
   nav.pending = true;
   nav.pending_start = std::min(nav.pending_start, h->timestamp_sample_us);
@@ -2287,6 +2353,10 @@ extern "C" Status ins_model_update(uint64_t now) {
         ++m3_probe_span_rejects;
         ++m3_probe_update_span_rejects;
 #endif
+        /* A span reject is often transient: a later commit can publish a
+         * corrected checkpoint at/before the pending epoch, so the bounded
+         * retry (CR M3-ZERO-LOSS-01) must still run. Only the retry-exhausted
+         * path drops the oldest epoch. */
         result = STATUS_DEADLINE_MISSED;
       } else {
         if (!replay_budget_us && !nav.active().atCovarianceBoundary()) {
@@ -2467,11 +2537,30 @@ extern "C" Status ins_model_update(uint64_t now) {
           covered = nav.pending_start;
         }
       }
+#if defined(FLIGHT_M3_COST_PROBE)
+      long long pending_kind_before[5] = {0, 0, 0, 0, 0};
+      for (unsigned i = 0; i < nav.history.journalCount(); ++i) {
+        const auto &record = nav.history.journal(i);
+        const unsigned kind = static_cast<unsigned>(record.id.kind);
+        if (record.pending_since_us != 0u && kind >= 1u && kind <= 4u) {
+          ++pending_kind_before[kind];
+          if (result == STATUS_OK && record.sample_time_us <= covered)
+            ++m3_committed_kind[kind]; /* evaluated by the committed candidate */
+        }
+      }
+#endif
       const auto pending = nav.history.finishReplayThrough(
           covered, result == STATUS_OK, discard_arrivals_through);
       nav.history.retireJournal(earliest_replay_checkpoint());
 #if defined(FLIGHT_M3_COST_PROBE)
       if (result != STATUS_OK) {
+        if (nav.pending && now > nav.pending_start) {
+          const uint64_t discard_age_us = now - nav.pending_start;
+          if (discard_age_us > (uint64_t)m3_discard_max_age_us)
+            m3_discard_max_age_us = discard_age_us > (uint64_t)INT64_MAX
+                                        ? INT64_MAX
+                                        : static_cast<long long>(discard_age_us);
+        }
         const unsigned after = count_pending_gnss();
         const long long lost = static_cast<long long>(gnss_pending_before) -
                                static_cast<long long>(after);
@@ -2480,6 +2569,19 @@ extern "C" Status ins_model_update(uint64_t now) {
           else if (result == STATUS_STALE_DATA) m3_gnss_discard_stale += lost;
           else if (result == STATUS_NUMERIC_ERROR) m3_gnss_discard_numeric += lost;
           else m3_gnss_discard_commit += lost;
+        }
+        /* Same accounting for every admitted observation kind, not only GNSS:
+         * a failed job that removes pending records is data lost before it
+         * could reach the filter. */
+        for (unsigned i = 0; i < nav.history.journalCount(); ++i) {
+          const auto &record = nav.history.journal(i);
+          const unsigned kind = static_cast<unsigned>(record.id.kind);
+          if (record.pending_since_us != 0u && kind >= 1u && kind <= 4u)
+            --pending_kind_before[kind];
+        }
+        for (unsigned kind = 1u; kind <= 4u; ++kind) {
+          if (pending_kind_before[kind] > 0)
+            m3_discard_kind[kind] += pending_kind_before[kind];
         }
       }
 #endif

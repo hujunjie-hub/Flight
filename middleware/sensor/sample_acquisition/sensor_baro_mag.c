@@ -32,6 +32,16 @@ static float mag_scale[3] = {1.0f, 1.0f, 1.0f};
 static bool mag_calibrated;
 static sensor_context_t mag_context = {.sequence = 1u};
 static SensorMeasurement mag_measurement;
+#if defined(FLIGHT_M3_COST_PROBE)
+/* Full-rate bench admission accounting:
+ * [0] baro samples admitted with a receive-time fallback (no DRDY capture),
+ * [1] baro samples refused for untrusted time (production path),
+ * [2] mag samples without any capture tick,
+ * [3] mag clock_read failures, [4] mag tick->monotonic conversion failures,
+ * [5] mag sample-time in the future, [6] mag receive-time fallbacks admitted,
+ * [7] largest baro captured-edge age at read completion in microseconds. */
+volatile int32_t slow_probe[8];
+#endif
 
 void sensor_baro_set_reference(float pressure_pa)
 {
@@ -130,6 +140,13 @@ void sensor_baro_poll(uint64_t now, SensorMeasurementSink submit_measurement)
                 capture_ok = true;
             }
         }
+#if defined(FLIGHT_M3_COST_PROBE)
+        if (capture_ok && now >= capture_us && now - capture_us > (uint64_t)slow_probe[7])
+        {
+            const uint64_t age_us = now - capture_us;
+            slow_probe[7] = age_us > INT32_MAX ? INT32_MAX : (int32_t)age_us;
+        }
+#endif
 
         rt_enter_critical();
         const float reference = baro_reference_pa;
@@ -169,6 +186,29 @@ void sensor_baro_poll(uint64_t now, SensorMeasurementSink submit_measurement)
                 h->event_time_uncertainty_us > 100u)
             {
                 slow.untrusted_time++;
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+                /* Bench all-aiding: every decoded BMP585 conversion must reach
+                 * M3 even when the DRDY edge could not be attributed. The read
+                 * completion time is a bounded receive-time estimate (<= one
+                 * conversion period plus the bus read); it is declared through
+                 * timestamp_quality/event_time_uncertainty and is never
+                 * relabelled hardware-captured. Production keeps refusing. */
+                h->event_time_uncertainty_us = 15000u;
+                h->timestamp_flags |= TIMESTAMP_FLAG_UNCERTAINTY_BOUNDED;
+                measurement.header = *h;
+#if defined(FLIGHT_M3_COST_PROBE)
+                ++slow_probe[0];
+#endif
+                if (submit_measurement(&measurement)) {
+                    slow.baro_rejected++;
+                } else {
+                    slow.baro_submitted++;
+                }
+#else
+#if defined(FLIGHT_M3_COST_PROBE)
+                ++slow_probe[1];
+#endif
+#endif
             }
             else if (submit_measurement(&measurement))
             {
@@ -231,11 +271,49 @@ void sensor_mag_poll(uint64_t now, SensorMeasurementSink submit_measurement)
 #endif
             if (submit_mag) {
                 ClockInstant clock;
-                uint64_t sample_time_us;
-                if (timed_sample.capture_tick != 0u && clock_read(&clock) == STATUS_OK &&
-                    clock_ticks_to_mono_us(timed_sample.capture_tick, clock.time_epoch,
-                                           &sample_time_us) == STATUS_OK &&
-                    sample_time_us <= clock.monotonic_us) {
+                uint64_t sample_time_us = 0u;
+                uint8_t timestamp_quality = TIMESTAMP_QUALITY_HARDWARE_CAPTURED;
+                uint32_t time_uncertainty_us = 100u;
+                bool have_time = false;
+                const bool clock_ok = clock_read(&clock) == STATUS_OK;
+                if (timed_sample.capture_tick == 0u) {
+#if defined(FLIGHT_M3_COST_PROBE)
+                    ++slow_probe[2];
+#endif
+                } else if (!clock_ok) {
+#if defined(FLIGHT_M3_COST_PROBE)
+                    ++slow_probe[3];
+#endif
+                } else if (clock_ticks_to_mono_us(timed_sample.capture_tick, clock.time_epoch,
+                                                  &sample_time_us) != STATUS_OK) {
+#if defined(FLIGHT_M3_COST_PROBE)
+                    ++slow_probe[4];
+#endif
+                } else if (sample_time_us > clock.monotonic_us) {
+#if defined(FLIGHT_M3_COST_PROBE)
+                    ++slow_probe[5];
+#endif
+                } else {
+                    have_time = true;
+                }
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+                /* Bench all-aiding: a BMM350 conversion that cannot be tied to a
+                 * unique DRDY edge must still reach M3. The read-completion
+                 * time is a bounded receive-time estimate (one 100 Hz period
+                 * plus the bus read) and is declared through
+                 * timestamp_quality/event_time_uncertainty, never relabelled
+                 * hardware-captured. Production keeps refusing such samples. */
+                if (!have_time && clock_ok) {
+                    sample_time_us = clock.monotonic_us;
+                    timestamp_quality = TIMESTAMP_QUALITY_RECEIVE_TIME_ESTIMATED;
+                    time_uncertainty_us = 15000u;
+                    have_time = true;
+#if defined(FLIGHT_M3_COST_PROBE)
+                    ++slow_probe[6];
+#endif
+                }
+#endif
+                if (have_time) {
                     mag_context.boot_id = clock.boot_id;
                     mag_context.time_epoch = clock.time_epoch;
                     mag_context.profile_id = PRODUCT_PROFILE_ID;
@@ -251,15 +329,21 @@ void sensor_mag_poll(uint64_t now, SensorMeasurementSink submit_measurement)
                     if (sensor_mag_build_sample(&mag_context, calibrated, variance_ut2,
                                                 1u, mag_calibrated, sample_time_us, clock.monotonic_us,
                                                 &mag_measurement.payload.mag) == SENSOR_OK) {
-                        mag_measurement.payload.mag.header.timestamp_quality =
-                            TIMESTAMP_QUALITY_HARDWARE_CAPTURED;
-                        mag_measurement.payload.mag.header.event_time_uncertainty_us = 100u;
+                        mag_measurement.payload.mag.header.timestamp_quality = timestamp_quality;
+                        mag_measurement.payload.mag.header.event_time_uncertainty_us =
+                            time_uncertainty_us;
                         mag_measurement.header = mag_measurement.payload.mag.header;
                         mag_measurement.sensor_instance_id = 2u;
                         mag_measurement.measurement_kind = PRODUCT_MEASUREMENT_MAG;
                         if (submit_measurement(&mag_measurement) == STATUS_OK) {
                             rt_enter_critical();
                             ++slow.mag_submitted;
+                            rt_exit_critical();
+                        } else {
+                            /* Submission refused by the runtime queue/header gate:
+                             * count it instead of silently dropping the sample. */
+                            rt_enter_critical();
+                            ++slow.mag_rejected;
                             rt_exit_critical();
                         }
                     }

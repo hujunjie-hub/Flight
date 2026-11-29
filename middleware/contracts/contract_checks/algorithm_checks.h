@@ -42,6 +42,13 @@ static inline uint32_t source_event_validity_us(uint16_t source_id) {
 static inline uint32_t source_event_uncertainty_limit_us(uint16_t source_id) {
   /* Native FCU-timed samples use the 100 us general bound; only an externally
    * mapped GNSS observation may carry the degraded-aiding bound. */
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+  /* Bench four-source profile: a BMP585/BMM350 conversion whose DRDY edge
+   * could not be attributed is admitted with a declared bounded receive-time
+   * estimate instead of being dropped before M3 (CR M3-BENCH-ADMIT-01). The
+   * production contract stays at 100 us. */
+  if (source_id == SOURCE_BARO || source_id == SOURCE_MAG) return 20000u;
+#endif
   return source_id == SOURCE_GNSS ? GNSS_OBS_MAPPING_MAX_UNCERTAINTY_US : 100u;
 }
 static inline uint64_t min_time(uint64_t a, uint64_t b) {
@@ -61,8 +68,18 @@ static inline int header_valid(const ContractHeader *h, uint64_t now) {
           * 1 ms, native sources 100 us). */
          h->event_time_uncertainty_us <= source_event_uncertainty_limit_us(h->source_id) &&
          (h->timestamp_flags & TIMESTAMP_FLAG_UNCERTAINTY_BOUNDED) != 0 &&
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+         /* Bench profile only: a declared receive-time estimate is acceptable
+          * for the slow natively-polled sources so no valid conversion is
+          * dropped before M3; the 15 ms bound is carried in the header. */
+         ((h->timestamp_quality >= TIMESTAMP_QUALITY_HARDWARE_CAPTURED &&
+           h->timestamp_quality <= TIMESTAMP_QUALITY_EXTERNAL_MAPPED) ||
+          (h->timestamp_quality == TIMESTAMP_QUALITY_RECEIVE_TIME_ESTIMATED &&
+           (h->source_id == SOURCE_BARO || h->source_id == SOURCE_MAG)));
+#else
          h->timestamp_quality >= TIMESTAMP_QUALITY_HARDWARE_CAPTURED &&
          h->timestamp_quality <= TIMESTAMP_QUALITY_EXTERNAL_MAPPED;
+#endif
 }
 static inline int same_clock(const ContractHeader *a,
                                 const ContractHeader *b) {

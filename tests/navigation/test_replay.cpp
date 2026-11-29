@@ -664,6 +664,184 @@ void test_invalidate_after_creates_replay_hole() {
     CHECK(span_us > kCheckpointIntervalUs * 5u);
 }
 
+/*
+ * CR M3-REPLAY-ADMIT-01 (H723 bench H723-BMP-GNSS-ADMISSION-20261129): a slow
+ * 100 Hz sensor (baro/mag) can capture slightly ahead of the newest 1 kHz IMU
+ * increment the navigation task has already pushed. The observation was
+ * admitted to the journal, but it cannot be quantized to a retained IMU
+ * boundary yet. begin() must defer it to a later job (the record stays pending
+ * in the journal) instead of failing the whole batch with
+ * kErrTimeDiscontinuity; the deferred record must not enter the candidate set.
+ */
+void test_future_observation_deferred_not_failed() {
+    QuadConfig config = make_config();
+    config.covariance_decimation_steps = 1u; /* every IMU step is a legal boundary */
+    const QuadInitState init = make_init();
+    QuadCore core;
+    QuadCore shadow;
+    CHECK(core.initialize(config, init) == kOk);
+    CHECK(shadow.initialize(config, init) == kOk);
+    InsHistory history;
+    for (std::uint32_t step = 1u; step <= 30u; ++step) {
+        const std::uint64_t time_us = static_cast<std::uint64_t>(step) * 1000u;
+        const ImuIncrement increment = static_increment(core.nominal(), 0.001);
+        CHECK(core.propagate(increment) == kOk);
+        CHECK(history.pushImu(time_us, increment, step));
+        if (step == 20u)
+            CHECK(history.pushCheckpoint(core, 1u, 0u, 1u, time_us, step));
+    }
+    CHECK(history.imuSampleTime(history.imuCount() - 1u) == 30000u);
+    /* Captured at 31 ms, 1 ms ahead of the newest retained IMU (30 ms). */
+    const ObservationRecord future = baro_record(31000u, 1u, 0.6);
+    CHECK(history.acceptObservation(future, 31500u, 1u, 7u) == AcceptStatus::kAccepted);
+    const auto watermark = history.journalHighWatermark();
+    std::uint32_t index = 0u;
+    CHECK(history.findCheckpoint(20000u, &index));
+    CHECK(history.checkpoint(index).sample_time_us == 20000u);
+
+    /* The default target spans the journal, so the batch contains a record that
+     * is newer than every retained IMU increment. It must be deferred, not turn
+     * into a batch failure, and it stays pending in the journal. */
+    ReplayCursor cursor;
+    CHECK(cursor.begin(history, index, 1u, shadow) == kOk);
+    CHECK(history.journalCount() == 1u);
+    CHECK(history.journal(0).pending_since_us == 31500u);
+    CHECK(history.journalHighWatermark() == watermark);
+
+    /* A job bounded by the newest retained boundary cannot apply it: the
+     * deferred record is not part of that candidate and stays pending. */
+    ReplayCursor bounded;
+    ReplayCandidate candidate{};
+    CHECK(bounded.begin(history, index, 1u, shadow, nullptr, 0u, 30000u) == kOk);
+    bool done = false;
+    for (unsigned step = 0u; !done && step < 64u; ++step)
+        CHECK(bounded.step(history, 30000u, 30u, shadow, &candidate, &done) == kOk);
+    CHECK(done);
+    CHECK(candidate.applied_observations == 0u);
+    CHECK(candidate.accepted_sample_time_us[2] == 0u);
+    auto pending = history.finishReplayThrough(30000u, true);
+    CHECK(pending.earliest_sample_us == 31000u);
+    CHECK(pending.earliest_arrival_us == 31500u);
+    CHECK(history.journalCount() == 1u);
+    CHECK(history.journal(0).pending_since_us == 31500u);
+
+    /* Once the IMU stream covers the capture epoch the next job applies the
+     * retained observation exactly once and clears its pending flag. */
+    for (std::uint32_t step = 31u; step <= 40u; ++step) {
+        const std::uint64_t time_us = static_cast<std::uint64_t>(step) * 1000u;
+        const ImuIncrement increment = static_increment(core.nominal(), 0.001);
+        CHECK(core.propagate(increment) == kOk);
+        CHECK(history.pushImu(time_us, increment, step));
+    }
+    ReplayCursor resumed;
+    CHECK(resumed.begin(history, index, 1u, shadow, nullptr, 0u, 40000u) == kOk);
+    done = false;
+    for (unsigned step = 0u; !done && step < 64u; ++step)
+        CHECK(resumed.step(history, 40000u, 40u, shadow, &candidate, &done) == kOk);
+    CHECK(done);
+    CHECK(candidate.applied_observations == 1u);
+    CHECK(candidate.accepted_sample_time_us[2] == 31000u);
+    CHECK(history.finishReplayThrough(40000u, true).earliest_sample_us == UINT64_MAX);
+    CHECK(history.journalCount() == 1u);
+    CHECK(history.journal(0).pending_since_us == 0u);
+}
+
+/*
+ * The non-budget ReplayEngine::replay path has the same admission rule: a
+ * journal record newer than the retained IMU horizon is deferred (it does not
+ * join 'count'), so the `next_observation != count` completeness check stays
+ * consistent instead of manufacturing kErrTimeDiscontinuity.
+ *
+ * The production caller locks target_time to a retained IMU boundary, which
+ * makes this branch unreachable; the test stretches target_time past the
+ * retained IMU end (while the newest retained sequence still matches) only to
+ * pin the non-budget admission branch on the Host.
+ */
+void test_future_observation_deferred_by_replay_engine() {
+    QuadConfig config = make_config();
+    config.covariance_decimation_steps = 1u;
+    const QuadInitState init = make_init();
+    QuadCore core;
+    QuadCore shadow;
+    CHECK(core.initialize(config, init) == kOk);
+    CHECK(shadow.initialize(config, init) == kOk);
+    InsHistory history;
+    for (std::uint32_t step = 1u; step <= 30u; ++step) {
+        const std::uint64_t time_us = static_cast<std::uint64_t>(step) * 1000u;
+        const ImuIncrement increment = static_increment(core.nominal(), 0.001);
+        CHECK(core.propagate(increment) == kOk);
+        CHECK(history.pushImu(time_us, increment, step));
+        if (step == 20u)
+            CHECK(history.pushCheckpoint(core, 1u, 0u, 1u, time_us, step));
+    }
+    CHECK(history.acceptObservation(baro_record(31000u, 1u, 0.6), 31500u, 1u, 7u) ==
+          AcceptStatus::kAccepted);
+    std::uint32_t index = 0u;
+    CHECK(history.findCheckpoint(20000u, &index));
+    CHECK(history.checkpoint(index).sample_time_us == 20000u);
+
+    ReplayEngine engine;
+    ReplayCandidate candidate{};
+    CHECK(engine.replay(history, index, 31000u, 30u, 1u, shadow, &candidate) == kOk);
+    CHECK(candidate.applied_observations == 0u);
+    CHECK(candidate.accepted_sample_time_us[2] == 0u);
+    CHECK(history.journalCount() == 1u);
+    CHECK(history.journal(0).pending_since_us == 31500u);
+
+    /* The IMU history catches up; the engine now applies the same record once. */
+    for (std::uint32_t step = 31u; step <= 40u; ++step) {
+        const std::uint64_t time_us = static_cast<std::uint64_t>(step) * 1000u;
+        const ImuIncrement increment = static_increment(core.nominal(), 0.001);
+        CHECK(core.propagate(increment) == kOk);
+        CHECK(history.pushImu(time_us, increment, step));
+    }
+    ReplayCandidate applied{};
+    CHECK(engine.replay(history, index, 40000u, 40u, 1u, shadow, &applied) == kOk);
+    CHECK(applied.applied_observations == 1u);
+    CHECK(applied.accepted_sample_time_us[2] == 31000u);
+}
+
+/*
+ * The deferral rule only covers observations newer than the retained IMU
+ * horizon. An observation inside the retained horizon that cannot be quantized
+ * (non-uniform 10 ms increment, outside the adapter's 950..1100 us window) is a
+ * genuine history discontinuity and must stay fail-closed in both replay paths.
+ */
+void test_unalignable_retained_gap_still_fails_closed() {
+    QuadConfig config = make_config();
+    config.covariance_decimation_steps = 1u;
+    const QuadInitState init = make_init();
+    QuadCore core;
+    QuadCore shadow;
+    CHECK(core.initialize(config, init) == kOk);
+    CHECK(shadow.initialize(config, init) == kOk);
+    InsHistory history;
+    for (std::uint32_t step = 1u; step <= 20u; ++step) {
+        const std::uint64_t time_us = static_cast<std::uint64_t>(step) * 1000u;
+        const ImuIncrement increment = static_increment(core.nominal(), 0.001);
+        CHECK(core.propagate(increment) == kOk);
+        CHECK(history.pushImu(time_us, increment, step));
+        if (step == 20u)
+            CHECK(history.pushCheckpoint(core, 1u, 0u, 1u, time_us, step));
+    }
+    const ImuIncrement gap = static_increment(core.nominal(), 0.010);
+    CHECK(core.propagate(gap) == kOk);
+    CHECK(history.pushImu(30000u, gap, 21u));
+    CHECK(history.acceptObservation(baro_record(25000u, 1u, 0.6), 25500u, 1u, 7u) ==
+          AcceptStatus::kAccepted);
+    std::uint32_t index = 0u;
+    CHECK(history.findCheckpoint(20000u, &index));
+    CHECK(history.checkpoint(index).sample_time_us == 20000u);
+
+    ReplayEngine engine;
+    ReplayCandidate candidate{};
+    CHECK(engine.replay(history, index, 30000u, 21u, 1u, shadow, &candidate) ==
+          kErrTimeDiscontinuity);
+    ReplayCursor cursor;
+    CHECK(cursor.begin(history, index, 1u, shadow, nullptr, 0u, 30000u) ==
+          kErrTimeDiscontinuity);
+}
+
 void test_retire_journal_outside_replay_horizon() {
     InsHistory history;
     QuadCheckpoint checkpoint{};
@@ -737,6 +915,9 @@ int main() {
     test_checkpoint_requires_covariance_boundary();
     test_replay_rejects_non_boundary_target();
     test_fixed_target_excludes_later_observation();
+    test_future_observation_deferred_not_failed();
+    test_future_observation_deferred_by_replay_engine();
+    test_unalignable_retained_gap_still_fails_closed();
     test_invalidate_after_creates_replay_hole();
     test_retire_journal_outside_replay_horizon();
     test_imu_time_lookup_jitter_and_wrap();

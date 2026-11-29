@@ -15,7 +15,10 @@
  *     1000 ppm period gate, 50 us residual gate, 500 ppm rate bound,
  *     5 ppm/s slew, 2.5 s timeout -> HOLDOVER);
  *   - a separate FCU monotonic -> UTC offset mapping with growing uncertainty
- *     and the LOCKED/DEGRADED/utc_valid thresholds from spec 05.
+ *     and the LOCKED/DEGRADED/utc_valid thresholds from spec 05. The growth
+ *     uses TIME_UTC_DISCIPLINED_RATE_BOUND_PPB while the PPS discipline is
+ *     LOCKED and the newest edge is fresh, and the configured free-run
+ *     holdover_rate_bound_ppb otherwise.
  *
  * Published monotonic time never steps backward; rate changes only affect
  * segments created after the change and never rewrite history.
@@ -40,6 +43,13 @@ Status time_get_latest_pps(PpsCaptureEvent *out);
 #define TIME_UTC_TIMEOUT_US 2500000u
 #define TIME_UTC_LOCK_UNCERTAINTY_NS 100000u   /* 100 us */
 #define TIME_UTC_MAX_UNCERTAINTY_NS 1000000000u /* 1 s */
+/* Rate bound used for UTC mapping uncertainty growth while the 1 Hz PPS is
+ * locked and fresh (spec 05 section 8.1: eight consecutive gated intervals
+ * with a 50 us regression-residual limit bound the disciplined rate error to
+ * 50 us / 8 s = 6.25 ppm). 20 ppm is 3.2x that limit. The configured
+ * free-run holdover_rate_bound_ppb still applies in HOLDOVER/ACQUIRING and
+ * as soon as the newest PPS edge is older than the fresh window. */
+#define TIME_UTC_DISCIPLINED_RATE_BOUND_PPB 20000u /* 20 ppm */
 
 /* GnssTimeObservation.time_scale / validity_flags (02 leaves the values to
  * the implementation; these are the first-version encodings). */
