@@ -51,6 +51,11 @@ static volatile uint8_t g_cleanup_sem_ready;
 static volatile uint8_t g_stop_in_progress;
 static volatile uint8_t g_manager_state;
 static volatile uint8_t g_unexpected_exit;
+#ifdef FLIGHT_RUNTIME_TARGET_VALIDATION
+static volatile rt_uint32_t g_target_cleanup_total;
+static volatile rt_uint32_t g_target_cleanup_idle;
+static volatile rt_uint32_t g_target_cleanup_non_idle;
+#endif
 
 static int task_manager_begin_start(void)
 {
@@ -121,6 +126,17 @@ static void task_thread_cleanup(struct rt_thread *thread)
         {
             if (g_thread_initialized[i] && !g_thread_cleanup_done[i])
             {
+#ifdef FLIGHT_RUNTIME_TARGET_VALIDATION
+                ++g_target_cleanup_total;
+                if (rt_thread_is_idle_thread(rt_thread_self()))
+                {
+                    ++g_target_cleanup_idle;
+                }
+                else
+                {
+                    ++g_target_cleanup_non_idle;
+                }
+#endif
                 /* A started task disappearing while the manager and Runtime
                  * are RUNNING is a fault, not a normal join acknowledgement.
                  * The output owner/supervisor consume this latch in task context. */
@@ -141,6 +157,30 @@ static void task_thread_cleanup(struct rt_thread *thread)
     }
     rt_exit_critical();
 }
+
+#ifdef FLIGHT_RUNTIME_TARGET_VALIDATION
+void task_manager_target_validation_reset(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    g_target_cleanup_total = 0u;
+    g_target_cleanup_idle = 0u;
+    g_target_cleanup_non_idle = 0u;
+    rt_hw_interrupt_enable(level);
+}
+
+void task_manager_target_validation_get(rt_uint32_t *total,
+                                        rt_uint32_t *idle,
+                                        rt_uint32_t *non_idle,
+                                        rt_uint32_t *expected)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    if (total) *total = g_target_cleanup_total;
+    if (idle) *idle = g_target_cleanup_idle;
+    if (non_idle) *non_idle = g_target_cleanup_non_idle;
+    if (expected) *expected = TASK_COUNT;
+    rt_hw_interrupt_enable(level);
+}
+#endif
 
 int task_manager_unexpected_exit(void)
 {

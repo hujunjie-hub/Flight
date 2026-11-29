@@ -109,6 +109,7 @@ void runtime_cancel_start(void);
 int runtime_start_cancelled(void);
 int runtime_mark_running(void);
 int runtime_initialize(void);
+/* ISR-safe: publish stop only; all joins and resource cleanup stay in thread context. */
 void runtime_request_stop(void);
 Status runtime_shutdown(void);
 int runtime_shutdown_pending(void);
@@ -116,6 +117,13 @@ int runtime_running(void);
 int task_manager_can_start(void);
 int task_manager_unexpected_exit(void);
 Status task_manager_stop(void);
+#ifdef FLIGHT_RUNTIME_TARGET_VALIDATION
+void task_manager_target_validation_reset(void);
+void task_manager_target_validation_get(rt_uint32_t *total,
+                                        rt_uint32_t *idle,
+                                        rt_uint32_t *non_idle,
+                                        rt_uint32_t *expected);
+#endif
 Status task_sensor_prepare(const sensor_imu_config_t *imu,
                            const ProductEstimatorConfigPayload *estimator,
                            const ClockInstant *clock);

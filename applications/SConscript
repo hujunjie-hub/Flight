@@ -22,9 +22,21 @@ if bench_all_aiding or os.environ.get("FLIGHT_MAG_AIDING_UNCALIBRATED"):
     probe += " -DFLIGHT_MAG_AIDING_UNCALIBRATED"
 if bench_all_aiding:
     probe += " -DFLIGHT_M3_BENCH_ALL_AIDING"
-group.extend(DefineGroup('FlightApplication', tasks + Glob('runtime/*.c'),
+runtime_sources = [
+    source for source in Glob('runtime/*.c')
+    if source.name != 'runtime_target_validation.c'
+]
+runtime_validation_enabled = (
+    GetDepend('FLIGHT_RUNTIME_TARGET_VALIDATION') or
+    os.environ.get('FLIGHT_RUNTIME_TARGET_VALIDATION') == '1'
+)
+runtime_validation_flags = ''
+if runtime_validation_enabled:
+    runtime_sources += Glob('runtime/runtime_target_validation.c')
+    runtime_validation_flags = ' -DFLIGHT_RUNTIME_TARGET_VALIDATION'
+group.extend(DefineGroup('FlightApplication', tasks + runtime_sources,
     depend=['FLIGHT_RUNTIME_ENABLE'], CPPPATH=paths,
-    LOCAL_CFLAGS=' -std=c99 -fno-short-enums' + probe))
+    LOCAL_CFLAGS=' -std=c99 -fno-short-enums' + probe + runtime_validation_flags))
 group.extend(DefineGroup('FlightSimulation', ['tasks/communication/task_sim.c'],
     depend=['FLIGHT_SIM_LINK'], CPPPATH=paths, LOCAL_CFLAGS=' -std=c99 -fno-short-enums'))
 group.extend(DefineGroup('FlightLogger', Glob('tasks/logger/*.c'),

@@ -1,0 +1,216 @@
+/*
+ * H723-only Runtime lifecycle validation.
+ *
+ * Enabled only by FLIGHT_RUNTIME_TARGET_VALIDATION. The command is guarded by
+ * BENCH_INHIBIT and must only be used with propellers disconnected.
+ */
+#include <stdlib.h>
+#include <rtthread.h>
+#include <stm32h7xx.h>
+#include "runtime.h"
+#include "runtime_internal.h"
+
+#define TARGET_TEST_DEFAULT_CYCLES 8u
+#define TARGET_TEST_MAX_CYCLES 32u
+#define TARGET_TEST_SERVICE_RETRIES 500u
+
+static volatile rt_uint8_t g_isr_test_done;
+static volatile int g_isr_running_before;
+static volatile int g_isr_running_after;
+static volatile int g_isr_stop_status;
+static volatile int g_isr_shutdown_status;
+static volatile int g_isr_task_stop_status;
+static volatile int g_isr_service_status;
+
+/*
+ * EXTI0 is unused by the current CubeMX board configuration. Pend its NVIC
+ * vector in software to enter a real Cortex-M interrupt without depending on
+ * an external pin or peripheral event.
+ */
+void EXTI0_IRQHandler(void)
+{
+    rt_interrupt_enter();
+
+    g_isr_running_before = runtime_running();
+    runtime_request_stop();
+    g_isr_running_after = runtime_running();
+    g_isr_stop_status = runtime_stop();
+    g_isr_shutdown_status = runtime_shutdown();
+    g_isr_task_stop_status = task_manager_stop();
+    g_isr_service_status = runtime_service();
+    g_isr_test_done = 1u;
+
+    rt_interrupt_leave();
+}
+
+static int run_isr_boundary_test(void)
+{
+    unsigned wait_ms;
+
+    g_isr_test_done = 0u;
+    g_isr_running_before = 0;
+    g_isr_running_after = 1;
+    g_isr_stop_status = STATUS_OK;
+    g_isr_shutdown_status = STATUS_OK;
+    g_isr_task_stop_status = STATUS_OK;
+    g_isr_service_status = STATUS_NOT_READY;
+
+    NVIC_ClearPendingIRQ(EXTI0_IRQn);
+    NVIC_SetPriority(EXTI0_IRQn, 6u);
+    NVIC_EnableIRQ(EXTI0_IRQn);
+    NVIC_SetPendingIRQ(EXTI0_IRQn);
+
+    for (wait_ms = 0u; wait_ms < 1000u && !g_isr_test_done; ++wait_ms)
+    {
+        rt_thread_mdelay(1);
+    }
+
+    NVIC_DisableIRQ(EXTI0_IRQn);
+    NVIC_ClearPendingIRQ(EXTI0_IRQn);
+
+    if (!g_isr_test_done ||
+        g_isr_running_before != 1 ||
+        g_isr_running_after != 0 ||
+        g_isr_stop_status != STATUS_NOT_PERMITTED ||
+        g_isr_shutdown_status != STATUS_NOT_PERMITTED ||
+        g_isr_task_stop_status != STATUS_NOT_PERMITTED ||
+        g_isr_service_status != STATUS_OK)
+    {
+        rt_kprintf("[flight-test] ISR boundary FAIL: done=%u running=%d->%d stop=%d shutdown=%d task_stop=%d service=%d\n",
+                   (unsigned)g_isr_test_done,
+                   g_isr_running_before, g_isr_running_after,
+                   g_isr_stop_status, g_isr_shutdown_status,
+                   g_isr_task_stop_status, g_isr_service_status);
+        return -RT_ERROR;
+    }
+
+    rt_kprintf("[flight-test] ISR request/stop boundary PASS\n");
+    return RT_EOK;
+}
+
+static int stop_and_verify_idle_cleanup(unsigned cycle)
+{
+    Status status;
+    unsigned retry;
+    rt_uint32_t total = 0u, idle = 0u, non_idle = 0u, expected = 0u;
+
+    status = runtime_stop();
+    if (status != STATUS_OK && status != STATUS_NOT_READY)
+    {
+        rt_kprintf("[flight-test] cycle %u Stop failed: %d\n", cycle, status);
+        return -RT_ERROR;
+    }
+
+    for (retry = 0u; retry < TARGET_TEST_SERVICE_RETRIES &&
+                     runtime_shutdown_pending(); ++retry)
+    {
+        status = runtime_service();
+        if (status != STATUS_OK && status != STATUS_NOT_READY)
+        {
+            rt_kprintf("[flight-test] cycle %u Service failed: %d\n", cycle, status);
+            return -RT_ERROR;
+        }
+        rt_thread_mdelay(10);
+    }
+
+    task_manager_target_validation_get(&total, &idle, &non_idle, &expected);
+    if (runtime_shutdown_pending() || runtime_running() ||
+        !task_manager_can_start() || total != expected ||
+        idle != total || non_idle != 0u)
+    {
+        rt_kprintf("[flight-test] cycle %u cleanup FAIL: pending=%d running=%d can_start=%d callbacks=%u idle=%u non_idle=%u expected=%u\n",
+                   cycle, runtime_shutdown_pending(), runtime_running(),
+                   task_manager_can_start(), (unsigned)total, (unsigned)idle,
+                   (unsigned)non_idle, (unsigned)expected);
+        return -RT_ERROR;
+    }
+
+    rt_kprintf("[flight-test] cycle %u cleanup PASS: idle=%u/%u\n",
+               cycle, (unsigned)idle, (unsigned)expected);
+    return RT_EOK;
+}
+
+static int flight_lifecycle_test(int argc, char **argv)
+{
+    unsigned cycles = TARGET_TEST_DEFAULT_CYCLES;
+    unsigned cycle;
+
+    if (argc > 2)
+    {
+        rt_kprintf("usage: flight_lifecycle_test [cycles:1..32]\n");
+        return -RT_EINVAL;
+    }
+    if (argc == 2)
+    {
+        char *end = RT_NULL;
+        unsigned long parsed = strtoul(argv[1], &end, 10);
+        if (end == argv[1] || *end != '\0' ||
+            parsed == 0u || parsed > TARGET_TEST_MAX_CYCLES)
+        {
+            rt_kprintf("cycles must be between 1 and %u\n",
+                       TARGET_TEST_MAX_CYCLES);
+            return -RT_EINVAL;
+        }
+        cycles = (unsigned)parsed;
+    }
+
+    if (!runtime_bench_inhibit_active())
+    {
+        rt_kprintf("[flight-test] REFUSED: Runtime must be running with BENCH_INHIBIT active.\n");
+        return -RT_ERROR;
+    }
+
+    rt_kprintf("[flight-test] starting %u real RT-Thread lifecycle cycles; propellers must be disconnected.\n",
+               cycles);
+
+    for (cycle = 0u; cycle < cycles; ++cycle)
+    {
+        if (cycle != 0u)
+        {
+            if (runtime_start() != RT_EOK)
+            {
+                rt_kprintf("[flight-test] cycle %u Start failed\n", cycle + 1u);
+                return -RT_ERROR;
+            }
+            if (!runtime_bench_inhibit_active())
+            {
+                rt_kprintf("[flight-test] cycle %u lost BENCH_INHIBIT\n", cycle + 1u);
+                (void)runtime_stop();
+                return -RT_ERROR;
+            }
+            rt_thread_mdelay(100);
+        }
+
+        if (task_manager_unexpected_exit())
+        {
+            rt_kprintf("[flight-test] cycle %u unexpected task exit before stop\n",
+                       cycle + 1u);
+            (void)runtime_stop();
+            return -RT_ERROR;
+        }
+
+        task_manager_target_validation_reset();
+        if (run_isr_boundary_test() != RT_EOK)
+        {
+            (void)stop_and_verify_idle_cleanup(cycle + 1u);
+            return -RT_ERROR;
+        }
+
+        if (stop_and_verify_idle_cleanup(cycle + 1u) != RT_EOK)
+        {
+            return -RT_ERROR;
+        }
+    }
+
+    if (runtime_start() != RT_EOK || !runtime_bench_inhibit_active())
+    {
+        rt_kprintf("[flight-test] Runtime restore failed after validation\n");
+        return -RT_ERROR;
+    }
+
+    rt_kprintf("[flight-test] PASS: %u cycles; ISR boundary and idle-thread TCB cleanup verified; Runtime restored to RUNNING.\n",
+               cycles);
+    return RT_EOK;
+}
+MSH_CMD_EXPORT_ALIAS(flight_lifecycle_test, flight_lifecycle_test,
+                     "Test Runtime lifecycle, ISR boundary and idle cleanup (BENCH_INHIBIT only)");

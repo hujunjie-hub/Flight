@@ -75,6 +75,7 @@ jobs:
         env:
           RTT_ROOT: rt-thread
           RTT_BUILD: release
+          FLIGHT_RUNTIME_TARGET_VALIDATION: "1"
         run: scons -Q -j2
 
       - name: Verify firmware outputs
@@ -91,9 +92,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: flight-h723-arm-build
+          name: flight-h723-arm-target-validation
           path: |
             Flight.elf
             Flight.bin
             Flight.map
+            build/arm_enum_abi_report.txt
           if-no-files-found: warn

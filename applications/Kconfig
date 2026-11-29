@@ -41,6 +41,17 @@ config FLIGHT_BENCH_TUNING
       Allows local changes to control gains while disarmed and output
       inhibited. A reboot reloads the compiled settings.
 
+config FLIGHT_RUNTIME_TARGET_VALIDATION
+    bool "Enable RT-Thread target lifecycle and ISR validation command"
+    default n
+    depends on FLIGHT_RUNTIME_ENABLE && FINSH_USING_MSH && SOC_STM32H723ZG
+    help
+      Adds the flight_lifecycle_test MSH command for H723 bench validation.
+      It software-pends the unused EXTI0 vector to verify ISR-safe stop
+      requests, then repeats Runtime Start/Stop and verifies that every
+      started TCB cleanup callback runs in the RT-Thread idle thread.
+      Requires BENCH_INHIBIT and disconnected propellers.
+
 config FLIGHT_SKIP_ABI_LOCK
     bool "Skip release ABI lock during HIL (ABI lock is enabled by default)"
     default n
