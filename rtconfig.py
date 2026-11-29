@@ -72,7 +72,11 @@ if PLATFORM == 'gcc':
     else:
         CFLAGS += ' -O2'
 
-    CXXFLAGS = CFLAGS 
+    # GCC's C++ frontend rejects the C-only
+    # -fexcess-precision=standard option. C++ already applies its language
+    # precision rules; retain the shared no-FMA/fenv contract and select the
+    # required language standard explicitly.
+    CXXFLAGS = CFLAGS.replace(' -fexcess-precision=standard', '') + ' -std=c++14'
     CFLAGS += ' -std=c99'
 
     POST_ACTION = OBJCPY + ' -O binary $TARGET Flight.bin\n' + SIZE + ' $TARGET \n'
