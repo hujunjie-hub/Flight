@@ -10,6 +10,9 @@
 
 static si_source_t *find_source(si_manager_t *manager, uint32_t source_id) {
     uint32_t i;
+    if (manager == NULL) {
+        return NULL;
+    }
     for (i = 0; i < manager->count; ++i) {
         if (manager->sources[i].registered && (manager->sources[i].source_id == source_id)) {
             return &manager->sources[i];
@@ -20,6 +23,9 @@ static si_source_t *find_source(si_manager_t *manager, uint32_t source_id) {
 
 static const si_source_t *find_source_const(const si_manager_t *manager, uint32_t source_id) {
     uint32_t i;
+    if (manager == NULL) {
+        return NULL;
+    }
     for (i = 0; i < manager->count; ++i) {
         if (manager->sources[i].registered && (manager->sources[i].source_id == source_id)) {
             return &manager->sources[i];

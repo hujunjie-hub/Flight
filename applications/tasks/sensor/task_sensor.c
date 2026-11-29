@@ -61,6 +61,12 @@ static uint64_t policy_refresh;
 #define FLIGHT_M3_REPLAY_BUDGET_US 800u
 #endif
 #endif
+#if !defined(FLIGHT_HOST_TEST) && (FLIGHT_M3_REPLAY_BUDGET_US == 0u)
+#error "A production image must not disable the INS replay budget"
+#endif
+#if FLIGHT_M3_REPLAY_BUDGET_US > 5000u
+#error "INS replay budget must not exceed its 5 ms accounting period"
+#endif
 static uint64_t last_aiding_us[2];
 #if defined(FLIGHT_M3_COST_PROBE)
 /* TEMPORARY bench diagnostic: sensor admission accounting.
@@ -364,10 +370,16 @@ static void consume_consistency(uint64_t now) {
   }
 }
 
-void task_sensor_prepare(const sensor_imu_config_t *imu, const ProductEstimatorConfigPayload *estimator,
-                             const ClockInstant *clock)
+Status task_sensor_prepare(const sensor_imu_config_t *imu,
+                           const ProductEstimatorConfigPayload *estimator,
+                           const ClockInstant *clock)
 {
     static const si_config_t integrity_config = {3, 10, 20, 2000000, 200000, 2000000};
+
+    if (!imu || !estimator || !clock) {
+        return STATUS_INVALID_ARGUMENT;
+    }
+
     imu_config = imu;
     estimator_config = estimator;
     memset(&fast_bundle, 0, sizeof(fast_bundle));
@@ -383,19 +395,22 @@ void task_sensor_prepare(const sensor_imu_config_t *imu, const ProductEstimatorC
     memset(sensor_gaps, 0, sizeof(sensor_gaps));
     memset(&imu_context, 0, sizeof(imu_context));
     last_aiding_us[0] = last_aiding_us[1] = 0u;
-    (void)si_init(&integrity, &integrity_config);
-    for (unsigned i = 0; i < 4; ++i)
-    {
-        (void)si_register(&integrity, i + 1u, i == 0u);
-    /* GNSS (instance 4) is the only horizontal aiding source: soft consistency
-     * evidence must degrade it, not exclude it, otherwise valid observations are
-     * lost whenever the FDIR policy adjudicates a transient inconsistency. A
-     * device fault or a real no-data timeout still isolates. Baro keeps the
-     * standard isolation semantics (spec 05 §8; runtime FDIR cycle test). */
-    if (i + 1u == 4u) {
-      (void)si_set_soft_isolation_allowed(&integrity, i + 1u, false);
+    if (si_init(&integrity, &integrity_config) != SI_OK) {
+        return STATUS_INVALID_ARGUMENT;
     }
-        policies[i].sensor_instance_id = i + 1u;
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint32_t source_id = i + 1u;
+        if (si_register(&integrity, source_id, i == 0u) != SI_OK) {
+            return STATUS_BUFFER_FULL;
+        }
+        /* GNSS (instance 4) is the only horizontal aiding source: soft
+         * consistency evidence must degrade it, not exclude it. Device faults
+         * and real no-data timeouts retain their isolation behavior. */
+        if (source_id == 4u &&
+            si_set_soft_isolation_allowed(&integrity, source_id, false) != SI_OK) {
+            return STATUS_NOT_READY;
+        }
+        policies[i].sensor_instance_id = source_id;
         policies[i].policy_epoch = 1u;
         policies[i].effective_time_us = clock->monotonic_us;
     }
@@ -406,7 +421,11 @@ void task_sensor_prepare(const sensor_imu_config_t *imu, const ProductEstimatorC
     imu_context.sequence = 1u;
     refresh_policies(clock->monotonic_us);
     policy_refresh = 0u;
-    (void)ins_set_replay_budget(FLIGHT_M3_REPLAY_BUDGET_US, 5000);
+    Status budget_status = ins_set_replay_budget(FLIGHT_M3_REPLAY_BUDGET_US, 5000u);
+    if (budget_status != STATUS_OK) {
+        return budget_status;
+    }
+    return STATUS_OK;
 }
 
 static void task_sensor_step(void) {

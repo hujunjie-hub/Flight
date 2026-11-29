@@ -544,8 +544,8 @@ int runtime_initialize(void)
     INIT_PORT(fms_policy_init(&config.fms));
     INIT_PORT(guidance_init(&config.guidance));
     INIT_PORT(actuator_init(&config.actuator));
+    INIT_PORT(task_sensor_prepare(&config.imu, &config.estimator.payload, &clock));
 #undef INIT_PORT
-    task_sensor_prepare(&config.imu, &config.estimator.payload, &clock);
     (void)estimator_get_snapshot(&runtime_data.nav);
     (void)estimator_get_capability(&runtime_data.nav_cap);
     (void)actuator_poll(runtime_now_us(), &runtime_data.actuator);

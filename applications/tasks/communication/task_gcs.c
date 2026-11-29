@@ -88,8 +88,8 @@ static void send_extended_state(void)
 
 static bool calibration_allowed(void)
 {
-  static FmsStateSnapshot fms;
-  static PreArmCheckResult prearm;
+  FmsStateSnapshot fms = {0};
+  PreArmCheckResult prearm = {0};
   return runtime_running() && runtime_get_fms(&fms, &prearm) == STATUS_OK &&
          runtime_data_header_is_current(&fms.header, runtime_now_us()) &&
          fms.arm_state == ARM_STATE_DISARMED;
@@ -445,69 +445,108 @@ static void publish_fcu_sensor_metrics(uint64_t now, uint64_t boot) {
 }
 
 static void publish_flight_status(uint64_t now) {
-  static NavigationSnapshot nav;
-  static NavigationCapability cap;
-  static FmsStateSnapshot fms;
-  static PreArmCheckResult prearm;
-  TimeServiceStatus time; LocalTimebaseDisciplineStatus discipline; RuntimeStats stats;
-  uint8_t p[128]; ClockInstant clock;
-  if(clock_read(&clock)) return;
-  (void)runtime_get_navigation(&nav,&cap); (void)runtime_get_fms(&fms,&prearm);
-  runtime_get_stats(&stats);
-  fill_telemetry_header(p,now,clock.boot_id);
-  wire_u32(p+FCU_OPERATION_STATUS_AUTHORITY_EPOCH,fms.authority_epoch);
-  wire_u32(p+FCU_OPERATION_STATUS_DIRECTIVE_EPOCH,fms.directive_epoch);
-  wire_u32(p+FCU_OPERATION_STATUS_PERMIT_EPOCH,fms.permit_epoch);
-  p[FCU_OPERATION_STATUS_ARM_STATE]=fms.arm_state; p[FCU_OPERATION_STATUS_FLIGHT_MODE]=fms.flight_mode;
-  p[FCU_OPERATION_STATUS_AUTHORITY]=fms.authority; p[FCU_OPERATION_STATUS_FAILSAFE_LEVEL]=fms.failsafe_level;
-  p[FCU_OPERATION_STATUS_MISSION_STATE]=fms.mission_state;
-  telemetry_link_send(FCU_OPERATION_STATUS_ID,FCU_OPERATION_STATUS_CRC,p,FCU_OPERATION_STATUS_LEN);
-  fill_telemetry_header(p,now,clock.boot_id);
-  wire_u32(p+FCU_NAV_STATUS_STATE_EPOCH,nav.state_epoch);
-  wire_u32(p+FCU_NAV_STATUS_ORIGIN_ID,nav.origin_id);
-  wire_u32(p+FCU_NAV_STATUS_CAPABILITY_MASK,now<nav.header.valid_until_us ? cap.capability_mask : 0);
-  wire_float(p+FCU_NAV_STATUS_POSITION_STD_M,cap.horizontal_position_std_m);
-  wire_float(p+FCU_NAV_STATUS_VELOCITY_STD_MPS,cap.velocity_std_mps);
-  wire_float(p+FCU_NAV_STATUS_HEADING_STD_RAD,cap.heading_std_rad);
-  wire_u32(p+FCU_NAV_STATUS_AGE_US,now>=nav.header.timestamp_sample_us ?
-    (uint32_t)fmin((double)UINT32_MAX,(double)(now-nav.header.timestamp_sample_us)):UINT32_MAX);
-  wire_u32(p+FCU_NAV_STATUS_REASON_CODE,(uint32_t)-stats.navigation_status);
-  telemetry_link_send(FCU_NAV_STATUS_ID,FCU_NAV_STATUS_CRC,p,FCU_NAV_STATUS_LEN);
-  fill_telemetry_header(p,now,clock.boot_id);
-  wire_u16(p+FCU_ACTUATOR_STATUS_OUTPUT_POLICY_ID,1);
-  wire_u32(p+FCU_ACTUATOR_STATUS_REASON_CODE,19);
-  /* available mask=0, feedback capability=NONE, no invented RPM/thrust. */
-  telemetry_link_send(FCU_ACTUATOR_STATUS_ID,FCU_ACTUATOR_STATUS_CRC,p,FCU_ACTUATOR_STATUS_LEN);
-  memset(p,0,sizeof(p));
-  wire_u64(p+FCU_PREARM_STATUS_TIME_BOOT_US,now);
-  wire_u64(p+FCU_PREARM_STATUS_BOOT_ID,clock.boot_id);
-  wire_u64(p+FCU_PREARM_STATUS_EVIDENCE_TIME_US,prearm.checked_at_us);
-  wire_u32(p+FCU_PREARM_STATUS_PROFILE_ID,PRODUCT_PROFILE_ID);
-  wire_u32(p+FCU_PREARM_STATUS_CHECK_EPOCH,prearm.check_epoch);
-  wire_u32(p+FCU_PREARM_STATUS_REASON_CODE,19); /* bench output policy */
-  wire_u16(p+FCU_PREARM_STATUS_CHECK_ID,5); /* ACTUATOR_OUTPUT_READY */
-  /* A per-check message: inhibited output is an explicit FAIL. */
-  p[FCU_PREARM_STATUS_CHECK_STATE]=2; /* FAIL; 3 means WARNING. */
-  telemetry_link_send(FCU_PREARM_STATUS_ID,FCU_PREARM_STATUS_CRC,p,FCU_PREARM_STATUS_LEN);
-  if(!time_get_status(&time) && !time_get_local_discipline_status(&discipline)) {
-    memset(p,0,sizeof(p)); wire_u64(p+FCU_TIME_STATUS_TIME_BOOT_US,now);
-    wire_u64(p+FCU_TIME_STATUS_BOOT_ID,clock.boot_id);
-    wire_u64(p+FCU_TIME_STATUS_UNIX_TIME_US,time.utc_valid ? time.utc_estimate_ns/1000 : 0);
-    wire_u32(p+FCU_TIME_STATUS_PROFILE_ID,PRODUCT_PROFILE_ID);
-    wire_u32(p+FCU_TIME_STATUS_TIME_EPOCH,time.time_epoch);
-    wire_u32(p+FCU_TIME_STATUS_SOURCE_MAPPING_EPOCH,time.utc_mapping_epoch);
-    wire_u32(p+FCU_TIME_STATUS_UTC_UNCERTAINTY_US,(uint32_t)fmin((double)UINT32_MAX,time.utc_uncertainty_ns/1000.0));
-    wire_u16(p+FCU_TIME_STATUS_TIME_QUALITY,time.state);
-    wire_u16(p+FCU_TIME_STATUS_DISCIPLINE_STATE,discipline.discipline_state);
-    p[FCU_TIME_STATUS_UTC_VALID]=time.utc_valid;
-    telemetry_link_send(FCU_TIME_STATUS_ID,FCU_TIME_STATUS_CRC,p,FCU_TIME_STATUS_LEN);
+  NavigationSnapshot nav = {0};
+  NavigationCapability cap = {0};
+  FmsStateSnapshot fms = {0};
+  PreArmCheckResult prearm = {0};
+  TimeServiceStatus time = {0};
+  LocalTimebaseDisciplineStatus discipline = {0};
+  RuntimeStats stats = {0};
+  uint8_t p[128];
+  ClockInstant clock;
+
+  if (clock_read(&clock)) {
+    return;
   }
-  publish_rotating_diagnostic(now,clock.boot_id);
+
+  /* Never turn a failed snapshot read into a fresh-looking telemetry packet.
+   * Each message is published only from a current snapshot owned by Runtime. */
+  const bool have_nav =
+      runtime_get_navigation(&nav, &cap) == STATUS_OK &&
+      runtime_data_header_is_current(&nav.header, now);
+  const bool have_fms =
+      runtime_get_fms(&fms, &prearm) == STATUS_OK &&
+      runtime_data_header_is_current(&fms.header, now);
+  runtime_get_stats(&stats);
+
+  if (have_fms) {
+    fill_telemetry_header(p, now, clock.boot_id);
+    wire_u32(p + FCU_OPERATION_STATUS_AUTHORITY_EPOCH, fms.authority_epoch);
+    wire_u32(p + FCU_OPERATION_STATUS_DIRECTIVE_EPOCH, fms.directive_epoch);
+    wire_u32(p + FCU_OPERATION_STATUS_PERMIT_EPOCH, fms.permit_epoch);
+    p[FCU_OPERATION_STATUS_ARM_STATE] = fms.arm_state;
+    p[FCU_OPERATION_STATUS_FLIGHT_MODE] = fms.flight_mode;
+    p[FCU_OPERATION_STATUS_AUTHORITY] = fms.authority;
+    p[FCU_OPERATION_STATUS_FAILSAFE_LEVEL] = fms.failsafe_level;
+    p[FCU_OPERATION_STATUS_MISSION_STATE] = fms.mission_state;
+    telemetry_link_send(FCU_OPERATION_STATUS_ID, FCU_OPERATION_STATUS_CRC, p,
+                        FCU_OPERATION_STATUS_LEN);
+
+    memset(p, 0, sizeof(p));
+    wire_u64(p + FCU_PREARM_STATUS_TIME_BOOT_US, now);
+    wire_u64(p + FCU_PREARM_STATUS_BOOT_ID, clock.boot_id);
+    wire_u64(p + FCU_PREARM_STATUS_EVIDENCE_TIME_US, prearm.checked_at_us);
+    wire_u32(p + FCU_PREARM_STATUS_PROFILE_ID, PRODUCT_PROFILE_ID);
+    wire_u32(p + FCU_PREARM_STATUS_CHECK_EPOCH, prearm.check_epoch);
+    wire_u32(p + FCU_PREARM_STATUS_REASON_CODE, 19u); /* bench output policy */
+    wire_u16(p + FCU_PREARM_STATUS_CHECK_ID, 5u); /* ACTUATOR_OUTPUT_READY */
+    /* A per-check message: inhibited output is an explicit FAIL. */
+    p[FCU_PREARM_STATUS_CHECK_STATE] = 2u; /* FAIL; 3 means WARNING. */
+    telemetry_link_send(FCU_PREARM_STATUS_ID, FCU_PREARM_STATUS_CRC, p,
+                        FCU_PREARM_STATUS_LEN);
+  }
+
+  if (have_nav) {
+    fill_telemetry_header(p, now, clock.boot_id);
+    wire_u32(p + FCU_NAV_STATUS_STATE_EPOCH, nav.state_epoch);
+    wire_u32(p + FCU_NAV_STATUS_ORIGIN_ID, nav.origin_id);
+    wire_u32(p + FCU_NAV_STATUS_CAPABILITY_MASK,
+             now < nav.header.valid_until_us ? cap.capability_mask : 0u);
+    wire_float(p + FCU_NAV_STATUS_POSITION_STD_M, cap.horizontal_position_std_m);
+    wire_float(p + FCU_NAV_STATUS_VELOCITY_STD_MPS, cap.velocity_std_mps);
+    wire_float(p + FCU_NAV_STATUS_HEADING_STD_RAD, cap.heading_std_rad);
+    wire_u32(p + FCU_NAV_STATUS_AGE_US,
+             now >= nav.header.timestamp_sample_us
+                 ? (uint32_t)fmin((double)UINT32_MAX,
+                                  (double)(now - nav.header.timestamp_sample_us))
+                 : UINT32_MAX);
+    wire_u32(p + FCU_NAV_STATUS_REASON_CODE, (uint32_t)-stats.navigation_status);
+    telemetry_link_send(FCU_NAV_STATUS_ID, FCU_NAV_STATUS_CRC, p,
+                        FCU_NAV_STATUS_LEN);
+  }
+
+  /* No physical feedback is available on this output policy. */
+  fill_telemetry_header(p, now, clock.boot_id);
+  wire_u16(p + FCU_ACTUATOR_STATUS_OUTPUT_POLICY_ID, 1u);
+  wire_u32(p + FCU_ACTUATOR_STATUS_REASON_CODE, 19u);
+  telemetry_link_send(FCU_ACTUATOR_STATUS_ID, FCU_ACTUATOR_STATUS_CRC, p,
+                      FCU_ACTUATOR_STATUS_LEN);
+
+  if (time_get_status(&time) == STATUS_OK &&
+      time_get_local_discipline_status(&discipline) == STATUS_OK) {
+    memset(p, 0, sizeof(p));
+    wire_u64(p + FCU_TIME_STATUS_TIME_BOOT_US, now);
+    wire_u64(p + FCU_TIME_STATUS_BOOT_ID, clock.boot_id);
+    wire_u64(p + FCU_TIME_STATUS_UNIX_TIME_US,
+             time.utc_valid ? time.utc_estimate_ns / 1000u : 0u);
+    wire_u32(p + FCU_TIME_STATUS_PROFILE_ID, PRODUCT_PROFILE_ID);
+    wire_u32(p + FCU_TIME_STATUS_TIME_EPOCH, time.time_epoch);
+    wire_u32(p + FCU_TIME_STATUS_SOURCE_MAPPING_EPOCH, time.utc_mapping_epoch);
+    wire_u32(p + FCU_TIME_STATUS_UTC_UNCERTAINTY_US,
+             (uint32_t)fmin((double)UINT32_MAX, time.utc_uncertainty_ns / 1000.0));
+    wire_u16(p + FCU_TIME_STATUS_TIME_QUALITY, time.state);
+    wire_u16(p + FCU_TIME_STATUS_DISCIPLINE_STATE, discipline.discipline_state);
+    p[FCU_TIME_STATUS_UTC_VALID] = time.utc_valid;
+    telemetry_link_send(FCU_TIME_STATUS_ID, FCU_TIME_STATUS_CRC, p,
+                        FCU_TIME_STATUS_LEN);
+  }
+
+  publish_rotating_diagnostic(now, clock.boot_id);
   publish_fcu_sensor_metrics(now, clock.boot_id);
 }
 static void publish_standard_navigation(uint64_t now)
 {
-  static NavigationSnapshot nav;
+  NavigationSnapshot nav = {0};
   ProductHomeTargetSnapshot home = {0};
   uint8_t p[32] = {0};
   const bool snapshot = runtime_running() && runtime_data_lock(RT_WAITING_FOREVER);
@@ -631,8 +670,8 @@ static void write_standard_sensor_status(uint8_t *payload, int prearm_ready, int
 
 static void publish_standard_status(uint64_t now)
 {
-  static FmsStateSnapshot fms;
-  static PreArmCheckResult prearm;
+  FmsStateSnapshot fms = {0};
+  PreArmCheckResult prearm = {0};
   uint8_t heartbeat[9] = {0,0,0,0,2,0,1,3,3}; /* CUSTOM_MODE_ENABLED */
   uint8_t status[31] = {0};
   if (!runtime_get_fms(&fms, &prearm) && runtime_data_header_is_current(&fms.header, now)) {

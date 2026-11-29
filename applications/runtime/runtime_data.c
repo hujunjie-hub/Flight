@@ -148,6 +148,9 @@ void runtime_data_unlock(void)
 
 void runtime_data_set_event_epochs(const FmsStateSnapshot *snapshot)
 {
+    if (!snapshot) {
+        return;
+    }
     rt_base_t level = rt_hw_interrupt_disable();
     event_authority = snapshot->authority_epoch;
     event_directive = snapshot->directive_epoch;
@@ -157,6 +160,9 @@ void runtime_data_set_event_epochs(const FmsStateSnapshot *snapshot)
 
 uint64_t runtime_data_get_heartbeat(RuntimeOwner owner)
 {
+    if ((unsigned)owner >= RUNTIME_OWNER_COUNT) {
+        return 0u;
+    }
     rt_base_t level = rt_hw_interrupt_disable();
     uint64_t last = heartbeats[owner];
     rt_hw_interrupt_enable(level);
@@ -232,6 +238,9 @@ Status runtime_take_event(RuntimeEvent *out)
 
 void runtime_data_mark_heartbeat(RuntimeOwner owner, uint64_t now)
 {
+    if ((unsigned)owner >= RUNTIME_OWNER_COUNT) {
+        return;
+    }
     rt_base_t level = rt_hw_interrupt_disable();
     heartbeats[owner] = now;
     rt_hw_interrupt_enable(level);
@@ -240,6 +249,9 @@ void runtime_data_mark_heartbeat(RuntimeOwner owner, uint64_t now)
 int runtime_data_header_is_current(const ContractHeader *header, uint64_t now)
 {
     ClockInstant clock;
+    if (!header) {
+        return 0;
+    }
     return !clock_read(&clock) && header_valid(header, now) &&
            clock.boot_id == header->boot_id && clock.time_epoch == header->time_epoch;
 }
@@ -278,6 +290,9 @@ Status runtime_submit_request(const OperationRequest *request)
 unsigned runtime_data_take_requests(OperationRequest *out)
 {
     unsigned count = 0u;
+    if (!out) {
+        return 0u;
+    }
     while (count < PRODUCT_MAX_PENDING_OPERATION_REQUESTS &&
            rt_mq_recv(&request_queue, &out[count], sizeof(*out), 0) == (rt_ssize_t)sizeof(*out))
         ++count;
@@ -371,7 +386,8 @@ Status runtime_submit_measurement(const SensorMeasurement *measurement)
 
 bool runtime_data_take_measurement(SensorMeasurement *out)
 {
-    return rt_mq_recv(&measurement_queue, out, sizeof(*out), 0) == (rt_ssize_t)sizeof(*out);
+    return out &&
+        rt_mq_recv(&measurement_queue, out, sizeof(*out), 0) == (rt_ssize_t)sizeof(*out);
 }
 
 void runtime_get_stats(RuntimeStats *out)
@@ -386,8 +402,10 @@ void runtime_get_stats(RuntimeStats *out)
 
 Status runtime_get_navigation(NavigationSnapshot *nav, NavigationCapability *capability)
 {
-    if (!nav || !capability || !runtime_running() || !runtime_data_lock(RT_WAITING_FOREVER))
-    {
+    if (!nav || !capability) {
+        return STATUS_INVALID_ARGUMENT;
+    }
+    if (!runtime_running() || !runtime_data_lock(RT_WAITING_FOREVER)) {
         return STATUS_NOT_READY;
     }
     *nav = runtime_data.nav;
@@ -398,8 +416,10 @@ Status runtime_get_navigation(NavigationSnapshot *nav, NavigationCapability *cap
 
 Status runtime_get_fms(FmsStateSnapshot *state, PreArmCheckResult *prearm)
 {
-    if (!state || !prearm || !runtime_running() || !runtime_data_lock(RT_WAITING_FOREVER))
-    {
+    if (!state || !prearm) {
+        return STATUS_INVALID_ARGUMENT;
+    }
+    if (!runtime_running() || !runtime_data_lock(RT_WAITING_FOREVER)) {
         return STATUS_NOT_READY;
     }
     *state = runtime_data.fms;
@@ -527,7 +547,13 @@ Status runtime_get_control(ControlCapability *capability, ControlHealth *health,
 void runtime_data_controller_input(const ControlBundle *bundle, ControllerInput *input,
                                   uint64_t now)
 {
+    if (!input) {
+        return;
+    }
     memset(input, 0, sizeof(*input));
+    if (!bundle) {
+        return;
+    }
     input->navigation = &bundle->nav;
     input->reference = &bundle->guidance.reference;
     input->pilot_control_reference = &bundle->guidance.pilot_control_reference;

@@ -107,7 +107,8 @@ static inline uint64_t runtime_now_us(void)
 int runtime_initialize(void);
 void runtime_shutdown(void);
 int runtime_running(void);
-void task_sensor_prepare(const sensor_imu_config_t *imu, const ProductEstimatorConfigPayload *estimator,
-                             const ClockInstant *clock);
+Status task_sensor_prepare(const sensor_imu_config_t *imu,
+                           const ProductEstimatorConfigPayload *estimator,
+                           const ClockInstant *clock);
 
 #endif

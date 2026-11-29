@@ -133,10 +133,19 @@ static void task_mission_step(void) {
       &fms_output, runtime_now_us(), runtime_stats.planning_status == STATUS_OK);
   if(!runtime_stats.planning_status && next_origin) {
     EstimatorResetRequest reset;
-    if(!fms_authorize_origin_reset(&origin,next_origin,&reset)) {
-      runtime_data_lock(RT_WAITING_FOREVER);
-      if(!runtime_data.have_origin_reset) { runtime_data.origin_reset=reset; runtime_data.have_origin_reset=1; }
-      runtime_data_unlock(); (void)rt_sem_release(&runtime_data.imu_event);
+    if (!fms_authorize_origin_reset(&origin, next_origin, &reset)) {
+      int reset_queued = 0;
+      if (runtime_data_lock(RT_WAITING_FOREVER)) {
+        if (!runtime_data.have_origin_reset) {
+          runtime_data.origin_reset = reset;
+          runtime_data.have_origin_reset = 1;
+          reset_queued = 1;
+        }
+        runtime_data_unlock();
+      }
+      if (reset_queued) {
+        (void)rt_sem_release(&runtime_data.imu_event);
+      }
     }
   }
   memset(&gin,0,sizeof(gin));
@@ -168,17 +177,25 @@ static void task_mission_step(void) {
     if (control_model_get_view(&point,.02f,&plan_bundle.envelope,&plan_bundle.model) != STATUS_OK)
       memset(&plan_bundle.model,0,sizeof(plan_bundle.model));
   }
-  runtime_data_lock(RT_WAITING_FOREVER); runtime_data.bundle=plan_bundle; runtime_data.bundle_ready=1;
+  if (!runtime_data_lock(RT_WAITING_FOREVER)) {
+    return;
+  }
+  runtime_data.bundle = plan_bundle;
+  runtime_data.bundle_ready = 1u;
   ++runtime_data.bundle_revision;
-  {
-    int changed=runtime_data.fms.arm_state!=fms_output.state_snapshot.arm_state ||
-      runtime_data.fms.authority_epoch!=fms_output.state_snapshot.authority_epoch ||
-      runtime_data.fms.directive_epoch!=fms_output.state_snapshot.directive_epoch ||
-      runtime_data.fms.failsafe_level!=fms_output.state_snapshot.failsafe_level;
-    runtime_data.fms=fms_output.state_snapshot; runtime_data.prearm=fms_output.prearm_result; runtime_data_unlock();
-    runtime_data_set_event_epochs(&fms_output.state_snapshot);
-    if(changed) runtime_data_record_event(SOURCE_M4,0,fms_output.decision_event.reason_code,
-        fms_output.state_snapshot.failsafe_level ? 1 : 0,runtime_now_us());
+  const int changed =
+      runtime_data.fms.arm_state != fms_output.state_snapshot.arm_state ||
+      runtime_data.fms.authority_epoch != fms_output.state_snapshot.authority_epoch ||
+      runtime_data.fms.directive_epoch != fms_output.state_snapshot.directive_epoch ||
+      runtime_data.fms.failsafe_level != fms_output.state_snapshot.failsafe_level;
+  runtime_data.fms = fms_output.state_snapshot;
+  runtime_data.prearm = fms_output.prearm_result;
+  runtime_data_unlock();
+
+  runtime_data_set_event_epochs(&fms_output.state_snapshot);
+  if (changed) {
+    runtime_data_record_event(SOURCE_M4, 0, fms_output.decision_event.reason_code,
+        fms_output.state_snapshot.failsafe_level ? 1u : 0u, runtime_now_us());
   }
 }
 
