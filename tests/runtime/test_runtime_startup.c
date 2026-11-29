@@ -863,7 +863,10 @@ static void test_chained_startup_rollback_failures_recover_in_owner_order(void)
     for (unsigned retry = 0u; retry < 16u && runtime_shutdown_pending(); ++retry)
     {
         (void)runtime_service();
-        assert(runtime_prepare_start() == -RT_EBUSY);
+        if (runtime_shutdown_pending())
+        {
+            assert(runtime_prepare_start() == -RT_EBUSY);
+        }
     }
     assert(!runtime_shutdown_pending());
     assert_all_released();
