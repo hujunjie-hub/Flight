@@ -18,7 +18,6 @@
 #include <math.h>
 #include <string.h>
 
-/* Enforce the released telemetry ABI in every production image. */
 /* Enforce the released ABI unless a simulation build explicitly opts out. */
 #ifdef FLIGHT_SKIP_ABI_LOCK
 #if !defined(FLIGHT_HOST_SIL) && !defined(FLIGHT_SIM_LINK)

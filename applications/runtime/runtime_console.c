@@ -103,7 +103,6 @@ MSH_CMD_EXPORT(flight_param, Read or adjust controller parameters for this bench
 #endif
 
 #if defined(FINSH_USING_MSH) && (defined(FLIGHT_LOGGER_ENABLE) || defined(FLIGHT_NOR_LOG_ENABLE))
-#include <finsh.h>
 static int flight_storage(int argc, char **argv)
 {
     RuntimeStats stats;

@@ -1,7 +1,6 @@
 #include "task_comm.h"
 #include "task_gcs_internal.h"
 #include "runtime_internal.h"
-#include "systime.h"
 #include "fms_contract/fms_contract.h"
 #include "mavlink/mavlink_action.h"
 #include "mavlink/mavlink_frame.h"

@@ -5,7 +5,6 @@
  * samples. It does not participate in the navigation estimator or source
  * admission policy, and its output is informational only.
  */
-#include "runtime_internal.h"
 #include "task_sensor_metrics.h"
 
 #include <math.h>
