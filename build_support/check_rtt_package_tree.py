@@ -37,7 +37,12 @@ def _git_identity(path: Path):
             ["git", "-C", str(path), "remote", "get-url", "origin"],
             check=True, capture_output=True, text=True,
         ).stdout.strip()
-        return head, remote
+        status = subprocess.run(
+            ["git", "-C", str(path), "status", "--porcelain", "--untracked-files=all"],
+            check=True, capture_output=True, text=True,
+        ).stdout.splitlines()
+        dirty_paths = sorted(line[3:].strip() for line in status)
+        return head, remote, dirty_paths
     except (OSError, subprocess.CalledProcessError):
         return None
 
@@ -131,7 +136,7 @@ def missing_generated_metadata(root: Path, lock_path: Path = LOCK_FILE,
         if identity is None:
             missing.append(package["source_path"] + " (Git identity unavailable)")
         else:
-            actual_sha, actual_remote = identity
+            actual_sha, actual_remote, dirty_paths = identity
             if actual_sha.lower() != package["commit"].lower():
                 missing.append(
                     "%s revision mismatch: expected %s, found %s"
@@ -141,6 +146,22 @@ def missing_generated_metadata(root: Path, lock_path: Path = LOCK_FILE,
                 missing.append(
                     "%s origin mismatch: expected %s, found %s"
                     % (package["source_path"], package["repository"], actual_remote)
+                )
+            expected_dirty = sorted(patch["path"] for patch in package.get("patches", []))
+            if dirty_paths != expected_dirty:
+                missing.append(
+                    "%s worktree drift: expected only %s, found %s"
+                    % (package["source_path"], expected_dirty, dirty_paths)
+                )
+
+        for patch in package.get("patches", []):
+            patched_file = source_path / patch["path"]
+            if not patched_file.is_file() or patch["marker"] not in patched_file.read_text(
+                encoding="utf-8", errors="replace"
+            ):
+                missing.append(
+                    "%s missing required local ABI patch: %s"
+                    % (package["source_path"], patch["path"])
                 )
 
         bridge_path = package.get("bridge_path")

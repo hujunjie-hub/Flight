@@ -38,8 +38,14 @@ class PackageTreeLockTests(unittest.TestCase):
             source.mkdir(parents=True)
             (source / ".git").mkdir()
             (source / "SConscript").write_text("# package\n", encoding="utf-8")
+            dirty_paths = []
+            for patch in package.get("patches", []):
+                patched = source / patch["path"]
+                patched.parent.mkdir(parents=True, exist_ok=True)
+                patched.write_text(patch["marker"] + "\\n", encoding="utf-8")
+                dirty_paths.append(patch["path"])
             self.identities[str(source)] = (
-                package["commit"], package["repository"]
+                package["commit"], package["repository"], sorted(dirty_paths)
             )
             bridge_path = package.get("bridge_path")
             if bridge_path:
@@ -78,11 +84,24 @@ class PackageTreeLockTests(unittest.TestCase):
     def test_wrong_revision_is_reported(self):
         package = self.lock["packages"][0]
         source = self.root / package["source_path"]
-        self.identities[str(source)] = ("0" * 40, package["repository"])
+        self.identities[str(source)] = (
+            "0" * 40, package["repository"],
+            sorted(patch["path"] for patch in package.get("patches", [])),
+        )
         missing = missing_generated_metadata(
             self.root, LOCK_FILE, git_identity_reader=self.reader
         )
         self.assertTrue(any("revision mismatch" in item for item in missing))
+
+    def test_missing_required_assembly_attribute_is_reported(self):
+        package = self.lock["packages"][2]
+        patch = package["patches"][0]
+        source = self.root / package["source_path"] / patch["path"]
+        source.write_text("  .syntax unified\\n", encoding="utf-8")
+        missing = missing_generated_metadata(
+            self.root, LOCK_FILE, git_identity_reader=self.reader
+        )
+        self.assertTrue(any("missing required local ABI patch" in item for item in missing))
 
     def test_manifest_drift_is_reported(self):
         manifest = self.root / "packages" / "pkgs.json"

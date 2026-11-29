@@ -61,6 +61,7 @@ def main():
     parser.add_argument("--elf", default="Flight.elf")
     parser.add_argument("--readelf", default=shutil.which("arm-none-eabi-readelf") or "readelf")
     parser.add_argument("--output", default="")
+    parser.add_argument("--require-int", action="store_true")
     args = parser.parse_args()
 
     report = build_report(args.build_root, args.elf, args.readelf)
@@ -69,6 +70,15 @@ def main():
         output = Path(args.output)
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(report, encoding="utf-8")
+    if args.require_int:
+        elf_attribute = enum_attribute(args.readelf, args.elf).lower()
+        object_attributes = [
+            enum_attribute(args.readelf, obj).lower()
+            for obj in Path(args.build_root).rglob("*.o")
+        ]
+        return 0 if elf_attribute in ("int", "forced") and all(
+            attribute in ("int", "forced") for attribute in object_attributes
+        ) else 1
     return 0
 
 

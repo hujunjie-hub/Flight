@@ -36,7 +36,15 @@
       "repository": "https://github.com/RT-Thread-packages/cmsis-device-h7.git",
       "commit": "e6cc7377d39fbc99bc732e49bdeba70d5680a668",
       "source_path": "libraries/stm32h7_cmsis_driver-latest",
-      "bridge_path": "packages/stm32h7_cmsis_driver-latest/SConscript"
+      "bridge_path": "packages/stm32h7_cmsis_driver-latest/SConscript",
+      "patches": [
+        {
+          "path": "Source/Templates/gcc/startup_stm32h723xx.s",
+          "anchor": "  .syntax unified\n",
+          "replacement": "  .syntax unified\n  .eabi_attribute 26, 2\n",
+          "marker": ".eabi_attribute 26, 2"
+        }
+      ]
     }
   ]
 }

@@ -21,6 +21,7 @@
 
 .cpu cortex-m7
 .syntax unified
+.eabi_attribute 26, 2
 .thumb
 .text
 

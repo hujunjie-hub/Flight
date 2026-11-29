@@ -62,6 +62,29 @@ def run(command, cwd=None):
     )
 
 
+def apply_package_patches(destination, package):
+    for patch in package.get("patches", []):
+        relative = patch["path"]
+        source = destination / relative
+        base = run(["git", "show", "HEAD:" + relative], cwd=destination).stdout
+        anchor = patch["anchor"]
+        if anchor not in base:
+            raise RuntimeError(
+                "%s does not contain the expected patch anchor %s"
+                % (relative, repr(anchor))
+            )
+        expected = base.replace(anchor, patch["replacement"], 1)
+        current = source.read_text(encoding="utf-8")
+        if current == expected:
+            continue
+        if current != base:
+            raise RuntimeError(
+                "%s has local changes outside the locked patch"
+                % source
+            )
+        source.write_text(expected, encoding="utf-8")
+
+
 def ensure_locked_checkout(root, package):
     destination = root / package["source_path"]
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -78,14 +101,26 @@ def ensure_locked_checkout(root, package):
                 "%s has unexpected origin %s (expected %s)"
                 % (destination, remote, package["repository"])
             )
-        dirty = run(["git", "-C", str(destination), "status", "--porcelain"]).stdout.strip()
-        if dirty:
-            raise RuntimeError(
-                "%s has local modifications; preserve them before replacing the package"
-                % destination
-            )
         current = run(["git", "-C", str(destination), "rev-parse", "HEAD"]).stdout.strip()
-        if current.lower() != package["commit"].lower():
+        status = run([
+            "git", "-C", str(destination), "status", "--porcelain", "--untracked-files=all"
+        ]).stdout.splitlines()
+        dirty_paths = sorted(line[3:].strip() for line in status)
+        expected_patch_paths = sorted(patch["path"] for patch in package.get("patches", []))
+        if current.lower() == package["commit"].lower():
+            if dirty_paths and dirty_paths != expected_patch_paths:
+                raise RuntimeError(
+                    "%s has local modifications outside the locked patch: %s"
+                    % (destination, dirty_paths)
+                )
+            if dirty_paths:
+                apply_package_patches(destination, package)
+        else:
+            if dirty_paths:
+                raise RuntimeError(
+                    "%s has local modifications and is not at the locked revision"
+                    % destination
+                )
             run(["git", "-C", str(destination), "fetch", "--depth", "1",
                  "origin", package["commit"]], cwd=destination)
             run(["git", "-C", str(destination), "checkout", "--detach",
@@ -108,6 +143,7 @@ def ensure_locked_checkout(root, package):
             "%s resolved to %s, expected %s"
             % (destination, actual, package["commit"])
         )
+    apply_package_patches(destination, package)
     print("%s -> %s" % (package["package_name"], actual))
 
 

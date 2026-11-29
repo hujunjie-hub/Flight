@@ -83,7 +83,7 @@ jobs:
           arm-none-eabi-size Flight.elf
 
       - name: Report ARM EABI enum-size attributes
-        run: python3 tools/report_arm_enum_abi.py --build-root build --elf Flight.elf --output build/arm_enum_abi_report.txt
+        run: python3 tools/report_arm_enum_abi.py --build-root build --elf Flight.elf --output build/arm_enum_abi_report.txt --require-int
 
       - name: Upload H723 cross-build artifacts
         if: always()
