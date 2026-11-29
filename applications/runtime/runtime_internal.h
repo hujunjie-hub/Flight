@@ -111,6 +111,7 @@ Status task_sensor_prepare(const sensor_imu_config_t *imu,
                            const ProductEstimatorConfigPayload *estimator,
                            const ClockInstant *clock);
 Status runtime_calibration_init(sensor_imu_config_t *imu);
+Status runtime_parameters_init(const ProductControllerConfigPayload *defaults);
 bool runtime_calibration_mag_ready(void);
 
 #endif

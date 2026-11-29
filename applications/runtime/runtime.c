@@ -3,11 +3,9 @@
 #include "device_adapter/actuator_device.h"
 #include "output_guard/actuator_guard.h"
 #include "ins_interface.h"
-#include "control_interface.h"
 #include "fms_interface.h"
 #include "guidance_update/guidance.h"
 #include "telemetry_link/telemetry_link.h"
-#include "parameter_store.h"
 #include <string.h>
 #ifdef FLIGHT_HOST_SIL
 void flight_sil_configure_controller(ProductControllerConfig *controller);
@@ -155,38 +153,6 @@ static void load_bench_config(RuntimeConfig *out)
     }
 }
 
-static int apply_parameter_payload(const ProductControllerConfigPayload *payload)
-{
-    if (!runtime_running())
-        return 2; /* deferred: runtime not started, keep the session value */
-    return runtime_apply_controller_parameters(payload) == STATUS_OK ? 0 : 1;
-}
-
-Status runtime_apply_controller_parameters(const ProductControllerConfigPayload *payload)
-{
-    Status status;
-    if (!payload || !running)
-    {
-        return STATUS_NOT_READY;
-    }
-    if (!runtime_data_lock(0))
-    {
-        return STATUS_NOT_READY;
-    }
-    if (runtime_data.fms.arm_state != ARM_STATE_DISARMED)
-    {
-        runtime_data_unlock();
-        return STATUS_NOT_PERMITTED;
-    }
-    /* The local console runs below the control owners. Keep the bounded
-     * configuration update indivisible to their next scheduler turn. */
-    rt_enter_critical();
-    status = controller_apply_payload(payload);
-    runtime_data_unlock();
-    rt_exit_critical();
-    return status;
-}
-
 bool runtime_bench_inhibit_active(void)
 {
 #ifdef FLIGHT_HOST_SIL
@@ -233,8 +199,9 @@ int runtime_initialize(void)
     /* The parameter catalog is part of the runtime contract, not a bench
      * convenience: the ground station must be able to read every exposed
      * parameter and apply a disarmed session update on the target as well. */
-    parameter_store_init(&config.controller.payload);
-    parameter_store_set_apply_hook(apply_parameter_payload);
+    if (runtime_parameters_init(&config.controller.payload) != STATUS_OK) {
+        return -RT_ERROR;
+    }
     if (runtime_calibration_init(&config.imu) != STATUS_OK) {
         return -RT_ERROR;
     }
