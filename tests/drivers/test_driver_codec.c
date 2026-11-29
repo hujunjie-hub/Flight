@@ -65,6 +65,14 @@ static void check_bmp585_capture_tick(void)
     CHECK(!bmp585_resolve_capture_tick(1000000u, 900000u, tick_hz, NULL));
 }
 
+static void check_bmp585_retry_edge(void)
+{
+    CHECK(bmp585_retry_edge(true, true, 4u, 4u));
+    CHECK(!bmp585_retry_edge(true, false, 4u, 4u));
+    CHECK(!bmp585_retry_edge(false, true, 4u, 4u));
+    CHECK(!bmp585_retry_edge(true, true, UINT32_MAX, 0u));
+}
+
 int main(void)
 {
     uint16_t words[17], frame[4]={0x8000u,0x0001u,0xaaaau,0x5555u};
@@ -96,6 +104,7 @@ int main(void)
     check_adis_temperature();
     check_bmp585_payload();
     check_bmp585_capture_tick();
+    check_bmp585_retry_edge();
     CHECK(timer_extend_capture(7,0,100,110)==UINT64_C(0x700000064));
     CHECK(timer_extend_capture(7,1,0xfffffffeu,3)==UINT64_C(0x7fffffffe));
     CHECK(timer_extend_capture(7,1,2,3)==UINT64_C(0x800000002));

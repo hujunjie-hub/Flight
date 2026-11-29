@@ -16,7 +16,7 @@
  *
  * Memory (spec 07 §6.4, reduced by CR M3-MEM-01): 128 x 32 B IMU slots,
  * 12 x 2304 B checkpoints,
- * 64 x 320 B journal slots.  The rings are static members: no heap.
+ * 32 x 320 B journal slots. The rings are static members: no heap.
  */
 
 #ifndef INS_REPLAY_HPP
@@ -29,9 +29,17 @@
 
 namespace ins {
 
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+/* The four full-rate streams use the larger fixed history during measurement.
+ * The default target keeps the reduced arena. */
+constexpr std::uint32_t kImuSlots = 256u;
+constexpr std::uint32_t kCheckpointSlots = 24u;
+constexpr std::uint32_t kJournalSlots = 64u;
+#else
 constexpr std::uint32_t kImuSlots = 128u;
 constexpr std::uint32_t kCheckpointSlots = 12u;
 constexpr std::uint32_t kJournalSlots = 32u;
+#endif
 constexpr std::uint32_t kJournalSlotBytes = 320u;
 constexpr std::uint64_t kMaxObservationAgeUs = 20000u;
 constexpr std::uint64_t kCheckpointIntervalUs = 8000u;
@@ -169,7 +177,9 @@ public:
      * search is O(1) through the generation ring (spec 05 §5.3 step 5). */
     bool findCheckpoint(std::uint64_t sample_time_us, std::uint32_t *index) const;
     void invalidateAfter(std::uint64_t correction_start_us, std::uint32_t revision);
-    void retireJournal();
+    /* Reclaim committed observations preceding every replayable checkpoint.
+     * Call only while no replay cursor indexes the journal. */
+    void retireJournal(std::uint64_t minimum_checkpoint_us = 0u);
     void discardJournalFrom(std::uint32_t first_sequence);
     /* Mark or remove pending records covered by the job. Records after
      * the target retain their original arrival time and deadline. */
@@ -180,12 +190,15 @@ public:
                       std::uint64_t *sample_time_us) const;
 
 private:
+    static constexpr std::uint32_t kImuTimeStride = 16u;
+    static_assert(kImuSlots % kImuTimeStride == 0u, "IMU time index must fit the ring");
     void advanceCheckpoint();
     bool hasObservation(const ObservationId &id, std::uint64_t sample_time_us) const;
 
     ImuSlot imu_[kImuSlots];
-    /* Spec 07 §6.4: the ring stores only a base sample time and reconstructs
-     * every epoch from dt_us, so no per-slot absolute time is kept. */
+    /* Keep one absolute epoch per physical block. Other times are reconstructed
+     * from at most one block of stored dt_us, including across ring wrap. */
+    std::uint64_t imu_anchor_time_us_[kImuSlots / kImuTimeStride];
     std::uint64_t imu_base_time_us_;
     std::uint64_t imu_newest_time_us_;
     std::uint32_t imu_head_;
@@ -255,7 +268,8 @@ private:
     const ObservationRecord &record(const InsHistory &h,unsigned index) const {
         return index<kJournalSlots ? h.journal(index) : probes_[index-kJournalSlots];
     }
-    std::uint32_t order_[kJournalSlots+2]{};
+    static_assert(kJournalSlots + 2u <= UINT8_MAX + 1u, "Replay slot index must fit");
+    std::uint8_t order_[kJournalSlots+2]{};
     std::uint64_t quantized_[kJournalSlots+2]{};
     ObservationRecord probes_[2]{};
     unsigned probe_count_=0;

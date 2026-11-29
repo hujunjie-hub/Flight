@@ -56,7 +56,7 @@ typedef struct {
 
 /* Magnetometer standard sample: field in body-FRD microtesla.  Only call with
  * calibrated field values and set `calibrated` from the stored calibration. */
-sensor_status_t sensor_mag_build_sample(const sensor_context_t *context,
+sensor_status_t sensor_mag_build_sample(sensor_context_t *context,
                                         const float field_ut[3],
                                         const float variance_ut2[3],
                                         uint32_t calibration_version, bool calibrated,

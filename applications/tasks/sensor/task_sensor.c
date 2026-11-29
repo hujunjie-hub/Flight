@@ -36,7 +36,11 @@ static uint64_t policy_refresh;
  * never lost (the driver, calibration service and health metrics consume every
  * sample); only the FUSION rate is bounded to what the replay server can serve.
  * Zero data loss is enforced for admitted observations by the M3 retry path. */
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+#define AIDING_MIN_INTERVAL_US 0u
+#else
 #define AIDING_MIN_INTERVAL_US 30000u
+#endif
 /* P9 replay supply. Spec 05 requires <=400 us per 5 ms; bench accuracy work can
  * request a larger measured supply via -DFLIGHT_M3_REPLAY_BUDGET_US without
  * changing the production default (CR: M3-REPLAY-SUPPLY-02). */
@@ -46,7 +50,11 @@ static uint64_t policy_refresh;
  * token bucket: 800 us/5 ms average with bounded burst credit (see
  * replay_credit_refill). CR: M3-REPLAY-SUPPLY-02. */
 #ifndef FLIGHT_M3_REPLAY_BUDGET_US
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+#define FLIGHT_M3_REPLAY_BUDGET_US 1800u
+#else
 #define FLIGHT_M3_REPLAY_BUDGET_US 800u
+#endif
 #endif
 static uint64_t last_aiding_us[2];
 #if defined(FLIGHT_M3_COST_PROBE)

@@ -8,6 +8,7 @@
 
 #define MAG_CTRL_READ_COMPENSATED (RT_DEVICE_CTRL_BASE(Sensor) + 0x10)
 #define MAG_CTRL_GET_STATS        (RT_DEVICE_CTRL_BASE(Sensor) + 0x11)
+#define MAG_CTRL_READ_TIMED       (RT_DEVICE_CTRL_BASE(Sensor) + 0x12)
 
 struct mag_raw_sample
 {
@@ -21,6 +22,12 @@ struct magnetometer_compensated
 {
     float xyz_ut[3];
     float temperature_c;
+};
+
+struct magnetometer_timed
+{
+    struct magnetometer_compensated value;
+    uint64_t capture_tick; /* zero when no unique, fresh DRDY edge is available */
 };
 
 struct mag_stats

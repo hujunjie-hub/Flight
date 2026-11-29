@@ -79,8 +79,8 @@ sensor_status_t bmp585_decode_payload(const uint8_t data[6], BarometerReading *r
 /* Resolve a raw 32-bit TIM2 counter into the 64-bit tick domain. A latched INT
  * can stay high across conversions, so accept only edges younger than 8 ms.
  * This is below one period at 100.2 Hz even with the specified +10% ODR error. */
-static bool bmp585_resolve_capture_tick(uint64_t now_ticks, uint32_t raw, uint32_t tick_hz,
-                                        uint64_t *capture_tick)
+static inline bool bmp585_resolve_capture_tick(uint64_t now_ticks, uint32_t raw, uint32_t tick_hz,
+                                               uint64_t *capture_tick)
 {
     if (!capture_tick || tick_hz == 0u)
     {
@@ -93,6 +93,12 @@ static bool bmp585_resolve_capture_tick(uint64_t now_ticks, uint32_t raw, uint32
     }
     *capture_tick = now_ticks - delta;
     return true;
+}
+
+static inline bool bmp585_retry_edge(bool was_asserted, bool still_asserted,
+                                     uint32_t before, uint32_t after)
+{
+    return was_asserted && still_asserted && before == after;
 }
 
 #if !defined(FLIGHT_DRIVER_CODEC_TEST)
@@ -1767,6 +1773,9 @@ static volatile uint32_t g_baro_drdy_raw; /* TIM2 counter latched on the DRDY ed
 static volatile uint32_t g_baro_drdy_seq; /* DRDY edges observed by EXTI1 */
 static uint32_t g_baro_drdy_consumed;     /* DRDY edges already claimed by a read */
 static uint32_t g_baro_tick_hz;           /* TIM2 tick rate for capture extension */
+#if defined(FLIGHT_M3_COST_PROBE)
+volatile uint32_t bmp585_read_probe[3]; /* bus failure, clock failure, retry retained */
+#endif
 
 static int timebase_now(uint64_t *ticks)
 {
@@ -1982,9 +1991,6 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
     }
     g_baro_status_tick = now;
     const uint32_t pending_edges = drdy_seq - g_baro_drdy_consumed;
-    /* INT_STATUS is clear-on-read. Retire the observed edge even on an I2C
-     * error: the device may already have cleared it before the error. */
-    g_baro_drdy_consumed = drdy_seq;
     if (drdy_asserted)
     {
         /* Read all six data bytes before reaching clear-on-read INT_STATUS.
@@ -2007,6 +2013,31 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
                                    BMP585_PAYLOAD_BYTES, &g_baro);
         }
     }
+    if (result)
+    {
+        /* INT_STATUS is clear-on-read. A failed transfer may occur before
+         * reaching it. Keep the captured edge only while the same latch
+         * remains asserted, so a bounded retry can still timestamp it. */
+        const rt_base_t level = rt_hw_interrupt_disable();
+        const bool keep_edge = pending_edges != 0u &&
+            bmp585_retry_edge(drdy_asserted,
+                              rt_pin_read(BAROMETER_DATA_READY_PIN) == PIN_HIGH,
+                              drdy_seq, g_baro_drdy_seq);
+        rt_hw_interrupt_enable(level);
+#if defined(FLIGHT_M3_COST_PROBE)
+        ++bmp585_read_probe[0];
+        bmp585_read_probe[2] += keep_edge;
+#endif
+        ++g_baro_stats.errors;
+        if (!keep_edge)
+        {
+            g_baro_drdy_consumed = drdy_seq;
+            g_baro_stats.drdy_missed += pending_edges;
+        }
+        rt_mutex_release(&g_baro_lock);
+        return -RT_EIO;
+    }
+    g_baro_drdy_consumed = drdy_seq;
     if (!result && !(ready & BMP5_INT_ASSERTED_DRDY))
     {
         g_baro_stats.drdy_missed += pending_edges;
@@ -2018,6 +2049,9 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
         uint64_t now_ticks = 0u;
         if (timebase_now(&now_ticks) != 0)
         {
+#if defined(FLIGHT_M3_COST_PROBE)
+            ++bmp585_read_probe[1];
+#endif
             result = -1;
         }
         else

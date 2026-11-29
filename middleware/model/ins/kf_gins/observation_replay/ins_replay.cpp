@@ -195,6 +195,9 @@ bool InsHistory::pushImu(std::uint64_t sample_time_us, const kfg::ImuIncrement &
     target.dt_us = static_cast<std::uint32_t>(increment.dt * 1.0e6 + 0.5);
     target.sequence = sequence;
     imu_newest_time_us_ = imu_count_ == 0u ? sample_time_us : imu_newest_time_us_ + target.dt_us;
+    if (slot % kImuTimeStride == 0u) {
+        imu_anchor_time_us_[slot / kImuTimeStride] = imu_newest_time_us_;
+    }
 
     imu_head_ = (imu_head_ + 1u) % kImuSlots;
     if (imu_count_ < kImuSlots) {
@@ -240,9 +243,16 @@ std::uint64_t InsHistory::imuSampleTime(std::uint32_t index) const {
         return imu_newest_time_us_;
     }
     std::uint64_t time_us = imu_base_time_us_;
-    for (std::uint32_t i = 0u; i < index; ++i) {
-        const std::uint32_t slot = (imu_head_ + kImuSlots - imu_count_ + i + 1u) % kImuSlots;
-        time_us += imu_[slot].dt_us;
+    const auto first = (imu_head_ + kImuSlots - imu_count_) % kImuSlots;
+    const auto slot = (first + index) % kImuSlots;
+    const auto from_anchor = slot % kImuTimeStride;
+    std::uint32_t start = 0u;
+    if (from_anchor <= index) {
+        time_us = imu_anchor_time_us_[slot / kImuTimeStride];
+        start = index - from_anchor;
+    }
+    for (auto i = start + 1u; i <= index; ++i) {
+        time_us += imu_[(first + i) % kImuSlots].dt_us;
     }
     return time_us;
 }
@@ -343,22 +353,27 @@ void InsHistory::invalidateAfter(std::uint64_t time, std::uint32_t revision) {
         else if (cp.magic == kfg::kQuadCheckpointMagic) cp.fusion_revision = revision;
     }
 }
-void InsHistory::retireJournal() {
+void InsHistory::retireJournal(std::uint64_t minimum_checkpoint_us) {
     std::uint64_t oldest = UINT64_MAX;
-    for (const auto &cp : checkpoints_)
-        if (cp.magic == kfg::kQuadCheckpointMagic && cp.sample_time_us < oldest) oldest=cp.sample_time_us;
-    /* Only reclaim records before every usable checkpoint. Retained payloads
-       are compacted in place; no replay runs concurrently with this owner. */
-    std::uint32_t count=0;
-    for(std::uint32_t i=0;i<journal_count_;++i) {
-        const auto record=journal(i);
-        if(record.pending_since_us || oldest==UINT64_MAX || record.sample_time_us+550u>=oldest) {
-            const auto slot=(journal_head_+kJournalSlots-journal_count_+count)%kJournalSlots;
-            journal_[slot]=record; ++count;
+    for (const auto &cp : checkpoints_) {
+        if (cp.magic == kfg::kQuadCheckpointMagic && cp.sample_time_us >= minimum_checkpoint_us &&
+            cp.sample_time_us < oldest) {
+            oldest = cp.sample_time_us;
         }
     }
-    journal_head_=(journal_head_+kJournalSlots-journal_count_+count)%kJournalSlots;
-    journal_count_=count;
+    if (oldest == UINT64_MAX) return;
+
+    const auto first = (journal_head_ + kJournalSlots - journal_count_) % kJournalSlots;
+    const auto retain_from = oldest > 550u ? oldest - 550u : 0u;
+    std::uint32_t kept = 0u;
+    for (std::uint32_t i = 0u; i < journal_count_; ++i) {
+        const auto &record = journal_[(first + i) % kJournalSlots];
+        if (record.pending_since_us == 0u && record.sample_time_us < retain_from) continue;
+        if (kept != i) journal_[(first + kept) % kJournalSlots] = record;
+        ++kept;
+    }
+    journal_head_ = (first + kept) % kJournalSlots;
+    journal_count_ = kept;
 }
 void InsHistory::discardJournalFrom(std::uint32_t first_sequence) {
     while (journal_count_ != 0u) {
@@ -407,20 +422,41 @@ bool InsHistory::nextImuAfter(std::uint64_t time_us, std::uint32_t *index,
         *sample_time_us = imu_base_time_us_;
         return true;
     }
-    /* Measurements enter at most 20 ms late. Start near the live end so a
-     * full ring costs only the elapsed replay interval to search. */
-    std::uint32_t slot = imu_count_ - 1u;
-    auto sample = imu_newest_time_us_;
-    while (slot > 0u) {
-        const auto previous = sample - imuSlot(slot).dt_us;
-        if (previous <= time_us)
-            break;
-        sample = previous;
-        --slot;
+    const auto newest = (imu_head_ + kImuSlots - 1u) % kImuSlots;
+    if (imu_count_ == 1u || time_us >= imu_newest_time_us_ - imu_[newest].dt_us) {
+        *index = imu_count_ - 1u;
+        *sample_time_us = imu_newest_time_us_;
+        return true;
     }
-    *index = slot;
-    *sample_time_us = sample;
-    return true;
+
+    const auto first = (imu_head_ + kImuSlots - imu_count_) % kImuSlots;
+    const auto first_anchor = (kImuTimeStride - first % kImuTimeStride) % kImuTimeStride;
+    const auto anchor_time = [&](std::uint32_t offset) {
+        const auto physical = (first + first_anchor + offset * kImuTimeStride) % kImuSlots;
+        return imu_anchor_time_us_[physical / kImuTimeStride];
+    };
+    std::uint32_t lo = 0u;
+    std::uint32_t hi = first_anchor < imu_count_ ?
+        1u + (imu_count_ - 1u - first_anchor) / kImuTimeStride : 0u;
+    while (lo < hi) {
+        const auto midpoint = lo + (hi - lo) / 2u;
+        if (anchor_time(midpoint) <= time_us) {
+            lo = midpoint + 1u;
+        } else {
+            hi = midpoint;
+        }
+    }
+    auto i = lo ? first_anchor + (lo - 1u) * kImuTimeStride : 0u;
+    auto sample = lo ? anchor_time(lo - 1u) : imu_base_time_us_;
+    for (++i; i < imu_count_; ++i) {
+        sample += imu_[(first + i) % kImuSlots].dt_us;
+        if (sample > time_us) {
+            *index = i;
+            *sample_time_us = sample;
+            return true;
+        }
+    }
+    return false;
 }
 bool InsHistory::nearestImuTime(std::uint64_t raw, std::uint64_t *boundary) const {
     if (!boundary || !imu_count_)
@@ -620,7 +656,7 @@ kfg::Status ReplayCursor::begin(const InsHistory &h, std::uint32_t index,
         while(j && observationLess(r,record(h,order_[j-1]))) {
             order_[j]=order_[j-1]; quantized_[j]=quantized_[j-1]; --j;
         }
-        order_[j]=slot; quantized_[j]=endpoint; ++count_;
+        order_[j]=static_cast<std::uint8_t>(slot); quantized_[j]=endpoint; ++count_;
     }
     active_=true; return kfg::kOk;
 }
@@ -675,7 +711,7 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
                 quantized_[pos]=quantized_[pos-1u];
                 --pos;
             }
-            order_[pos]=i;
+            order_[pos]=static_cast<std::uint8_t>(i);
             quantized_[pos]=endpoint;
             ++count_;
         }

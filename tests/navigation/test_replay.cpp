@@ -412,7 +412,7 @@ void test_checkpoint_selection_and_imu_ring() {
     CHECK(engine.replay(history, index, 20000u, 999u, 1u, shadow, &candidate) ==
           kErrTimeDiscontinuity);
 
-    /* Ring overwrite: more than 256 samples keep the newest window. */
+    /* Ring overwrite keeps the newest window. */
     for (std::uint32_t step = 21u; step <= 300u; ++step) {
         const ImuIncrement increment = static_increment(core.nominal(), 0.001);
         CHECK(history.pushImu(static_cast<std::uint64_t>(step) * 1000u, increment, step));
@@ -664,6 +664,69 @@ void test_invalidate_after_creates_replay_hole() {
     CHECK(span_us > kCheckpointIntervalUs * 5u);
 }
 
+void test_retire_journal_outside_replay_horizon() {
+    InsHistory history;
+    QuadCheckpoint checkpoint{};
+    checkpoint.magic = kQuadCheckpointMagic;
+    checkpoint.sample_time_us = 10000u;
+    CHECK(history.pushCheckpoint(checkpoint));
+    checkpoint.sample_time_us = 50000u;
+    CHECK(history.pushCheckpoint(checkpoint));
+    CHECK(history.acceptObservation(baro_record(15000u, 1u, 0.5), 16000u, 1u, 7u) ==
+          AcceptStatus::kAccepted);
+    CHECK(history.acceptObservation(baro_record(49500u, 2u, 0.5), 50000u, 1u, 7u) ==
+          AcceptStatus::kAccepted);
+    CHECK(history.acceptObservation(baro_record(65000u, 3u, 0.5), 66000u, 1u, 7u) ==
+          AcceptStatus::kAccepted);
+    CHECK(history.finishReplayThrough(65000u, true).earliest_sample_us == UINT64_MAX);
+    CHECK(history.acceptObservation(baro_record(30000u, 4u, 0.5), 31000u, 1u, 7u) ==
+          AcceptStatus::kAccepted);
+    history.retireJournal();
+    CHECK(history.journalCount() == 4u);
+    history.retireJournal(40000u);
+    CHECK(history.journalCount() == 3u);
+    CHECK(history.journal(0).id.source_sequence == 2u);
+    CHECK(history.journal(1).id.source_sequence == 3u);
+    CHECK(history.journal(2).id.source_sequence == 4u);
+    CHECK(history.journal(2).pending_since_us == 31000u);
+}
+
+void test_imu_time_lookup_jitter_and_wrap() {
+    InsHistory history;
+    std::uint64_t epochs[kImuSlots * 2u + 9u]{};
+    std::uint64_t epoch = (std::uint64_t{1} << 32) - 16100u;
+    for (auto &expected : epochs) {
+        const auto count = static_cast<std::uint32_t>(&expected - epochs);
+        const auto dt_us = 950u + (count * 37u) % 101u;
+        epoch += dt_us;
+        expected = epoch;
+        ImuIncrement increment{};
+        increment.dt = dt_us * 1e-6;
+        CHECK(history.pushImu(epoch, increment, count));
+        const auto first = count + 1u - history.imuCount();
+        for (auto i = first; i <= count; ++i) {
+            CHECK(history.imuSampleTime(i - first) == epochs[i]);
+            std::uint32_t index = UINT32_MAX;
+            std::uint64_t time = 0u;
+            CHECK(history.nextImuAfter(epochs[i] - 1u, &index, &time));
+            CHECK(index == i - first && time == epochs[i]);
+            if (i != count) {
+                CHECK(history.nextImuAfter(epochs[i], &index, &time));
+                CHECK(index == i - first + 1u && time == epochs[i + 1u]);
+                const auto half = (epochs[i] + epochs[i + 1u]) / 2u;
+                CHECK(history.nearestImuTime(half, &time) && time == epochs[i]);
+            }
+        }
+        std::uint32_t index = 0u;
+        std::uint64_t time = 0u;
+        CHECK(!history.nextImuAfter(epoch, &index, &time));
+    }
+    history.reset();
+    std::uint32_t index = 0u;
+    std::uint64_t time = 0u;
+    CHECK(!history.nextImuAfter(0u, &index, &time));
+}
+
 } // namespace
 
 int main() {
@@ -675,6 +738,8 @@ int main() {
     test_replay_rejects_non_boundary_target();
     test_fixed_target_excludes_later_observation();
     test_invalidate_after_creates_replay_hole();
+    test_retire_journal_outside_replay_horizon();
+    test_imu_time_lookup_jitter_and_wrap();
     std::printf("test_replay: %d checks, %d failures\n", g_checks, g_failures);
     return (g_failures == 0) ? 0 : 1;
 }

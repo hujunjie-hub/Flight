@@ -20,8 +20,9 @@ sources = ['imu/adis16505.c', 'mag/bmm350.c',
 paths = [cwd, os.path.join(cwd, '../middleware/contracts')]
 paths += [os.path.join(cwd, category) for category in sorted({source.split('/')[0] for source in sources})]
 group = []
+sensor_probe = ' -DFLIGHT_M3_COST_PROBE' if os.environ.get('FLIGHT_M3_COST_PROBE') else ''
 group.extend(DefineGroup('FlightSensors', sources, depend=['BSP_USING_FLIGHT_DRIVERS'],
-    CPPPATH=paths, LOCAL_CFLAGS=' -std=c99 -fno-short-enums', LIBS=['m']))
+    CPPPATH=paths, LOCAL_CFLAGS=' -std=c99 -fno-short-enums' + sensor_probe, LIBS=['m']))
 group.extend(DefineGroup('DShotDevice', ['actuator/dshot.c'],
     depend=['BSP_USING_FLIGHT_DRIVERS'], CPPPATH=[os.path.join(cwd, 'actuator')],
     LOCAL_CFLAGS=' -std=c99 -fno-short-enums'))

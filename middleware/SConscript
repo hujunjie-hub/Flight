@@ -44,6 +44,9 @@ for name, dependency, directory, filenames in modules:
     probe = (' -DFLIGHT_M3_COST_PROBE'
              if name in ('SensorAcquisition', 'SensorIntegrity')
              and os.environ.get('FLIGHT_M3_COST_PROBE') else '')
+    if name == 'SensorAcquisition' and (os.environ.get('FLIGHT_MAG_AIDING_UNCALIBRATED')
+            or os.environ.get('FLIGHT_M3_BENCH_ALL_AIDING') == '1'):
+        probe += ' -DFLIGHT_MAG_AIDING_UNCALIBRATED'
     group.extend(DefineGroup(name, sources, depend=[dependency], CPPPATH=paths,
         LOCAL_CFLAGS=' -std=c99 -fno-short-enums' + probe,
         LIBS=['m']))

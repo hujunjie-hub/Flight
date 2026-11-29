@@ -38,6 +38,8 @@ for name, dependency, sources, includes in models:
     # normal and CI builds never include the diagnostic.
     probe = (' -DFLIGHT_M3_COST_PROBE'
              if name == 'Navigation' and os.environ.get('FLIGHT_M3_COST_PROBE') else '')
+    if name == 'Navigation' and os.environ.get('FLIGHT_M3_BENCH_ALL_AIDING') == '1':
+        placement += ' -DFLIGHT_M3_BENCH_ALL_AIDING'
     group.extend(DefineGroup(name, sources, depend=[dependency], CPPPATH=paths,
         LOCAL_CPPPATH=[os.path.join(cwd, folder) for folder in includes],
         LOCAL_CFLAGS=' -std=c99 -fno-short-enums',

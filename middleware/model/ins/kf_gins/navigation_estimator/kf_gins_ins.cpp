@@ -201,7 +201,18 @@ constexpr uint64_t kReplayDeadlineUs = 60000u;
  * 80 ms span (~80 steps, ~2.4-5 ms CPU) still fits inside the 60 ms job
  * deadline. Longer spans are refused fail-closed instead of burning the
  * budget. CR: M3 replay admission bound (build/validation/m3fusion-20261128). */
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+/* Use the deeper bench history to absorb checkpoint gaps at full input rate.
+ * The 60 ms wall-clock job deadline still caps the actual replay work. */
+constexpr uint64_t kMaxReplaySpanUs = 140000u;
+#else
 constexpr uint64_t kMaxReplaySpanUs = 80000u;
+#endif
+static_assert(kMaxReplaySpanUs < (ins::kImuSlots - 1u) * kfg::kImuDtMinUs,
+              "Replay span must fit retained IMU history");
+uint64_t earliest_replay_checkpoint() {
+  return nav.state_time > kMaxReplaySpanUs ? nav.state_time - kMaxReplaySpanUs : 0u;
+}
 template <std::size_t N> bool finite_double_array(const double (&values)[N]) {
   for (double value : values)
     if (!std::isfinite(value))
@@ -290,6 +301,7 @@ long long m3_gnss_discard_commit = 0;
 long long m3_gnss_discard_stale = 0;
 long long m3_probe_replay_retries = 0;
 long long m3_probe_retry_exhausted = 0;
+long long m3_probe_mag_journal = 0;
 /* Observation-admission probe: separates the baro-reference latch from the
  * estimator journal so the host can tell "no baro was admitted at all" from
  * "baro was admitted but the replay never committed". */
@@ -541,7 +553,8 @@ void m3_probe_write(long long result) {
       m3_time_probe[199] = static_cast<long long>(nom.gyrbias(2, 0) * 1.0e6);
       m3_time_probe[200] = m3_probe_replay_retries;
       m3_time_probe[201] = m3_probe_retry_exhausted;
-      for (int i = 202; i < 208; ++i) m3_time_probe[i] = 0;
+      m3_time_probe[202] = m3_probe_mag_journal;
+      for (int i = 203; i < 208; ++i) m3_time_probe[i] = 0;
     }
   }
 }
@@ -846,7 +859,8 @@ void checkpoint() {
   if (nav.history.pushCheckpoint(nav.active(), nav.fusion_revision, nav.origin_id,
                                  nav.state_epoch, nav.state_time, nav.last_imu.sample_sequence)) {
     nav.last_checkpoint = nav.state_time;
-    if(!nav.cursor.active() && !nav.probe_cursor.active()) nav.history.retireJournal();
+    if (!nav.cursor.active() && !nav.probe_cursor.active())
+      nav.history.retireJournal(earliest_replay_checkpoint());
   }
 }
 
@@ -1939,6 +1953,8 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
 #if defined(FLIGHT_M3_COST_PROBE)
   if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS)
     ++m3_probe_gnss_journal;
+  else if (measurement->measurement_kind == PRODUCT_MEASUREMENT_MAG)
+    ++m3_probe_mag_journal;
 #endif
   if (!nav.pending) {
     nav.pending_deadline = now.monotonic_us + kReplayDeadlineUs;
@@ -2001,7 +2017,8 @@ static void run_probe(uint64_t now) {
   if(!nav.probe_cursor.active() && probe_spent_us<limit) {
     uint32_t index=0;
     const uint64_t start=nav.probe.records[0].sample_time_us>551 ? nav.probe.records[0].sample_time_us-551 : 0;
-    if(!nav.history.findCheckpoint(start,&index)) {
+    if (!nav.history.findCheckpoint(start, &index) ||
+        nav.history.checkpoint(index).sample_time_us < earliest_replay_checkpoint()) {
 #if defined(FLIGHT_M3_COST_PROBE)
       m3_probe_cancel_reason = 2; /* no checkpoint */
 #endif
@@ -2026,7 +2043,11 @@ static void run_probe(uint64_t now) {
     ++m3_probe_started;
 #endif
   }
-  for(unsigned steps=0;nav.probe_cursor.active() && steps<12 && probe_spent_us<limit;++steps) {
+  /* The unmetered Host reference finishes one bounded replay in its update.
+   * Target slices still yield after twelve steps to the 1 kHz IMU owner. */
+  const unsigned max_steps = replay_budget_us != 0u ? 12u :
+      ins::kImuSlots + ins::kJournalSlots + 3u;
+  for(unsigned steps=0;nav.probe_cursor.active() && steps<max_steps && probe_spent_us<limit;++steps) {
     bool done=false; ClockInstant before{},after{};
     if(!clock_now(before) || next_imu_due(before.monotonic_us)) return;
     auto result=nav.probe_cursor.step(nav.history,nav.probe.target_time,nav.probe.target_sequence,
@@ -2258,9 +2279,7 @@ extern "C" Status ins_model_update(uint64_t now) {
       } else if (!nav.cursor.active() && !nav.history.findCheckpoint(start, &index))
         result = STATUS_STALE_DATA;
       else if (!nav.cursor.active() &&
-               nav.state_time > nav.history.checkpoint(index).sample_time_us &&
-               nav.state_time - nav.history.checkpoint(index).sample_time_us >
-                   kMaxReplaySpanUs) {
+               nav.history.checkpoint(index).sample_time_us < earliest_replay_checkpoint()) {
         /* Apply the span bound before restoring a checkpoint. A running
          * cursor has already replayed part of that span and remains bounded
          * by its original deadline, retained IMU history and measured supply. */
@@ -2450,6 +2469,7 @@ extern "C" Status ins_model_update(uint64_t now) {
       }
       const auto pending = nav.history.finishReplayThrough(
           covered, result == STATUS_OK, discard_arrivals_through);
+      nav.history.retireJournal(earliest_replay_checkpoint());
 #if defined(FLIGHT_M3_COST_PROBE)
       if (result != STATUS_OK) {
         const unsigned after = count_pending_gnss();

@@ -106,7 +106,9 @@
     .timeout=10, .evirq_type=I2C1_EV_IRQn, .erirq_type=I2C1_ER_IRQn }
 #define I2C2_BUS_CONFIG { .Instance=I2C2, .name="hwi2c2", .timing=0x20A7313Bu, \
     .timeout=10, .evirq_type=I2C2_EV_IRQn, .erirq_type=I2C2_ER_IRQn }
+/* BMP585 uses an 8 ms freshness guard. Bound transfer and abort waiting
+ * so that recovery can still retry a latched conversion within its window. */
 #define I2C4_BUS_CONFIG { .Instance=I2C4, .name="hwi2c4", .timing=0x20A7313Bu, \
-    .timeout=10, .evirq_type=I2C4_EV_IRQn, .erirq_type=I2C4_ER_IRQn }
+    .timeout=2, .evirq_type=I2C4_EV_IRQn, .erirq_type=I2C4_ER_IRQn }
 
 #endif

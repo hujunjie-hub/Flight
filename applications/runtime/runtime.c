@@ -57,6 +57,9 @@ static rt_base_t permit_irq_level;
 #define FLIGHT_OUTPUT_POLICY_ID 1u
 #define FLIGHT_VERIFIED_INPUT_MASK 0u
 #endif
+#if defined(FLIGHT_MAG_AIDING_UNCALIBRATED) && FLIGHT_OUTPUT_POLICY_ID != 1u
+#error "Uncalibrated magnetic aiding requires BENCH_INHIBIT"
+#endif
 
 static void permit_lock(void)
 {

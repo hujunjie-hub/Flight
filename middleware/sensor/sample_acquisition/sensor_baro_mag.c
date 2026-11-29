@@ -30,7 +30,7 @@ static float baro_reference_pa = 101325.0f;
 static float mag_offset_ut[3];
 static float mag_scale[3] = {1.0f, 1.0f, 1.0f};
 static bool mag_calibrated;
-static sensor_context_t mag_context;
+static sensor_context_t mag_context = {.sequence = 1u};
 static SensorMeasurement mag_measurement;
 
 void sensor_baro_set_reference(float pressure_pa)
@@ -77,7 +77,7 @@ static rt_device_t open_slow_sensor(const char *name, uint64_t now, uint64_t *re
 
 void sensor_baro_poll(uint64_t now, SensorMeasurementSink submit_measurement)
 {
-    enum { RETRY_MIN_US = 10000, RETRY_MAX_US = 100000 };
+    enum { RETRY_MIN_US = 1000, RETRY_MAX_US = 100000 };
     static rt_device_t baro;
     static uint64_t retry_at;
     static uint32_t retry_delay_us = RETRY_MIN_US;
@@ -95,8 +95,8 @@ void sensor_baro_poll(uint64_t now, SensorMeasurementSink submit_measurement)
     const rt_ssize_t size = rt_device_read(baro, 0, &baro_sample, sizeof(baro_sample));
     if (size < 0)
     {
-        /* Give an isolated bus error one sample period of backoff. Bound the
-         * retry rate when repeated transactions continue to fail. */
+        /* Retry an isolated bus error before the next conversion replaces
+         * the sample. Consecutive errors still back off to 100 ms. */
         retry_at = now + retry_delay_us;
         retry_delay_us = retry_delay_us < RETRY_MAX_US / 2u ?
                          retry_delay_us * 2u : RETRY_MAX_US;
@@ -190,7 +190,7 @@ void sensor_mag_poll(uint64_t now, SensorMeasurementSink submit_measurement)
 {
     static rt_device_t mag;
     static uint64_t retry_at;
-    struct magnetometer_compensated mag_sample;
+    struct magnetometer_timed timed_sample;
 
     if (!mag)
     {
@@ -200,13 +200,14 @@ void sensor_mag_poll(uint64_t now, SensorMeasurementSink submit_measurement)
     {
         return;
     }
-    const rt_err_t result = rt_device_control(mag, MAG_CTRL_READ_COMPENSATED, &mag_sample);
+    const rt_err_t result = rt_device_control(mag, MAG_CTRL_READ_TIMED, &timed_sample);
     if (result != RT_EOK && result != -RT_EEMPTY)
     {
         retry_at = now + 100000u;
     }
     if (result == RT_EOK)
     {
+        const struct magnetometer_compensated mag_sample = timed_sample.value;
         if (sensor_filter_magnetometer(mag_sample.xyz_ut, mag_sample.temperature_c))
         {
             float calibrated[3];
@@ -230,7 +231,11 @@ void sensor_mag_poll(uint64_t now, SensorMeasurementSink submit_measurement)
 #endif
             if (submit_mag) {
                 ClockInstant clock;
-                if (clock_read(&clock) == STATUS_OK) {
+                uint64_t sample_time_us;
+                if (timed_sample.capture_tick != 0u && clock_read(&clock) == STATUS_OK &&
+                    clock_ticks_to_mono_us(timed_sample.capture_tick, clock.time_epoch,
+                                           &sample_time_us) == STATUS_OK &&
+                    sample_time_us <= clock.monotonic_us) {
                     mag_context.boot_id = clock.boot_id;
                     mag_context.time_epoch = clock.time_epoch;
                     mag_context.profile_id = PRODUCT_PROFILE_ID;
@@ -244,8 +249,11 @@ void sensor_mag_poll(uint64_t now, SensorMeasurementSink submit_measurement)
                                                    sigma_ut * sigma_ut,
                                                    sigma_ut * sigma_ut};
                     if (sensor_mag_build_sample(&mag_context, calibrated, variance_ut2,
-                                                1u, mag_calibrated, now, now,
+                                                1u, mag_calibrated, sample_time_us, clock.monotonic_us,
                                                 &mag_measurement.payload.mag) == SENSOR_OK) {
+                        mag_measurement.payload.mag.header.timestamp_quality =
+                            TIMESTAMP_QUALITY_HARDWARE_CAPTURED;
+                        mag_measurement.payload.mag.header.event_time_uncertainty_us = 100u;
                         mag_measurement.header = mag_measurement.payload.mag.header;
                         mag_measurement.sensor_instance_id = 2u;
                         mag_measurement.measurement_kind = PRODUCT_MEASUREMENT_MAG;

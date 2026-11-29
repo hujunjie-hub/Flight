@@ -401,6 +401,23 @@ static void test_gnss(void)
     CHECK(sample.header.source_mapping_epoch == 0u);
 }
 
+static void test_mag_sample_identity(void)
+{
+    sensor_context_t context = {.sequence = 10u, .sensor_instance_id = 2u};
+    const float field[3] = {20.0f, -8.0f, 32.0f};
+    const float variance[3] = {900.0f, 900.0f, 900.0f};
+    MagSample first, second;
+    CHECK(sensor_mag_build_sample(&context, field, variance, 1u, false,
+                                  1000u, 1500u, &first) == SENSOR_OK);
+    CHECK(sensor_mag_build_sample(&context, field, variance, 1u, false,
+                                  11000u, 11500u, &second) == SENSOR_OK);
+    CHECK(first.header.sequence == 10u && second.header.sequence == 11u);
+    CHECK(context.sequence == 12u);
+    CHECK(first.header.timestamp_sample_us == 1000u);
+    CHECK(second.header.timestamp_sample_us == 11000u);
+    CHECK((second.quality_flags & MAG_Q_CALIBRATED) == 0u);
+}
+
 int main(void)
 {
     printf("M2 sensor management tests\n");
@@ -409,6 +426,7 @@ int main(void)
     test_imu_calibration_and_installation();
     test_imu_rejections();
     test_baro();
+    test_mag_sample_identity();
     test_gnss();
     printf("test_m2: %d checks, %d failures\n", g_checks, g_failures);
     return (g_failures == 0) ? 0 : 1;

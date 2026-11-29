@@ -76,6 +76,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 
 /***************************** Common Macros *****************************/
 
@@ -2112,6 +2113,27 @@ static uint32_t g_mag_sequence;
 static rt_tick_t g_mag_status_tick;
 static uint8_t g_mag_ready;  /* part configured, bus and timebase held */
 static uint8_t g_mag_opened; /* single owner currently holds the device open */
+static volatile uint32_t g_mag_drdy_tick, g_mag_drdy_sequence;
+static uint32_t g_mag_drdy_consumed, g_mag_tick_hz, g_mag_drdy_min_ticks;
+#if defined(FLIGHT_M3_COST_PROBE)
+volatile uint32_t bmm350_capture_probe[4]; /* early edge, ambiguous latch, stale/missing, captured */
+#endif
+
+static void mag_drdy_isr(void *parameter)
+{
+    (void)parameter;
+    const uint32_t raw = timebase_raw_ticks();
+    if (g_mag_drdy_sequence != 0u && (uint32_t)(raw - g_mag_drdy_tick) < g_mag_drdy_min_ticks)
+    {
+        /* At 100 Hz a second transition within 5 ms cannot be a conversion. */
+#if defined(FLIGHT_M3_COST_PROBE)
+        ++bmm350_capture_probe[0];
+#endif
+        return;
+    }
+    g_mag_drdy_tick = raw;
+    ++g_mag_drdy_sequence;
+}
 
 static int timebase_now(uint64_t *ticks)
 {
@@ -2200,6 +2222,13 @@ static rt_err_t mag_init(rt_device_t dev)
     }
 
     rt_pin_mode(MAG_DATA_READY_PIN, PIN_MODE_INPUT);
+    if (rt_device_control(g_timebase, TIMEBASE_CTRL_GET_TICK_HZ, &g_mag_tick_hz) == RT_EOK &&
+        g_mag_tick_hz != 0u &&
+        rt_pin_attach_irq(MAG_DATA_READY_PIN, PIN_IRQ_MODE_RISING, mag_drdy_isr, RT_NULL) == RT_EOK)
+    {
+        g_mag_drdy_min_ticks = g_mag_tick_hz / 200u;
+        (void)rt_pin_irq_enable(MAG_DATA_READY_PIN, PIN_IRQ_ENABLE);
+    }
     g_mag_ready = 1u;
     return RT_EOK;
 
@@ -2286,15 +2315,17 @@ static rt_err_t mag_control(rt_device_t dev, int cmd, void *args)
     switch (cmd)
     {
     case MAG_CTRL_READ_COMPENSATED:
+    case MAG_CTRL_READ_TIMED:
     {
         struct bmm350_mag_temp_data value;
-        struct magnetometer_compensated *out = args;
         uint8_t ready;
         int result;
-        if (!out)
+        if (!args)
         {
             return -RT_EINVAL;
         }
+        struct magnetometer_timed *timed = cmd == MAG_CTRL_READ_TIMED ? args : RT_NULL;
+        struct magnetometer_compensated *out = timed != RT_NULL ? &timed->value : args;
         if (!g_mag_ready || !g_mag_opened)
         {
             return -RT_EIO;
@@ -2314,10 +2345,37 @@ static rt_err_t mag_control(rt_device_t dev, int cmd, void *args)
             rt_mutex_release(&g_mag_lock);
             return -RT_EEMPTY;
         }
+        /* INT_STATUS clears the latch. An edge can arrive between the poll
+         * and that read. Snapshot after it, and keep a newly asserted edge
+         * for the next conversion rather than attaching it to this result. */
+        const rt_base_t level = rt_hw_interrupt_disable();
+        const bool latch_cleared = rt_pin_read(MAG_DATA_READY_PIN) != PIN_HIGH;
+        const uint32_t capture_raw = g_mag_drdy_tick;
+        const uint32_t capture_sequence = g_mag_drdy_sequence;
+        rt_hw_interrupt_enable(level);
         if (!result)
         {
             result = bmm350_get_compensated_mag_xyz_temp_data(&value, &g_bmm);
         }
+        if (timed != RT_NULL)
+        {
+            timed->capture_tick = 0u;
+            uint64_t now_ticks;
+            if (!result && latch_cleared && capture_sequence != g_mag_drdy_consumed &&
+                timebase_now(&now_ticks) == 0 && capture_sequence == g_mag_drdy_sequence)
+            {
+                const uint32_t age = (uint32_t)now_ticks - capture_raw;
+                if (age < g_mag_tick_hz / 125u && now_ticks >= age)
+                    timed->capture_tick = now_ticks - age;
+            }
+#if defined(FLIGHT_M3_COST_PROBE)
+            if (!result)
+                ++bmm350_capture_probe[timed->capture_tick != 0u ? 3u :
+                                       latch_cleared ? 2u : 1u];
+#endif
+        }
+        if (latch_cleared)
+            g_mag_drdy_consumed = capture_sequence;
         if (!result)
         {
             g_mag_stats.samples++;

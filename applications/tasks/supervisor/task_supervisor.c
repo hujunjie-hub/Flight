@@ -7,12 +7,19 @@
 #include "device_adapter/actuator_device.h"
 #include "drv_wdt.h"
 
+#if defined(FLIGHT_M3_COST_PROBE)
+volatile uint32_t supervisor_probe[4]; /* audits, feeds, first missed owner + 1, time in ms */
+#endif
+
 static void task_supervisor_step(void)
 {
     if (!runtime_running())
     {
         return;
     }
+#if defined(FLIGHT_M3_COST_PROBE)
+    ++supervisor_probe[0];
+#endif
     for (RuntimeOwner owner = RUNTIME_OWNER_SENSOR; owner < RUNTIME_OWNER_COUNT; ++owner)
     {
         const uint64_t last = runtime_data_get_heartbeat(owner);
@@ -25,12 +32,19 @@ static void task_supervisor_step(void)
             runtime_stats.last_error = STATUS_DEADLINE_MISSED;
             if (runtime_stats.deadline_misses == 1u)
             {
+#if defined(FLIGHT_M3_COST_PROBE)
+                supervisor_probe[2] = (uint32_t)owner + 1u;
+                supervisor_probe[3] = (uint32_t)(now / 1000u);
+#endif
                 runtime_data_record_event(SOURCE_PLATFORM, 0, 6, 3, now);
             }
             return;
         }
     }
     watchdog_keepalive();
+#if defined(FLIGHT_M3_COST_PROBE)
+    ++supervisor_probe[1];
+#endif
 }
 
 static uint8_t task_supervisor_stack[2048] __attribute__((aligned(8)));

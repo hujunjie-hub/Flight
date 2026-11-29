@@ -15,8 +15,13 @@ probe = " -DFLIGHT_M3_COST_PROBE" if os.environ.get("FLIGHT_M3_COST_PROBE") else
 budget = os.environ.get("FLIGHT_M3_REPLAY_BUDGET_US")
 if budget:
     probe += " -DFLIGHT_M3_REPLAY_BUDGET_US=%su" % budget
-if os.environ.get("FLIGHT_MAG_AIDING_UNCALIBRATED"):
+bench_all_aiding = os.environ.get("FLIGHT_M3_BENCH_ALL_AIDING") == "1"
+if bench_all_aiding or os.environ.get("FLIGHT_MAG_AIDING_UNCALIBRATED"):
+    if not GetDepend(['SOC_STM32H723ZG', 'BSP_USING_FLIGHT_DRIVERS']) or GetDepend('FLIGHT_SIM_LINK'):
+        raise RuntimeError("Uncalibrated magnetic aiding requires the physical H723 bench")
     probe += " -DFLIGHT_MAG_AIDING_UNCALIBRATED"
+if bench_all_aiding:
+    probe += " -DFLIGHT_M3_BENCH_ALL_AIDING"
 group.extend(DefineGroup('FlightApplication', tasks + Glob('runtime/*.c'),
     depend=['FLIGHT_RUNTIME_ENABLE'], CPPPATH=paths,
     LOCAL_CFLAGS=' -std=c99 -fno-short-enums' + probe))
