@@ -5,6 +5,7 @@
 #include "task_config.h"
 #include "runtime_internal.h"
 #include "device_adapter/actuator_device.h"
+#include "output_guard/actuator_guard.h"
 #include "drv_wdt.h"
 
 #if defined(FLIGHT_M3_COST_PROBE)
@@ -15,6 +16,22 @@ static void task_supervisor_step(void)
 {
     if (!runtime_running())
     {
+        return;
+    }
+
+    /* The actuator task handles this latch at 1 ms. This independent
+     * supervisor path covers an actuator-task exit itself. Stop feeding IWDG
+     * after fail-closed so the platform resets rather than running degraded. */
+    if (task_manager_unexpected_exit())
+    {
+        const Status guard_status = actuator_stop();
+        const Status inhibit_status = actuator_device_inhibit_checked();
+
+        runtime_stats.deadline_misses++;
+        runtime_stats.last_error = guard_status != STATUS_OK ? guard_status :
+            (inhibit_status != STATUS_OK ? inhibit_status : STATUS_DEADLINE_MISSED);
+        runtime_data_record_event(SOURCE_PLATFORM, 0u, 6u, 3u, runtime_now_us());
+        runtime_request_stop();
         return;
     }
 #if defined(FLIGHT_M3_COST_PROBE)

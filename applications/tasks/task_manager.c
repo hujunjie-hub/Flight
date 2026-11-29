@@ -50,6 +50,7 @@ static volatile unsigned g_cleanup_count;
 static volatile uint8_t g_cleanup_sem_ready;
 static volatile uint8_t g_stop_in_progress;
 static volatile uint8_t g_manager_state;
+static volatile uint8_t g_unexpected_exit;
 
 static int task_manager_begin_start(void)
 {
@@ -61,6 +62,7 @@ static int task_manager_begin_start(void)
     if (ready)
     {
         g_manager_state = TASK_MANAGER_STARTING;
+        g_unexpected_exit = 0u;
     }
     rt_hw_interrupt_enable(level);
     return ready;
@@ -119,6 +121,14 @@ static void task_thread_cleanup(struct rt_thread *thread)
         {
             if (g_thread_initialized[i] && !g_thread_cleanup_done[i])
             {
+                /* A started task disappearing while the manager and Runtime
+                 * are RUNNING is a fault, not a normal join acknowledgement.
+                 * The output owner/supervisor consume this latch in task context. */
+                if (g_manager_state == TASK_MANAGER_RUNNING &&
+                    g_thread_started[i] && runtime_running())
+                {
+                    g_unexpected_exit = 1u;
+                }
                 g_thread_cleanup_done[i] = 1u;
                 ++g_cleanup_count;
                 if (g_cleanup_sem_ready)
@@ -130,6 +140,16 @@ static void task_thread_cleanup(struct rt_thread *thread)
         }
     }
     rt_exit_critical();
+}
+
+int task_manager_unexpected_exit(void)
+{
+    int unexpected;
+    rt_base_t level = rt_hw_interrupt_disable();
+
+    unexpected = g_unexpected_exit != 0u;
+    rt_hw_interrupt_enable(level);
+    return unexpected;
 }
 
 int task_manager_can_start(void)
@@ -278,6 +298,7 @@ cleanup_complete:
     g_cleanup_sem_ready = 0u;
 
     level = rt_hw_interrupt_disable();
+    g_unexpected_exit = 0u;
     g_manager_state = TASK_MANAGER_STOPPED;
     g_stop_in_progress = 0u;
     rt_hw_interrupt_enable(level);

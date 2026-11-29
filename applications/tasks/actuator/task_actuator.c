@@ -6,6 +6,7 @@
 #include "runtime_internal.h"
 #include "messages/message_ids.h"
 #include "output_guard/actuator_guard.h"
+#include "device_adapter/actuator_device.h"
 
 static void task_actuator_record_error(Status status)
 {
@@ -18,6 +19,19 @@ static void task_actuator_record_error(Status status)
 
 static void task_actuator_step(void)
 {
+    if (task_manager_unexpected_exit())
+    {
+        const Status guard_status = actuator_stop();
+        const Status inhibit_status = actuator_device_inhibit_checked();
+
+        runtime_stats.deadline_misses++;
+        runtime_stats.last_error = guard_status != STATUS_OK ? guard_status :
+            (inhibit_status != STATUS_OK ? inhibit_status : STATUS_DEADLINE_MISSED);
+        runtime_data_record_event(SOURCE_PLATFORM, 0u, 6u, 3u, runtime_now_us());
+        runtime_request_stop();
+        return;
+    }
+
     ActuatorDemand demand;
     ActuatorStatus status = {0};
     ActuatorCapability capability = {0};

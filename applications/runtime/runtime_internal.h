@@ -113,6 +113,7 @@ void runtime_request_stop(void);
 Status runtime_shutdown(void);
 int runtime_running(void);
 int task_manager_can_start(void);
+int task_manager_unexpected_exit(void);
 Status task_manager_stop(void);
 Status task_sensor_prepare(const sensor_imu_config_t *imu,
                            const ProductEstimatorConfigPayload *estimator,

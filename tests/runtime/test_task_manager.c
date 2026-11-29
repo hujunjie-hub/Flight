@@ -291,11 +291,29 @@ static void test_normal_stop_and_restart(void)
     assert(cleanup_calls == EXPECTED_TASK_COUNT && detach_calls == 0u);
     assert(cleanup_sem_detaches == 1u && task_manager_can_start());
     assert(runtime_data.imu_event.initialized && runtime_data.plan_event.initialized);
+    assert(!task_manager_unexpected_exit());
 
     assert(runtime_start() == RT_EOK);
     runtime_request_stop();
     assert(task_manager_stop() == STATUS_OK);
     assert(cleanup_calls == EXPECTED_TASK_COUNT && task_manager_can_start());
+}
+
+static void test_unexpected_task_exit_latches_fault_until_shutdown(void)
+{
+    assert(runtime_start() == RT_EOK);
+    assert(!task_manager_unexpected_exit());
+
+    /* Simulate the RT-Thread cleanup callback for a started owner while the
+     * Runtime is still RUNNING. The manager must distinguish this from join. */
+    assert(threads[0] && threads[0]->started && threads[0]->cleanup);
+    threads[0]->cleanup(threads[0]);
+    assert(task_manager_unexpected_exit());
+
+    runtime_request_stop();
+    assert(task_manager_stop() == STATUS_OK);
+    assert(!task_manager_unexpected_exit());
+    assert(task_manager_can_start());
 }
 
 static void test_partial_start_rollback(void)
@@ -459,6 +477,7 @@ static void test_cleanup_ack_is_per_thread_and_idempotent(void)
 int main(void)
 {
     test_normal_stop_and_restart();
+    test_unexpected_task_exit_latches_fault_until_shutdown();
     test_reentrant_start_is_rejected();
     test_concurrent_stop_is_serialized();
     test_partial_start_rollback();
