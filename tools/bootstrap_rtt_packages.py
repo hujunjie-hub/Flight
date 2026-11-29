@@ -40,7 +40,10 @@ sconscript = os.path.join(source_path, 'SConscript')
 if not os.path.isfile(sconscript):
     raise RuntimeError('Locked HAL SDK package source is missing: ' + source_path)
 
-variant_dir = os.path.join('..', '..', 'packages', package_name)
+# Keep generated objects outside both the locked source checkout and
+# the bridge SConscript directory; using packages/<name> here aliases the
+# bridge itself and recursively re-enters this file under SCons variant mode.
+variant_dir = os.path.join(bsp_root, 'build', 'packages', package_name)
 result = SConscript(sconscript, variant_dir=variant_dir, duplicate=0)
 objs = []
 if isinstance(result, list):
