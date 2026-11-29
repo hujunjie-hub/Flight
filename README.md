@@ -16,6 +16,7 @@ Flight 是面向多旋翼自主飞行的嵌入式飞控工程。当前唯一实�
 | 子系统 | 当前产品配置 | 当前边界 |
 |---|---|---|
 | 主控与系统 | STM32H723ZGT6，单核 Cortex-M7；RT-Thread 5.3.0 | GNU Arm Release 配置；目标板资源、时序和长期稳定性仍需实测 |
+| 公共契约 | Schema 6.0；Product / Port Revision 0x00010906 | 公共 ABI 与消息布局以 02 号规范及其验证锁为准 |
 | 导航估计（M3） | 可插拔 EstimatorPort；QUAD_X4 绑定 KF-GINS_QUAD，21 维核心 + 1 维气压偏置扩展 | 导航软件链路已集成；目标板精度、漂移和资源指标未完成验收 |
 | 传感器 | ADIS16505-2、UM982、BMP585、BMM350 | UM982 为必装器件；BMM350 驱动存在，但当前关闭 MAG aiding |
 | 控制（M6） | 50 Hz LTI-MPC 外环；IMU 事件驱动的 SO(3) 姿态、Rate PID 快环；X4 控制分配 | 机体模型、推力映射、WCET 和闭环性能仍需实测 |
@@ -45,7 +46,7 @@ Flight 是面向多旋翼自主飞行的嵌入式飞控工程。当前唯一实�
 | 模块 | 核心职责 | 唯一拥有或发布 |
 |---|---|---|
 | **M1 Communication** | RC、地面站、数传和 Companion 接入；协议解析、来源/序号/时效检查 | OperationRequest、OperatorInput、LinkStatus |
-| **M2 Sensor Management** | 消费驱动样本；单位/坐标转换、安装外参、校准、滤波、时间修正和样本质量评估 | SensorMeasurement、SampleQuality、SourceHealthEvidence |
+| **M2 Sensor Management** | 消费驱动样本；单位/坐标转换、安装外参、校准、滤波、时间修正和样本质量评估 | SensorSample、SampleQuality、SourceHealthEvidence |
 | **M3 INS / Estimator** | 惯导传播、异步观测融合、观测门控、延迟观测回放 | NavigationSnapshot、NavigationCapability、EstimatorHealth |
 | **M4 FMS / Vehicle Management** | 任务生命周期、飞行阶段、模式、Authority、Home、Geofence、PreArm 和 Failsafe | MissionStatus、VehicleDirective、SafetyEnvelope、ActuationPermit |
 | **M5 Guidance** | 消费 M4 授权任务；生成手动/自动运动参考、航点轨迹和可行性结果 | MotionReference、PilotControlReference、GuidanceFeasibility |
