@@ -4,7 +4,7 @@ QUAD_X4，Schema 6.0 / Port 0x00010906。
 
 本轮按用户授权完成固件侧运行接入，采用“暂用现有参数，缺失项禁止解锁”。`applications/main.c` 调用 `runtime_start()`，不再只有空循环；`.config` / `rtconfig.h` 已启用运行期及M2～M6依赖。M7固定BENCH_INHIBIT，能力中的物理可用电机mask为0，既不自动解锁，也不向DShot提交占空比或油门帧。Host的SIM策略只在`FLIGHT_HOST_TEST`下编译，H723拒绝该策略。
 
-各任务在 `applications/tasks/` 的对应子目录实现周期工作和私有工作区。`runtime.c` 管理台架配置装配和模块启停，`runtime_data.c` 管理共享邮箱、快照、事件和心跳。地面站由 `applications/tasks/communication/task_gcs.c` 从应用快照发布状态。M1 提供串口与 MAVLink 封帧，M2 提供传感器接入和标准测量。目录映射见 [工程目录](../../PROJECT_STRUCTURE.md)。
+各任务在 `applications/tasks/` 的对应子目录实现周期工作和私有工作区。运行时按单一职责拆分：`runtime.c` 负责配置装配与生命周期；`runtime_calibration.c` 负责参数存储到传感器校准的应用；`runtime_parameters.c` 负责受 DISARMED 门控的控制器参数更新；`runtime_console.c` 负责诊断和台架命令；`runtime_data.c` 管理邮箱、请求、事件与心跳；`runtime_data_snapshot.c` 提供线程安全的运行时快照 API。地面站入站命令由 `task_gcs.c` 处理，`task_gcs_telemetry.c` 负责独立的出站状态序列化；`task_sensor_metrics.c` 从导航任务中分离慢速传感器质量指标。M1 提供串口与 MAVLink 封帧，M2 提供传感器接入和标准测量。目录映射见 [工程目录](../../PROJECT_STRUCTURE.md)。
 
 ## 构建和观察
 

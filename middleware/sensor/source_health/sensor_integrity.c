@@ -10,6 +10,9 @@
 
 static si_source_t *find_source(si_manager_t *manager, uint32_t source_id) {
     uint32_t i;
+    if (manager == NULL) {
+        return NULL;
+    }
     for (i = 0; i < manager->count; ++i) {
         if (manager->sources[i].registered && (manager->sources[i].source_id == source_id)) {
             return &manager->sources[i];
@@ -20,6 +23,9 @@ static si_source_t *find_source(si_manager_t *manager, uint32_t source_id) {
 
 static const si_source_t *find_source_const(const si_manager_t *manager, uint32_t source_id) {
     uint32_t i;
+    if (manager == NULL) {
+        return NULL;
+    }
     for (i = 0; i < manager->count; ++i) {
         if (manager->sources[i].registered && (manager->sources[i].source_id == source_id)) {
             return &manager->sources[i];
@@ -90,7 +96,11 @@ volatile int32_t si_iso_reason[8];
 
 si_status_t si_set_soft_isolation_allowed(si_manager_t *manager, uint32_t source_id,
                                          bool allowed) {
-    si_source_t *source = find_source(manager, source_id);
+    si_source_t *source;
+    if (manager == NULL) {
+        return SI_ERR_ARGUMENT;
+    }
+    source = find_source(manager, source_id);
     if (source == NULL) {
         return SI_ERR_UNKNOWN_SOURCE;
     }
@@ -345,6 +355,9 @@ bool si_has_redundancy(const si_manager_t *manager, uint32_t source_id) {
 
 si_status_t si_report_m2_result(si_manager_t *manager, uint32_t source_id, si_m2_result_t result,
                                 uint64_t now_us) {
+    if (manager == NULL) {
+        return SI_ERR_ARGUMENT;
+    }
     switch (result) {
     case SI_M2_OK:
         return si_report(manager, source_id, SI_EVIDENCE_SAMPLE_ACCEPTED, now_us);

@@ -121,8 +121,14 @@ static void task_mission_step(void) {
   if(count) input.presence_mask|=FMS_INPUT_HAS_REQUEST;
   if(have_op) input.presence_mask|=FMS_INPUT_HAS_OPERATOR;
   if(input.mission_candidate) input.presence_mask|=FMS_INPUT_HAS_MISSION_CANDIDATE;
-  input.evaluation_time_us=now;
-  runtime_stats.planning_status=fms_policy_update(&input,&fms_output); runtime_stats.planning_updates++;
+  input.evaluation_time_us = now;
+
+  /* FMS output is a persistent workspace to keep the large aggregate off the
+   * mission thread stack. Clear it before every call so a failed policy update
+   * cannot leak the previous cycle's directive, permit or authority snapshot. */
+  memset(&fms_output, 0, sizeof(fms_output));
+  runtime_stats.planning_status = fms_policy_update(&input, &fms_output);
+  runtime_stats.planning_updates++;
   /* Revoke/renew directly before doing any more planning work. */
   if (runtime_stats.planning_status == STATUS_OK)
   {
@@ -148,20 +154,25 @@ static void task_mission_step(void) {
       &fms_output, runtime_now_us(), runtime_stats.planning_status == STATUS_OK);
   if(!runtime_stats.planning_status && next_origin) {
     EstimatorResetRequest reset;
-    if(!fms_authorize_origin_reset(&origin,next_origin,&reset)) {
+    if (!fms_authorize_origin_reset(&origin,next_origin,&reset)) {
+      int reset_queued = 0;
       if (runtime_data_lock(RT_WAITING_FOREVER))
       {
         if (!runtime_data.have_origin_reset)
         {
           runtime_data.origin_reset = reset;
           runtime_data.have_origin_reset = 1u;
+          reset_queued = 1;
         }
         runtime_data_unlock();
-        (void)rt_sem_release(&runtime_data.imu_event);
       }
       else
       {
         runtime_stats.last_error = STATUS_NOT_READY;
+      }
+      if (reset_queued)
+      {
+        (void)rt_sem_release(&runtime_data.imu_event);
       }
     }
   }

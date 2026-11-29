@@ -110,7 +110,11 @@ void runtime_shutdown(void);
 int runtime_running(void);
 int task_manager_can_start(void);
 Status task_manager_stop(void);
-void task_sensor_prepare(const sensor_imu_config_t *imu, const ProductEstimatorConfigPayload *estimator,
-                             const ClockInstant *clock);
+Status task_sensor_prepare(const sensor_imu_config_t *imu,
+                           const ProductEstimatorConfigPayload *estimator,
+                           const ClockInstant *clock);
+Status runtime_calibration_init(sensor_imu_config_t *imu);
+Status runtime_parameters_init(const ProductControllerConfigPayload *defaults);
+bool runtime_calibration_mag_ready(void);
 
 #endif

@@ -1,7 +1,7 @@
 import os
 import sys
 import rtconfig
-from tools.check_rtt_package_tree import missing_generated_metadata
+from build_support.check_rtt_package_tree import missing_generated_metadata
 
 RTT_ROOT = os.getenv('RTT_ROOT') or 'rt-thread'
 
