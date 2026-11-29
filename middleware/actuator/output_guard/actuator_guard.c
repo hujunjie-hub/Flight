@@ -20,6 +20,13 @@ static struct {
   float pending_thrust[4];
 } a;
 static ActuatorDriver io;
+#ifdef FLIGHT_HOST_TEST
+static void (*g_before_commit_hook)(void);
+void actuator_guard_test_set_before_commit_hook(void (*hook)(void))
+{
+  g_before_commit_hook = hook;
+}
+#endif
 /* Ground stop transaction. `latched` survives until actuator_init(): once the
  * ramp has confirmed zero thrust the output stays at zero and DISARMED, so a
  * later demand cannot resurrect it without a fresh initialisation. */
@@ -429,6 +436,15 @@ Status actuator_guard_frame_boundary(uint64_t now) {
     applied[m]=clip(x,lo,hi); if(applied[m]!=x) limits|=1u<<m;
     commands[c->motor_to_timer_channel[m]-1]=thrust_to_code(m,applied[m]);
   }
+#ifdef FLIGHT_HOST_TEST
+  /* Deterministically inject a Stop in the pre-commit preemption window.
+   * This hook is absent from every firmware build. */
+  if(g_before_commit_hook) {
+    void (*hook)(void)=g_before_commit_hook;
+    g_before_commit_hook=0;
+    hook();
+  }
+#endif
   /* Recheck against the clock at submission, since frame preparation can
    * be preempted. Permit revocation and the nonblocking driver call serialize. */
   lock();

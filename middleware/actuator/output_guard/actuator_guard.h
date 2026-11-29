@@ -18,6 +18,10 @@ typedef struct {
   uint32_t (*fault_count)(void);
 } ActuatorDriver;
 Status actuator_guard_set_driver(const ActuatorDriver *driver);
+#ifdef FLIGHT_HOST_TEST
+/* Deterministic pre-commit fault injection for host regression tests only. */
+void actuator_guard_test_set_before_commit_hook(void (*hook)(void));
+#endif
 /* Call at the 400 Hz frame boundary, independently of incoming demands. */
 Status actuator_guard_frame_boundary(uint64_t now_us);
 uint32_t actuator_guard_state(void);
