@@ -1,4 +1,5 @@
 #include "sim/hil_link.h"
+#include <string.h>
 #include "telemetry/sim/hil_serial.h"
 
 enum { HIL_RX_CHUNK = 64, HIL_RX_READ_BUDGET = 4, HIL_TX_CAPACITY = 128 };
