@@ -173,7 +173,7 @@ python tools/check_rtt_package_tree.py
 scons -Q -j8
 ```
 
-`build_support/rtt_package_lock.json` 固定 RT-Thread 5.3.0 所需的 CMSIS-Core、STM32H7 HAL 和 STM32H7 CMSIS 源码提交。Kconfig 中的 `latest` 仅保留为 Env 包索引的版本选择名；SCons 构建前会核对实际 Git SHA 和 origin，禁止无提示漂移。HAL-SDK 源码按 RT-Thread Env 的共享 `libraries/` 布局安装，`packages/` 中只保留生成的 SCons bridge。
+`build_support/rtt_package_lock.json` 固定 RT-Thread 5.3.0 所需的 CMSIS-Core、STM32H7 HAL 和 STM32H7 CMSIS 源码提交，并记录 STM32H723 startup 汇编文件的本地 EABI 属性补丁。Kconfig 中的 `latest` 仅保留为 Env 包索引的版本选择名；SCons 构建前会核对实际 Git SHA、origin 和允许的补丁差异，禁止无提示漂移。HAL-SDK 源码按 RT-Thread Env 的共享 `libraries/` 布局安装，`packages/` 中只保留生成的 SCons bridge。ARM 构建还会检查所有目标文件及最终 ELF 的 32 位枚举属性。
 
 项目当前不启用板载 UTest 注册；自动化 Host 验证由 Runtime 生命周期/资源故障矩阵和 M7 Guard 两组实际测试脚本执行。
 

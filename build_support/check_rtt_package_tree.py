@@ -27,7 +27,7 @@ def installed_package_dirs(root: Path) -> list[Path]:
 
 
 def _git_identity(path: Path):
-    """Return (HEAD, origin URL), or None when this is not a Git checkout."""
+    """Return (HEAD, origin URL, dirty paths), or None when not a Git checkout."""
     try:
         head = subprocess.run(
             ["git", "-C", str(path), "rev-parse", "HEAD"],
