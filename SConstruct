@@ -14,9 +14,8 @@ except ImportError:
     exit(-1)
 
 def bsp_pkg_check():
-    # Do not hard-code `*-latest` package directory names. Exact pinned package
-    # versions use version-specific suffixes; RT-Thread generates these two
-    # entrypoints for the selected package tree.
+    # Validate package revisions before PrepareBuilding loads the root
+    # SConscript, which requires packages/SConscript to exist.
     missing = missing_generated_metadata(os.path.abspath("."))
     if missing:
         print("\n===============================================================================")
@@ -27,7 +26,7 @@ def bsp_pkg_check():
         print("===============================================================================")
         exit(1)
 
-RegisterPreBuildingAction(bsp_pkg_check)
+bsp_pkg_check()
 
 TARGET = 'Flight.' + rtconfig.TARGET_EXT
 
