@@ -3,6 +3,7 @@
 #include "device_adapter/actuator_device.h"
 #include "output_guard/actuator_guard.h"
 #include "ins_interface.h"
+#include "control_interface.h"
 #include "fms_interface.h"
 #include "guidance_update/guidance.h"
 #include "telemetry_link/telemetry_link.h"
