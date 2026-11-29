@@ -5,7 +5,7 @@
 > **规范性：** 本文件是 M4 FMS 状态、权限、Failsafe 和 MAVLink 命令安全的唯一详细来源。所有状态/接口字段以 02 ICD 为准。
 
 
-> **项目落位：** M1 的 RC/GCS/数传任务在 `applications/tasks/communication/`，协议解析在 `middleware/protocol/`，`middleware/communication/` 提供遥测队列和 HIL 链路。M4 公共入口在 `middleware/model/fms/fms_interface.c/.h`，QUAD_X4 实现在 `middleware/model/fms/quad_x4/`。当前编译布局在 `middleware/protocol/mavlink/fcu_mavlink_layout.h`，来源清单在 `wire_generation.json`；其引用的 `spec/contracts/FCU.xml` 和 `tools/generate_fcu_mavlink_layout.py` 已从当前 main 删除，故当前布局可供编译但不可从仓库内原始 Dialect 重新生成。UART/CAN 传输复用 `libraries/HAL_Drivers/` 和 RT-Thread 原生设备类。目录和接入见 03 §0。
+> **项目落位：** M1 的 RC/GCS/数传任务在 `applications/tasks/communication/`，协议解析在 `middleware/protocol/`，`middleware/communication/` 提供遥测队列和 HIL 链路。M4 公共入口在 `middleware/model/fms/fms_interface.c/.h`，QUAD_X4 实现在 `middleware/model/fms/quad_x4/`。当前编译布局在 `middleware/protocol/mavlink/fcu_mavlink_layout.h`，来源清单在 `wire_generation.json`；其引用的 `spec/contracts/FCU.xml` 和 `tools/generate_fcu_mavlink_layout.py` 已从当前 main 删除，故当前布局可供编译但不可从仓库内原始 Dialect 重新生成。HIL 启用时 `task_sim` 独占共用数传 UART，先通过 `telemetry_link_release_radio()` 关闭 M1 数传设备并 detach TX 队列；HIL 退出后关闭 `hil_link` 并恢复 IMU 原生采集源，M1 再通过 `telemetry_link_reclaim_radio()` 重新建立数传设备和队列。UART/CAN 传输复用 `libraries/HAL_Drivers/` 和 RT-Thread 原生设备类。目录和接入见 03 §0。
 
 ## 1. M1 IO & COMMUNICATION
 
