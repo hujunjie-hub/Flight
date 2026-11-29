@@ -31,6 +31,7 @@ static int nested_start_result;
 static unsigned reenter_stop;
 static Status nested_stop_result;
 static unsigned cancel_start_after_init;
+static unsigned cancel_during_thread_init_at;
 
 int runtime_start(void);
 
@@ -238,6 +239,11 @@ rt_err_t rt_thread_init(struct rt_thread *thread, const char *name,
     thread->name = name;
     thread->initialized = 1;
     threads[thread_count++] = thread;
+    if (cancel_during_thread_init_at &&
+        thread_count == cancel_during_thread_init_at)
+    {
+        cancel_start_after_init = 1u;
+    }
     return RT_EOK;
 }
 
@@ -369,6 +375,22 @@ static void test_stop_request_during_initialization_rolls_back(void)
     assert(task_manager_stop() == STATUS_OK);
 }
 
+static void test_stop_request_during_thread_initialization_stops_acquisition(void)
+{
+    cancel_start_after_init = 0u;
+    cancel_during_thread_init_at = 2u;
+
+    assert(runtime_start() != RT_EOK);
+    assert(thread_count == 2u);
+    assert(startup_calls == 0u);
+    assert(detach_calls == 2u && cleanup_calls == 2u);
+    assert(cleanup_sem_detaches == 1u);
+    assert(task_manager_can_start());
+
+    cancel_during_thread_init_at = 0u;
+    cancel_start_after_init = 0u;
+}
+
 static void test_reentrant_start_is_rejected(void)
 {
     reenter_start = 1u;
@@ -437,6 +459,7 @@ int main(void)
     test_concurrent_stop_is_serialized();
     test_partial_start_rollback();
     test_stop_request_during_initialization_rolls_back();
+    test_stop_request_during_thread_initialization_stops_acquisition();
     test_timeout_retains_resources_then_retries();
     test_owner_cannot_join_itself();
     test_detach_failure_is_retryable();

@@ -335,7 +335,6 @@ int runtime_start(void)
     {
         return task_manager_rollback_start(result);
     }
-
     memset(g_thread_initialized, 0, sizeof(g_thread_initialized));
     memset(g_thread_started, 0, sizeof(g_thread_started));
     memset(g_thread_detach_requested, 0, sizeof(g_thread_detach_requested));
@@ -344,9 +343,20 @@ int runtime_start(void)
     g_cleanup_count = 0u;
     g_cleanup_sem_ready = 1u;
 
+    if (runtime_start_cancelled())
+    {
+        return task_manager_rollback_start(-RT_EBUSY);
+    }
+
     for (i = 0; i < TASK_COUNT; ++i)
     {
         const TaskDescriptor *task = g_tasks[i];
+
+        if (runtime_start_cancelled())
+        {
+            return task_manager_rollback_start(-RT_EBUSY);
+        }
+
         result = rt_thread_init(&g_threads[i], task->name, task->entry, 0, task->stack,
                                 task->stack_size, task->priority, 1);
         if (result != RT_EOK)
@@ -357,6 +367,13 @@ int runtime_start(void)
         g_threads[i].cleanup = task_thread_cleanup;
         g_thread_initialized[i] = 1u;
         ++g_initialized_count;
+
+        /* A stop request may arrive while the RTOS initializes a static TCB.
+         * Stop acquiring more thread objects and roll back the exact prefix. */
+        if (runtime_start_cancelled())
+        {
+            return task_manager_rollback_start(-RT_EBUSY);
+        }
     }
 
     if (runtime_start_cancelled())
