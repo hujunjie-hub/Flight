@@ -122,7 +122,13 @@ Status sensor_imu_stop(void)
 
     if (imu)
     {
-        (void)rt_device_set_rx_indicate(imu, RT_NULL);
+        /* Do not close a device while it may still own our RX callback.
+         * The callback target is static, but retaining the handle makes the
+         * unregister/close sequence retryable and keeps ownership explicit. */
+        if (rt_device_set_rx_indicate(imu, RT_NULL) != RT_EOK)
+        {
+            return STATUS_NOT_READY;
+        }
         if (rt_device_close(imu) != RT_EOK)
         {
             return STATUS_NOT_READY;
