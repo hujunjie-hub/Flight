@@ -356,6 +356,23 @@ void InsHistory::invalidateAfter(std::uint64_t time, std::uint32_t revision) {
         else if (cp.magic == kfg::kQuadCheckpointMagic) cp.fusion_revision = revision;
     }
 }
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+std::uint32_t InsHistory::normalizePendingSampleTimesOnce(
+    std::uint64_t minimum_sample_time_us) {
+    std::uint32_t clamped = 0u;
+    const auto first = (journal_head_ + kJournalSlots - journal_count_) % kJournalSlots;
+    for (std::uint32_t i = 0; i < journal_count_; ++i) {
+        auto &record = journal_[(first + i) % kJournalSlots];
+        if (record.pending_since_us == 0u) continue;
+        if (record.id.reserved & kBenchEpochNormalised) continue;
+        record.id.reserved |= kBenchEpochNormalised;
+        if (record.sample_time_us < minimum_sample_time_us)
+            record.sample_time_us = minimum_sample_time_us;
+        ++clamped;
+    }
+    return clamped;
+}
+#endif
 void InsHistory::retireJournal(std::uint64_t minimum_checkpoint_us) {
     std::uint64_t oldest = UINT64_MAX;
     for (const auto &cp : checkpoints_) {

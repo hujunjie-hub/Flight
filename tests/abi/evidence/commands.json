@@ -1,6 +1,6 @@
 {
   "baseline": "V1.9.1-GLOBAL-AUDIT-R3",
-  "generated_at_utc": "2026-11-29T04:08:52Z",
+  "generated_at_utc": "2026-11-29T06:41:26Z",
   "commands": [
     {
       "label": "compile arm c11",
@@ -17,22 +17,22 @@
         "-fno-short-enums",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-ptyaq_5j/abi_probe.c",
+        "<TMP>/flight-abi-h370635w/abi_probe.c",
         "-o",
-        "<TMP>/flight-abi-ptyaq_5j/arm_c11.o"
+        "<TMP>/flight-abi-h370635w/arm_c11.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 105
+      "duration_ms": 98
     },
     {
       "label": "objcopy .rodata",
       "command": [
         "<TOOLCHAIN>/arm-none-eabi-objcopy.exe",
         "--dump-section",
-        ".rodata=<TMP>/tmp7dha4upx.bin",
-        "<TMP>/flight-abi-ptyaq_5j/arm_c11.o"
+        ".rodata=<TMP>/tmpfmb1e78k.bin",
+        "<TMP>/flight-abi-h370635w/arm_c11.o"
       ],
       "returncode": 0,
       "stdout": "",
@@ -56,22 +56,22 @@
         "-fno-short-enums",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-ptyaq_5j/abi_probe.c",
+        "<TMP>/flight-abi-h370635w/abi_probe.c",
         "-o",
-        "<TMP>/flight-abi-ptyaq_5j/arm_cpp14.o"
+        "<TMP>/flight-abi-h370635w/arm_cpp14.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 165
+      "duration_ms": 117
     },
     {
       "label": "objcopy .rodata",
       "command": [
         "<TOOLCHAIN>/arm-none-eabi-objcopy.exe",
         "--dump-section",
-        ".rodata=<TMP>/tmp29p6yxqi.bin",
-        "<TMP>/flight-abi-ptyaq_5j/arm_cpp14.o"
+        ".rodata=<TMP>/tmpogcmpz1q.bin",
+        "<TMP>/flight-abi-h370635w/arm_cpp14.o"
       ],
       "returncode": 0,
       "stdout": "",
@@ -88,22 +88,22 @@
         "-Werror",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-ptyaq_5j/abi_probe.c",
+        "<TMP>/flight-abi-h370635w/abi_probe.c",
         "-o",
-        "<TMP>/flight-abi-ptyaq_5j/host_c11.o"
+        "<TMP>/flight-abi-h370635w/host_c11.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 89
+      "duration_ms": 92
     },
     {
       "label": "objcopy .rdata",
       "command": [
         "<TOOLCHAIN>/objcopy.exe",
         "--dump-section",
-        ".rdata=<TMP>/tmp0_odfmo8.bin",
-        "<TMP>/flight-abi-ptyaq_5j/host_c11.o"
+        ".rdata=<TMP>/tmpj_s25g44.bin",
+        "<TMP>/flight-abi-h370635w/host_c11.o"
       ],
       "returncode": 0,
       "stdout": "",
@@ -122,22 +122,22 @@
         "-Werror",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-ptyaq_5j/abi_probe.c",
+        "<TMP>/flight-abi-h370635w/abi_probe.c",
         "-o",
-        "<TMP>/flight-abi-ptyaq_5j/host_cpp14.o"
+        "<TMP>/flight-abi-h370635w/host_cpp14.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 91
+      "duration_ms": 100
     },
     {
       "label": "objcopy .rdata",
       "command": [
         "<TOOLCHAIN>/objcopy.exe",
         "--dump-section",
-        ".rdata=<TMP>/tmpqb55c4gd.bin",
-        "<TMP>/flight-abi-ptyaq_5j/host_cpp14.o"
+        ".rdata=<TMP>/tmp8x7tkxfe.bin",
+        "<TMP>/flight-abi-h370635w/host_cpp14.o"
       ],
       "returncode": 0,
       "stdout": "",
@@ -159,22 +159,22 @@
         "-fno-short-enums",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-dsqwqz_r/abi_probe.c",
+        "<TMP>/flight-abi-bszwnlx8/abi_probe.c",
         "-o",
-        "<TMP>/flight-abi-dsqwqz_r/arm_c11.o"
+        "<TMP>/flight-abi-bszwnlx8/arm_c11.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 96
+      "duration_ms": 98
     },
     {
       "label": "objcopy .rodata",
       "command": [
         "<TOOLCHAIN>/arm-none-eabi-objcopy.exe",
         "--dump-section",
-        ".rodata=<TMP>/tmprsx3e0rr.bin",
-        "<TMP>/flight-abi-dsqwqz_r/arm_c11.o"
+        ".rodata=<TMP>/tmpbv1hhkcx.bin",
+        "<TMP>/flight-abi-bszwnlx8/arm_c11.o"
       ],
       "returncode": 0,
       "stdout": "",
@@ -198,22 +198,22 @@
         "-fno-short-enums",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-dsqwqz_r/abi_probe.c",
+        "<TMP>/flight-abi-bszwnlx8/abi_probe.c",
         "-o",
-        "<TMP>/flight-abi-dsqwqz_r/arm_cpp14.o"
+        "<TMP>/flight-abi-bszwnlx8/arm_cpp14.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 105
+      "duration_ms": 109
     },
     {
       "label": "objcopy .rodata",
       "command": [
         "<TOOLCHAIN>/arm-none-eabi-objcopy.exe",
         "--dump-section",
-        ".rodata=<TMP>/tmpum7kcpdf.bin",
-        "<TMP>/flight-abi-dsqwqz_r/arm_cpp14.o"
+        ".rodata=<TMP>/tmpav2l_x4c.bin",
+        "<TMP>/flight-abi-bszwnlx8/arm_cpp14.o"
       ],
       "returncode": 0,
       "stdout": "",
@@ -230,22 +230,22 @@
         "-Werror",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-dsqwqz_r/abi_probe.c",
+        "<TMP>/flight-abi-bszwnlx8/abi_probe.c",
         "-o",
-        "<TMP>/flight-abi-dsqwqz_r/host_c11.o"
+        "<TMP>/flight-abi-bszwnlx8/host_c11.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 88
+      "duration_ms": 92
     },
     {
       "label": "objcopy .rdata",
       "command": [
         "<TOOLCHAIN>/objcopy.exe",
         "--dump-section",
-        ".rdata=<TMP>/tmpp7g1n7ga.bin",
-        "<TMP>/flight-abi-dsqwqz_r/host_c11.o"
+        ".rdata=<TMP>/tmpqe1nnun_.bin",
+        "<TMP>/flight-abi-bszwnlx8/host_c11.o"
       ],
       "returncode": 0,
       "stdout": "",
@@ -264,22 +264,22 @@
         "-Werror",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-dsqwqz_r/abi_probe.c",
+        "<TMP>/flight-abi-bszwnlx8/abi_probe.c",
         "-o",
-        "<TMP>/flight-abi-dsqwqz_r/host_cpp14.o"
+        "<TMP>/flight-abi-bszwnlx8/host_cpp14.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 95
+      "duration_ms": 97
     },
     {
       "label": "objcopy .rdata",
       "command": [
         "<TOOLCHAIN>/objcopy.exe",
         "--dump-section",
-        ".rdata=<TMP>/tmpc6w3_qfb.bin",
-        "<TMP>/flight-abi-dsqwqz_r/host_cpp14.o"
+        ".rdata=<TMP>/tmpyslzqw_3.bin",
+        "<TMP>/flight-abi-bszwnlx8/host_cpp14.o"
       ],
       "returncode": 0,
       "stdout": "",
@@ -301,14 +301,14 @@
         "-fno-short-enums",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-sc-7v728neg/sc_contract_version.c",
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_contract_version.c",
         "-o",
-        "<TMP>/flight-abi-sc-7v728neg/sc_contract_version.o"
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_contract_version.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 90
+      "duration_ms": 97
     },
     {
       "label": "self-contained contract_version.h host-c++14",
@@ -322,14 +322,14 @@
         "-Werror",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-sc-7v728neg/sc_contract_version.c",
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_contract_version.c",
         "-o",
-        "<TMP>/flight-abi-sc-7v728neg/sc_contract_version.o"
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_contract_version.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 73
+      "duration_ms": 85
     },
     {
       "label": "self-contained common_base.h arm-c99",
@@ -346,14 +346,14 @@
         "-fno-short-enums",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-sc-7v728neg/sc_common_base.c",
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_common_base.c",
         "-o",
-        "<TMP>/flight-abi-sc-7v728neg/sc_common_base.o"
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_common_base.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 82
+      "duration_ms": 90
     },
     {
       "label": "self-contained common_base.h host-c++14",
@@ -367,14 +367,14 @@
         "-Werror",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-sc-7v728neg/sc_common_base.c",
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_common_base.c",
         "-o",
-        "<TMP>/flight-abi-sc-7v728neg/sc_common_base.o"
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_common_base.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 92
+      "duration_ms": 86
     },
     {
       "label": "self-contained control_model_types.h arm-c99",
@@ -391,14 +391,14 @@
         "-fno-short-enums",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-sc-7v728neg/sc_control_model_types.c",
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_control_model_types.c",
         "-o",
-        "<TMP>/flight-abi-sc-7v728neg/sc_control_model_types.o"
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_control_model_types.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 87
+      "duration_ms": 93
     },
     {
       "label": "self-contained control_model_types.h host-c++14",
@@ -412,14 +412,14 @@
         "-Werror",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-sc-7v728neg/sc_control_model_types.c",
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_control_model_types.c",
         "-o",
-        "<TMP>/flight-abi-sc-7v728neg/sc_control_model_types.o"
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_control_model_types.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 88
+      "duration_ms": 93
     },
     {
       "label": "self-contained common_messages.h arm-c99",
@@ -436,14 +436,14 @@
         "-fno-short-enums",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-sc-7v728neg/sc_common_messages.c",
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_common_messages.c",
         "-o",
-        "<TMP>/flight-abi-sc-7v728neg/sc_common_messages.o"
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_common_messages.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 91
+      "duration_ms": 108
     },
     {
       "label": "self-contained common_messages.h host-c++14",
@@ -457,14 +457,14 @@
         "-Werror",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-sc-7v728neg/sc_common_messages.c",
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_common_messages.c",
         "-o",
-        "<TMP>/flight-abi-sc-7v728neg/sc_common_messages.o"
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_common_messages.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 82
+      "duration_ms": 87
     },
     {
       "label": "self-contained port_types.h arm-c99",
@@ -481,14 +481,14 @@
         "-fno-short-enums",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-sc-7v728neg/sc_port_types.c",
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_port_types.c",
         "-o",
-        "<TMP>/flight-abi-sc-7v728neg/sc_port_types.o"
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_port_types.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 88
+      "duration_ms": 89
     },
     {
       "label": "self-contained port_types.h host-c++14",
@@ -502,14 +502,14 @@
         "-Werror",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-sc-7v728neg/sc_port_types.c",
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_port_types.c",
         "-o",
-        "<TMP>/flight-abi-sc-7v728neg/sc_port_types.o"
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_port_types.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 82
+      "duration_ms": 88
     },
     {
       "label": "self-contained port_api.h arm-c99",
@@ -526,9 +526,9 @@
         "-fno-short-enums",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-sc-7v728neg/sc_port_api.c",
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_port_api.c",
         "-o",
-        "<TMP>/flight-abi-sc-7v728neg/sc_port_api.o"
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_port_api.o"
       ],
       "returncode": 0,
       "stdout": "",
@@ -547,9 +547,9 @@
         "-Werror",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-sc-7v728neg/sc_port_api.c",
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_port_api.c",
         "-o",
-        "<TMP>/flight-abi-sc-7v728neg/sc_port_api.o"
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_port_api.o"
       ],
       "returncode": 0,
       "stdout": "",
@@ -571,14 +571,14 @@
         "-fno-short-enums",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-sc-7v728neg/sc_message_ids.c",
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_message_ids.c",
         "-o",
-        "<TMP>/flight-abi-sc-7v728neg/sc_message_ids.o"
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_message_ids.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 87
+      "duration_ms": 79
     },
     {
       "label": "self-contained message_ids.h host-c++14",
@@ -592,14 +592,14 @@
         "-Werror",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-sc-7v728neg/sc_message_ids.c",
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_message_ids.c",
         "-o",
-        "<TMP>/flight-abi-sc-7v728neg/sc_message_ids.o"
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_message_ids.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 80
+      "duration_ms": 77
     },
     {
       "label": "self-contained product_contract.h arm-c99",
@@ -616,14 +616,14 @@
         "-fno-short-enums",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-sc-7v728neg/sc_product_contract.c",
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_product_contract.c",
         "-o",
-        "<TMP>/flight-abi-sc-7v728neg/sc_product_contract.o"
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_product_contract.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 97
+      "duration_ms": 85
     },
     {
       "label": "self-contained product_contract.h host-c++14",
@@ -637,14 +637,14 @@
         "-Werror",
         "-I<REPO>/middleware/contracts",
         "-c",
-        "<TMP>/flight-abi-sc-7v728neg/sc_product_contract.c",
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_product_contract.c",
         "-o",
-        "<TMP>/flight-abi-sc-7v728neg/sc_product_contract.o"
+        "<TMP>/flight-abi-sc-pm4m2h6i/sc_product_contract.o"
       ],
       "returncode": 0,
       "stdout": "",
       "stderr": "",
-      "duration_ms": 106
+      "duration_ms": 85
     }
   ]
 }

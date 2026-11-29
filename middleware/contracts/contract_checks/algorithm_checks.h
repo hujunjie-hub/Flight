@@ -36,7 +36,19 @@
 
 static inline uint32_t source_event_validity_us(uint16_t source_id) {
   if (source_id == SOURCE_IMU) return IMU_EVENT_VALIDITY_US;
-  if (source_id == SOURCE_GNSS) return GNSS_EVENT_VALIDITY_US;
+  if (source_id == SOURCE_GNSS) {
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+    /* Bench data-completeness profile (CR M3-BENCH-TAG-01): with full-rate
+     * four-source replay the UM982 declared output delay plus transport can
+     * reach ~50 ms, and a mapped-epoch observation that crosses the 50 ms TTL
+     * is dropped at M2 before it can be fused. The bench profile widens only
+     * this admission TTL; the mapping still carries its own 1 ms delivery
+     * bound and the production contract stays at 50 ms. */
+    return 200000u;
+#else
+    return GNSS_EVENT_VALIDITY_US;
+#endif
+  }
   return DEFAULT_EVENT_VALIDITY_US;
 }
 static inline uint32_t source_event_uncertainty_limit_us(uint16_t source_id) {

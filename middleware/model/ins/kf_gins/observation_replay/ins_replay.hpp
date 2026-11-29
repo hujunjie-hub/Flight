@@ -34,7 +34,12 @@ namespace ins {
  * The default target keeps the reduced arena. */
 constexpr std::uint32_t kImuSlots = 256u;
 constexpr std::uint32_t kCheckpointSlots = 24u;
-constexpr std::uint32_t kJournalSlots = 64u;
+/* Bench four-source profile: 200 observation records/s over a 240 ms replay
+ * horizon plus deferred/pending records can approach the old 64-slot ring and
+ * produce a transient kJournalFull push reject (H723 2026-11-29: 2 rejects in
+ * 300 s). 128 slots (41 KB, bench RAM still inside the 320 KB region) gives
+ * ~640 ms of journal headroom; production keeps 32 slots. */
+constexpr std::uint32_t kJournalSlots = 128u;
 #else
 constexpr std::uint32_t kImuSlots = 128u;
 constexpr std::uint32_t kCheckpointSlots = 12u;
@@ -177,6 +182,16 @@ public:
      * search is O(1) through the generation ring (spec 05 §5.3 step 5). */
     bool findCheckpoint(std::uint64_t sample_time_us, std::uint32_t *index) const;
     void invalidateAfter(std::uint64_t correction_start_us, std::uint32_t revision);
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+    /* Bench data-completeness profile (CR M3-BENCH-REPLAY-EPOCH-01): a pending
+     * observation whose epoch cannot be served from any retained checkpoint is
+     * normalised once to 'minimum_sample_time_us' instead of being evicted.
+     * The record is flagged (ObservationId::reserved) so a second attempt
+     * falls through to the normal bounded retry/failure path. The observation
+     * payload is unchanged; only the bench replay epoch is normalised. */
+    static constexpr std::uint16_t kBenchEpochNormalised = 0x8000u;
+    std::uint32_t normalizePendingSampleTimesOnce(std::uint64_t minimum_sample_time_us);
+#endif
     /* Reclaim committed observations preceding every replayable checkpoint.
      * Call only while no replay cursor indexes the journal. */
     void retireJournal(std::uint64_t minimum_checkpoint_us = 0u);

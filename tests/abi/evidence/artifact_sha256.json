@@ -1,12 +1,12 @@
 {
   "baseline": "V1.9.1-GLOBAL-AUDIT-R3",
   "algorithm": "sha256",
-  "generated_at_utc": "2026-11-29T04:08:52Z",
+  "generated_at_utc": "2026-11-29T06:41:26Z",
   "file_count": 22,
   "files": {
     "middleware/contracts/base_types/common_base.h": "b28c37f625060e249254f4140a17668279baa86b9899a87511ee459a17b89102",
     "middleware/contracts/base_types/contract_version.h": "6c1a2aaef949e6b9441a0f4044f2df41352ccc0953b8918abe95db29318b5df5",
-    "middleware/contracts/contract_checks/algorithm_checks.h": "cb70d639161ab8ca8265cd809dac0a1f37d92025642095f510c8ba3b34560608",
+    "middleware/contracts/contract_checks/algorithm_checks.h": "161878e9e885037ea8e169d9600e23384b37e3a43fcd6bc24e7eb74883899fe0",
     "middleware/contracts/messages/common_messages.h": "faac987c7d235e9040a808ee3203d3b248b83220f06c3748e32f7644c9104f27",
     "middleware/contracts/messages/message_ids.h": "a1b04e10d5e8f3a839179e2ab86e56496ea289e33ca704e523cbefd6a35e361a",
     "middleware/contracts/ports/control_model_types.h": "bb36451790060d8b0a7588617f5dc2f18277cf63dbd78edee8cf2e0b847d43f2",
@@ -23,7 +23,7 @@
     "tests/abi/evidence/abi_host.json": "04fbc5b0f24c60629aa4afa2cfb1f310a285d316585d6df0539431a5747c0bff",
     "tests/abi/evidence/abi_probe.c": "1672f043d2f3e9dd182e715a1ecaabce99e420d4616a146d78baf868d30f2d99",
     "tests/abi/evidence/abi_report.md": "36d70112cde7b4680474709149eb9938277b2ac936c153927cd7a5735f86283e",
-    "tests/abi/evidence/commands.json": "9d14694ba565270ffacab1bd92ec198408f3c05c03ec1d5a0c356eb0402b9c18",
+    "tests/abi/evidence/commands.json": "2479443a2b21b0b79bab6e5235408d3b109b57c600fa8d554bd390ebf5a580d1",
     "tests/abi/negative_control.py": "b73eb4e974ebc1ba273848878a94672d18e55cb756bc4661f70419c4a251a650",
     "tests/abi/release_enum_link_baseline.json": "abdea30bc44ba91fde5c7851da9556a3473ee584acebaf75e180f22f47156eb7"
   }

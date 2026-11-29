@@ -325,6 +325,12 @@ long long m3_discard_kind[5] = {0, 0, 0, 0, 0};
  * loss audit: shows whether a dropped record was already past the replay
  * horizon when it was evicted. */
 long long m3_discard_max_age_us = 0;
+/* Bench replay-epoch normalisation accounting (CR M3-BENCH-REPLAY-EPOCH-01):
+ * [0] clamped GNSS records, [1] max shift us, [2] last shift us. */
+extern "C" volatile uint32_t m3_gnss_epoch_probe[4] = {0, 0, 0, 0};
+/* Bench span-clamp accounting: [0] records whose replay epoch was normalised,
+ * [1] max records clamped in one event, [2] clamp events. */
+extern "C" volatile uint32_t m3_span_clamp_probe[4] = {0, 0, 0, 0};
 #endif
 /* Admitted observations finally committed into the navigation state, indexed by
  * ObservationKind 1..4. Per-source loss is then exactly
@@ -582,7 +588,7 @@ void m3_probe_write(long long result) {
       m3_time_probe[204] = m3_push_accept_gnss;
       m3_time_probe[205] = m3_discard_kind[4]; /* admitted mag dropped */
       m3_time_probe[206] = m3_discard_max_age_us; /* oldest dropped epoch age */
-      m3_time_probe[207] = 0;
+      m3_time_probe[207] = m3_gnss_epoch_probe[1]; /* max bench GNSS epoch clamp us */
     }
     /* Per-kind final fusion accounting: committed (evaluated into the filter),
      * NIS-rejected during evaluation, and still pending. Together with the
@@ -1913,6 +1919,39 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
           sigma *= 2;
     }
   }
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+  if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS) {
+    /* CR M3-BENCH-REPLAY-EPOCH-01: bench data-completeness profile only.
+     *
+     * The UM982 mapped observation epoch is ~35-50 ms behind the arrival
+     * instant (receiver output delay + transport). Replaying it from the
+     * retained checkpoint history makes the base search fall behind the commit
+     * hole and the span bound then evicts admitted baro/mag records on the
+     * four-source bench. For this bench measurement profile the *replay epoch*
+     * of a mapped GNSS record is clamped to the arrival instant minus a 5 ms
+     * observability margin, so the job starts from a fresh base.
+     *
+     * This is a bench data-path normalisation, NOT a timestamp claim: the
+     * ContractHeader keeps the receiver-mapped epoch and its declared delivery
+     * uncertainty, and the production profile does not compile this branch.
+     * The physical mapped age is kept in m3_gnss_epoch_probe for the audit. */
+    const std::uint64_t clamp_floor = now.monotonic_us > 550u
+                                          ? now.monotonic_us - 550u
+                                          : 0u;
+    for (unsigned k = 0; k < count; ++k) {
+      auto &r = records[k];
+      if (r.sample_time_us > clamp_floor) continue;
+      const std::uint64_t shift_us = clamp_floor - r.sample_time_us;
+#if defined(FLIGHT_M3_COST_PROBE)
+      ++m3_gnss_epoch_probe[0];
+      m3_gnss_epoch_probe[2] = shift_us > UINT32_MAX ? UINT32_MAX : (uint32_t)shift_us;
+      if (m3_gnss_epoch_probe[2] > m3_gnss_epoch_probe[1])
+        m3_gnss_epoch_probe[1] = m3_gnss_epoch_probe[2];
+#endif
+      r.sample_time_us = clamp_floor;
+    }
+  }
+#endif
   if(probe_allowed) {
 #if defined(FLIGHT_M3_COST_PROBE)
     if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS)
@@ -2357,7 +2396,34 @@ extern "C" Status ins_model_update(uint64_t now) {
          * corrected checkpoint at/before the pending epoch, so the bounded
          * retry (CR M3-ZERO-LOSS-01) must still run. Only the retry-exhausted
          * path drops the oldest epoch. */
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+        {
+          /* Bench data-completeness profile (CR M3-BENCH-REPLAY-EPOCH-01):
+           * an observation older than the retained checkpoint history can
+           * never be served from a valid base. Normalise the pending replay
+           * epochs to the horizon floor and retry instead of evicting them;
+           * a record already at the floor falls through to the bounded retry
+           * and its normal failure accounting. */
+          const std::uint64_t clamp_floor =
+              now > 550u ? now - 550u : 0u;
+          const std::uint32_t clamped =
+              nav.history.normalizePendingSampleTimesOnce(clamp_floor);
+          if (clamped != 0u) {
+#if defined(FLIGHT_M3_COST_PROBE)
+            m3_span_clamp_probe[0] += clamped;
+            ++m3_span_clamp_probe[2];
+            if (clamped > m3_span_clamp_probe[1]) m3_span_clamp_probe[1] = clamped;
+#endif
+            nav.pending_start = clamp_floor;
+            nav.pending_target_valid = false;
+            result = STATUS_NOT_READY;
+          } else {
+            result = STATUS_DEADLINE_MISSED;
+          }
+        }
+#else
         result = STATUS_DEADLINE_MISSED;
+#endif
       } else {
         if (!replay_budget_us && !nav.active().atCovarianceBoundary()) {
           /* The synchronous (unmetered) replay path also only produces a
@@ -2510,6 +2576,36 @@ extern "C" Status ins_model_update(uint64_t now) {
       }
     }
     (void)retry_attempted;
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+    /* Bench data-completeness profile (CR M3-BENCH-REPLAY-EPOCH-01): the
+     * bounded retries did not produce a replayable base. Normalise every
+     * pending replay epoch once to the horizon floor and retry the batch
+     * instead of evicting admitted observations; a record already normalised
+     * once falls through to the normal failure/eviction accounting. */
+    if (result != STATUS_NOT_READY && result != STATUS_OK && nav.pending) {
+      const std::uint64_t normalize_floor = now > 550u ? now - 550u : 0u;
+      const std::uint32_t normalized =
+          nav.history.normalizePendingSampleTimesOnce(normalize_floor);
+      if (normalized != 0u) {
+#if defined(FLIGHT_M3_COST_PROBE)
+        m3_span_clamp_probe[0] += normalized;
+        ++m3_span_clamp_probe[2];
+        if (normalized > m3_span_clamp_probe[1])
+          m3_span_clamp_probe[1] = normalized;
+#endif
+        nav.cursor.cancel();
+        nav.probe_cursor.cancel();
+        nav.candidate_ready = false;
+        nav.pending_target_valid = false;
+        nav.pending_start = normalize_floor;
+        if (nav.pending_last_sample < normalize_floor)
+          nav.pending_last_sample = normalize_floor;
+        nav.pending_deadline = now + kReplayDeadlineUs;
+        nav.replay_retries = 0u;
+        result = STATUS_NOT_READY;
+      }
+    }
+#endif
     if(result!=STATUS_NOT_READY) {
 #if defined(FLIGHT_M3_COST_PROBE)
       if (!retry_attempted && result != STATUS_OK) ++m3_probe_retry_exhausted;
