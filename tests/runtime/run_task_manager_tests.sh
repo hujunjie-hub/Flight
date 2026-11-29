@@ -154,6 +154,7 @@ build_and_run_runtime_startup_fault_matrix() {
     cc -std=c99 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
         -DFLIGHT_SIM_LINK -DFLIGHT_RUNTIME_SHUTDOWN_TEST \
         -I"$ROOT/applications/runtime" \
+        -I"$ROOT/applications/tasks" \
         -I"$ROOT/middleware/communication" \
         -I"$ROOT/middleware/protocol" \
         -I"$ROOT/middleware/contracts" \
