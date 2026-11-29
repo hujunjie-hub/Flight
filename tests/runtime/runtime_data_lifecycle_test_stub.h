@@ -22,4 +22,6 @@ typedef struct { uint32_t unused; } RuntimeStats;
 
 extern RuntimeData runtime_data;
 extern RuntimeStats runtime_stats;
+int runtime_data_init(uint64_t start_us);
+Status runtime_data_deinit(void);
 #endif

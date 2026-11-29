@@ -54,6 +54,12 @@ M2样本原来`valid_until_us=0`，进入M3必被判过期；现从物理样本�
 
 32项固定RAM事件FIFO记录启动门禁、源健康/隔离/恢复、原点重建、FMS权限/状态变化与owner心跳超时；IRQ临界区只保护短复制，UART仅在队列有余量时取走。溢出保留已有事件并累计drop，UART拥塞不影响控制。**该队列不持久化，不满足STORAGE_EVENT_LOG解锁条件；SD/NOR掉电与存储格式验证仍待完成。** ModuleHealth错误字段按Status的int32补码保存，通用遥测reason仍使用正值注册表。
 
+## Runtime Shutdown 资源释放故障矩阵
+
+资源释放失败、真实状态保留、重试顺序和组合测试见
+[tests/runtime/SHUTDOWN_FAULT_MATRIX.md](../../tests/runtime/SHUTDOWN_FAULT_MATRIX.md)。
+该矩阵不修改 M4 授权、M6 推力需求或 M7 输出保护规则。
+
 ## 验证与边界
 
 集成验证清单及产物 Hash 由 `tests/runtime/verify_firmware.py` 写入 `build/firmware_integration/manifest.json`。验证入口如下。

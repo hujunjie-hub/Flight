@@ -74,3 +74,76 @@ build_and_run_runtime_service() {
 }
 
 build_and_run_runtime_service
+
+build_and_run_hil_serial_ownership() {
+    cc -std=c99 -Wall -Wextra -Werror \
+        -I"$ROOT/tests/runtime/stubs" \
+        -I"$ROOT/sensor_device" \
+        "$ROOT/sensor_device/telemetry/sim/hil_serial.c" \
+        "$ROOT/tests/runtime/test_hil_serial_ownership.c" \
+        -o "$BUILD_DIR/hil_serial_ownership"
+    "$BUILD_DIR/hil_serial_ownership"
+}
+build_and_run_hil_serial_ownership
+
+build_and_run_sensor_imu_ownership() {
+    cc -std=c99 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+        -I"$ROOT/tests/runtime/stubs" \
+        -I"$ROOT/middleware/contracts" \
+        -I"$ROOT/middleware/sensor" \
+        -I"$ROOT/sensor_device" \
+        -I"$ROOT/sensor_device/imu" \
+        "$ROOT/middleware/sensor/sample_acquisition/sensor_imu.c" \
+        "$ROOT/tests/runtime/test_sensor_imu_ownership.c" \
+        -Wl,--gc-sections -o "$BUILD_DIR/sensor_imu_ownership"
+    "$BUILD_DIR/sensor_imu_ownership"
+}
+build_and_run_sensor_imu_ownership
+
+build_and_run_actuator_device_ownership() {
+    cc -std=c99 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+        -I"$ROOT/tests/runtime/stubs" \
+        -I"$ROOT/middleware/actuator" \
+        -I"$ROOT/sensor_device/actuator" \
+        -I"$ROOT/middleware/contracts" \
+        "$ROOT/middleware/actuator/device_adapter/actuator_device.c" \
+        "$ROOT/tests/runtime/test_actuator_device_ownership.c" \
+        -Wl,--gc-sections -o "$BUILD_DIR/actuator_device_ownership"
+    "$BUILD_DIR/actuator_device_ownership"
+}
+build_and_run_actuator_device_ownership
+
+build_and_run_runtime_data_lifecycle() {
+    cc -std=c99 -Wall -Wextra -Werror \
+        -DFLIGHT_RUNTIME_DATA_LIFECYCLE_TEST -DFLIGHT_LOGGER_ENABLE -DFLIGHT_NOR_LOG_ENABLE \
+        -I"$ROOT/tests/runtime/stubs" \
+        -I"$ROOT/tests/runtime" \
+        "$ROOT/applications/runtime/runtime_data.c" \
+        "$ROOT/tests/runtime/test_runtime_data_lifecycle.c" \
+        -o "$BUILD_DIR/runtime_data_lifecycle"
+    "$BUILD_DIR/runtime_data_lifecycle"
+}
+build_and_run_runtime_data_lifecycle
+
+build_and_run_runtime_shutdown_fault_matrix() {
+    cc -std=c99 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+        -DFLIGHT_SIM_LINK -DFLIGHT_RUNTIME_SHUTDOWN_TEST \
+        -I"$ROOT/applications/runtime" \
+        -I"$ROOT/middleware/communication" \
+        -I"$ROOT/middleware/protocol" \
+        -I"$ROOT/middleware/contracts" \
+        -I"$ROOT/middleware/sensor" \
+        -I"$ROOT/middleware/actuator" \
+        -I"$ROOT/middleware/model/ins" \
+        -I"$ROOT/middleware/model/control" \
+        -I"$ROOT/middleware/model/fms" \
+        -I"$ROOT/middleware/guidance" \
+        -I"$ROOT/sensor_device" \
+        -I"$ROOT/tests/runtime/stubs" \
+        "$ROOT/applications/runtime/runtime.c" \
+        "$ROOT/applications/runtime/runtime_service.c" \
+        "$ROOT/tests/runtime/test_runtime_shutdown.c" \
+        -Wl,--gc-sections -o "$BUILD_DIR/runtime_shutdown_fault_matrix"
+    "$BUILD_DIR/runtime_shutdown_fault_matrix"
+}
+build_and_run_runtime_shutdown_fault_matrix

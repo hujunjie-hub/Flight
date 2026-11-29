@@ -1,0 +1,45 @@
+# Runtime Shutdown resource-release fault matrix
+
+This matrix validates the Runtime-owned shutdown transaction. It does not change
+M4 authorization, M6 thrust-demand semantics, or M7 output-protection rules.
+
+## Release order and failure gates
+
+| Order | Owner/resource | Failure behavior | Later release allowed? |
+|---:|---|---|---|
+| 1 | M7 fast inhibit + guard revoke | Record a failed inhibit; revoke the guard and stop task owners, then retry the physical inhibit after all output tasks have exited | No peripheral/IPC release until post-join inhibit is confirmed |
+| 2 | Task Manager TCBs and cleanup semaphore | Keep per-thread initialized/started/detach/cleanup state; retry only unconfirmed detach/join work | No |
+| 3 | M7 guard module Stop | Keep its initialized bit until Stop succeeds after task join | No |
+| 4 | Post-join DShot inhibit | Retain the DShot handle and all downstream owners if inhibit is not confirmed | No |
+| 5 | HIL UART | Keep the serial handle when device Close fails; HIL link returns failure without clearing RX state | No |
+| 6 | Telemetry radio reclaim | Keep the release transaction and TX queue ownership when close or queue detach fails | No |
+| 7 | IMU acquisition | Detach injection queue, unregister RX callback, then close the device; stop at the first failure and retain the remaining owner state | No |
+| 8 | Guidance, FMS, controller, estimator | Clear each module bit only after its own Stop succeeds; stop the sequence at the first failure | No |
+| 9 | Final DShot inhibit | Do not call device Close if final inhibit is unconfirmed | No |
+| 10 | DShot device Close | Keep the adapter handle after Close failure so inhibit/Close can be retried | No |
+| 11 | RuntimeData IPCs | Detach in owner order and stop immediately at the first failed detach; clear only the matching Ready bit after success | No later IPC detach |
+
+RuntimeData IPC order is nor_event (when enabled), log_event (when enabled),
+fltmeas, fltreq, fltevent, plan_event, imu_event, then the runtime_data mutex.
+A failed detach leaves that resource and every later resource owned. A subsequent
+initialization must reject the still-live owner state.
+
+## Test coverage
+
+Run sh tests/runtime/run_task_manager_tests.sh to execute:
+
+- HIL UART Close failure, retained handle, retry, and idempotent repeated Close.
+- IMU injection-queue detach failure, RX callback unregister failure, device
+  Close failure, callback quiescence, retry, and restart.
+- DShot inhibit failure and device Close failure through the adapter boundary.
+- Every RuntimeData IPC detach failure position, suffix retention, retry,
+  repeated Deinit, and partial-initialization rollback.
+- Runtime shutdown ordering gates for task join, M7 Stop, DShot inhibit, HIL
+  Close, telemetry reclaim, IMU stop, algorithm Stop, DShot Close, and
+  RuntimeData Deinit.
+- Task Manager partial TCB-detach prefix preservation, retry of the failed
+  suffix, repeated Shutdown service, and restart after cleanup.
+
+The host fault matrix is not HIL/board evidence. Hardware Close/STOP behavior,
+DMA/ISR quiescence, and target RT-Thread failure semantics still require the
+separate H723/HIL validation plan.
