@@ -44,6 +44,9 @@ Run sh tests/runtime/run_task_manager_tests.sh to execute:
 - ISR boundary: Runtime Stop, Runtime Shutdown, Runtime Service retry, and
   Task Manager Stop reject interrupt context before entering task joins,
   semaphore waits, detach, peripheral Close, or IPC release.
+- Unexpected Sensor, MPC, and Actuator TCB exits while RUNNING each latch the
+  Task Manager fault; the Actuator task and independent Supervisor fallback
+  take the fail-closed path. Normal deferred join callbacks must not latch it.
 - Start rejection while a previous Shutdown is pending; Stop during Runtime
   INITIALIZING publishes cancellation without allowing Service to tear down
   partially initialized owners.

@@ -346,21 +346,33 @@ static void test_normal_stop_and_restart(void)
     assert(cleanup_calls == EXPECTED_TASK_COUNT && task_manager_can_start());
 }
 
-static void test_unexpected_task_exit_latches_fault_until_shutdown(void)
+static void test_sensor_mpc_and_actuator_exits_latch_fault_until_shutdown(void)
 {
-    assert(runtime_start() == RT_EOK);
-    assert(!task_manager_unexpected_exit());
+    /* g_tasks order is part of the Task Manager owner table:
+     * sensor=0, mission=1, MPC=2, actuator=3. Exercise each critical owner
+     * through its real registered TCB cleanup callback. */
+    static const unsigned unexpected_exit_indices[] = {0u, 2u, 3u};
 
-    /* Simulate the RT-Thread cleanup callback for a started owner while the
-     * Runtime is still RUNNING. The manager must distinguish this from join. */
-    assert(threads[0] && threads[0]->started && threads[0]->cleanup);
-    threads[0]->cleanup(threads[0]);
-    assert(task_manager_unexpected_exit());
+    for (unsigned owner = 0u;
+         owner < sizeof(unexpected_exit_indices) / sizeof(unexpected_exit_indices[0]);
+         ++owner)
+    {
+        const unsigned index = unexpected_exit_indices[owner];
 
-    runtime_request_stop();
-    assert(task_manager_stop() == STATUS_OK);
-    assert(!task_manager_unexpected_exit());
-    assert(task_manager_can_start());
+        assert(runtime_start() == RT_EOK);
+        assert(!task_manager_unexpected_exit());
+        assert(threads[index] && threads[index]->started && threads[index]->cleanup);
+
+        /* A started Sensor, MPC, or Actuator task disappearing while RUNNING
+         * is an abnormal exit, not the normal deferred join acknowledgement. */
+        threads[index]->cleanup(threads[index]);
+        assert(task_manager_unexpected_exit());
+
+        runtime_request_stop();
+        assert(task_manager_stop() == STATUS_OK);
+        assert(!task_manager_unexpected_exit());
+        assert(task_manager_can_start());
+    }
 }
 
 static void test_partial_start_rollback(void)
@@ -635,7 +647,7 @@ static void test_cleanup_ack_is_per_thread_and_idempotent(void)
 int main(void)
 {
     test_normal_stop_and_restart();
-    test_unexpected_task_exit_latches_fault_until_shutdown();
+    test_sensor_mpc_and_actuator_exits_latch_fault_until_shutdown();
     test_reentrant_start_is_rejected();
     test_concurrent_stop_is_serialized();
     test_partial_start_rollback();
