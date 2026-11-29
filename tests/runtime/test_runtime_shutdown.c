@@ -61,6 +61,17 @@ void rt_hw_interrupt_enable(rt_base_t level) { (void)level; }
 rt_uint8_t rt_interrupt_get_nest(void) { return 0u; }
 rt_err_t rt_sem_release(struct rt_semaphore *sem) { (void)sem; return RT_EOK; }
 
+static void reset_state_to_stopped(void)
+{
+    reset_state();
+    /* reset_state() deliberately starts from RUNNING so shutdown fault cases
+     * can inject failures. These start-interleaving cases need a clean STOPPED
+     * generation before they exercise runtime_prepare_start(). */
+    assert(runtime_shutdown() == STATUS_OK);
+    memset(calls, 0, sizeof(calls));
+    call_count = 0u;
+}
+
 Status actuator_device_inhibit_checked(void)
 {
     ++inhibit_calls;
@@ -369,7 +380,7 @@ static void test_start_is_rejected_until_deferred_shutdown_finishes(void)
 
 static void test_stop_during_initialization_publishes_cancel_only(void)
 {
-    reset_state();
+    reset_state_to_stopped();
     assert(runtime_prepare_start() == RT_EOK);
     assert(!runtime_start_cancelled());
 
@@ -403,7 +414,7 @@ static void test_repeated_stop_retries_deferred_shutdown(void)
 
 static void test_runtime_service_does_not_teardown_initializing_runtime(void)
 {
-    reset_state();
+    reset_state_to_stopped();
     assert(runtime_prepare_start() == RT_EOK);
     assert(runtime_stop() == STATUS_NOT_READY);
     assert(!runtime_shutdown_pending());
