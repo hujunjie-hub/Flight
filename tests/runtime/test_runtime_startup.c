@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "runtime_internal.h"
+#include "task_config.h"
 #include "sample_acquisition/sensor_input.h"
 #include "device_adapter/actuator_device.h"
 #include "output_guard/actuator_guard.h"
@@ -68,6 +69,23 @@ static unsigned guard_driver_installed;
 
 static unsigned calls[STEP_COUNT];
 static unsigned stop_calls[5];
+static struct rt_thread *rt_threads[16];
+static unsigned rt_thread_count;
+static unsigned rt_critical_depth;
+static unsigned rt_fake_tick;
+
+static void dummy_task(void *parameter) { (void)parameter; }
+#define DEFINE_TASK(symbol, label, prio) \
+    static rt_uint8_t symbol##_stack[64]; \
+    const TaskDescriptor symbol = {label, dummy_task, symbol##_stack, \
+                                   sizeof(symbol##_stack), prio}
+DEFINE_TASK(task_sensor, "sensor", TASK_SENSOR_PRIORITY);
+DEFINE_TASK(task_mission, "mission", TASK_MISSION_PRIORITY);
+DEFINE_TASK(task_mpc, "mpc", TASK_MPC_PRIORITY);
+DEFINE_TASK(task_actuator, "actuator", TASK_ACTUATOR_PRIORITY);
+DEFINE_TASK(task_sim, "sim", TASK_SIM_PRIORITY);
+DEFINE_TASK(task_communication, "telemetry", TASK_COMMUNICATION_PRIORITY);
+DEFINE_TASK(task_supervisor, "supervisor", TASK_SUPERVISOR_PRIORITY);
 
 static int should_fail(StartupStep step)
 {
@@ -120,7 +138,12 @@ static void reset_fixture(void)
 
     memset(calls, 0, sizeof(calls));
     memset(stop_calls, 0, sizeof(stop_calls));
+    memset(&runtime_data, 0, sizeof(runtime_data));
     memset(&runtime_stats, 0, sizeof(runtime_stats));
+    memset(rt_threads, 0, sizeof(rt_threads));
+    rt_thread_count = 0u;
+    rt_critical_depth = 0u;
+    rt_fake_tick = 0u;
 }
 
 static void assert_all_released(void)
@@ -134,16 +157,6 @@ static void assert_all_released(void)
     assert(fms_active == 0u);
     assert(guidance_active == 0u);
     assert(actuator_active == 0u);
-}
-
-static void rollback_failed_initialization(void)
-{
-    assert(runtime_initialize() != RT_EOK);
-    assert(!runtime_running());
-    assert(runtime_stats.last_error != STATUS_OK);
-    assert(runtime_shutdown() == STATUS_OK);
-    assert(!runtime_shutdown_pending());
-    assert_all_released();
 }
 
 /* Platform/configuration stubs. */
@@ -216,6 +229,8 @@ int runtime_data_init(uint64_t start_us)
 {
     (void)start_us;
     data_owned = 1u;
+    runtime_data.imu_event.initialized = 1;
+    runtime_data.plan_event.initialized = 1;
     ++calls[STEP_RUNTIME_DATA];
     maybe_cancel(STEP_RUNTIME_DATA);
     return should_fail(STEP_RUNTIME_DATA) ? RT_EIO : RT_EOK;
@@ -230,6 +245,8 @@ Status runtime_data_deinit(void)
         return STATUS_NOT_READY;
     }
     data_owned = 0u;
+    runtime_data.imu_event.initialized = 0;
+    runtime_data.plan_event.initialized = 0;
     return STATUS_OK;
 }
 
@@ -447,8 +464,6 @@ Status actuator_get_capability(ActuatorCapability *output)
 }
 
 /* Stop owners retain their state when the injected Stop fails. */
-Status task_manager_stop(void) { return STATUS_OK; }
-
 Status actuator_stop(void)
 {
     ++stop_calls[0];
@@ -509,11 +524,114 @@ Status estimator_stop(void)
     return STATUS_OK;
 }
 
-/* RT-Thread primitives used by the Runtime lifecycle coordinator. */
+/* Minimal RT-Thread model: the Task Manager uses the real production code;
+ * the test kernel delivers deferred cleanup callbacks when the main owner
+ * waits on the cleanup semaphore. */
+static void process_deferred_cleanup(void)
+{
+    for (unsigned i = 0u; i < rt_thread_count; ++i)
+    {
+        struct rt_thread *thread = rt_threads[i];
+        if (thread && !thread->cleanup_done &&
+            (thread->detached || (thread->started && !runtime_running())))
+        {
+            thread->cleanup_done = 1;
+            if (thread->cleanup) thread->cleanup(thread);
+        }
+    }
+}
+
+rt_err_t rt_sem_init(struct rt_semaphore *sem, const char *name,
+                     unsigned value, unsigned flag)
+{
+    (void)flag;
+    if (!sem) return RT_EINVAL;
+    sem->name = name;
+    sem->count = value;
+    sem->initialized = 1;
+    return RT_EOK;
+}
+
+rt_err_t rt_sem_release(struct rt_semaphore *sem)
+{
+    if (!sem || !sem->initialized) return RT_EINVAL;
+    ++sem->count;
+    return RT_EOK;
+}
+
+rt_err_t rt_sem_take(struct rt_semaphore *sem, rt_int32_t wait)
+{
+    (void)wait;
+    if (!sem || !sem->initialized) return RT_EINVAL;
+    if (sem->name && strcmp(sem->name, "flight_exit") == 0)
+        process_deferred_cleanup();
+    if (sem->count)
+    {
+        --sem->count;
+        return RT_EOK;
+    }
+    return RT_ERROR;
+}
+
+rt_err_t rt_sem_detach(struct rt_semaphore *sem)
+{
+    if (!sem || !sem->initialized) return RT_EINVAL;
+    sem->initialized = 0;
+    if (sem->name && strcmp(sem->name, "flight_exit") == 0)
+        rt_thread_count = 0u;
+    return RT_EOK;
+}
+
+rt_err_t rt_thread_init(struct rt_thread *thread, const char *name,
+                        void (*entry)(void *), void *parameter, void *stack,
+                        rt_uint32_t stack_size, rt_uint8_t priority, rt_uint32_t tick)
+{
+    (void)entry; (void)parameter; (void)stack; (void)stack_size;
+    (void)priority; (void)tick;
+    if (!thread || rt_thread_count >= sizeof(rt_threads) / sizeof(rt_threads[0]))
+        return RT_EINVAL;
+    memset(thread, 0, sizeof(*thread));
+    thread->name = name;
+    thread->initialized = 1;
+    rt_threads[rt_thread_count++] = thread;
+    return RT_EOK;
+}
+
+rt_err_t rt_thread_startup(rt_thread_t thread)
+{
+    if (!thread || rt_critical_depth == 0u) return RT_EINVAL;
+    thread->started = 1;
+    return RT_EOK;
+}
+
+rt_err_t rt_thread_detach(rt_thread_t thread)
+{
+    if (!thread || rt_critical_depth == 0u) return RT_EINVAL;
+    thread->detached = 1;
+    process_deferred_cleanup();
+    return RT_EOK;
+}
+
+rt_thread_t rt_thread_self(void) { return RT_NULL; }
+rt_uint8_t rt_interrupt_get_nest(void) { return 0u; }
+rt_base_t rt_enter_critical(void) { return (rt_base_t)rt_critical_depth++; }
+void rt_exit_critical(void) { assert(rt_critical_depth); --rt_critical_depth; }
 rt_base_t rt_hw_interrupt_disable(void) { return 0; }
 void rt_hw_interrupt_enable(rt_base_t level) { (void)level; }
-rt_uint8_t rt_interrupt_get_nest(void) { return 0u; }
-rt_err_t rt_sem_release(struct rt_semaphore *sem) { (void)sem; return RT_EOK; }
+rt_tick_t rt_tick_from_millisecond(rt_int32_t ms) { return (rt_tick_t)ms; }
+rt_tick_t rt_tick_get(void) { return rt_fake_tick; }
+
+static void rollback_failed_startup(void)
+{
+    assert(runtime_start() != RT_EOK);
+    assert(!runtime_running());
+    if (runtime_shutdown_pending())
+        assert(runtime_service() == STATUS_OK);
+    assert(!runtime_shutdown_pending());
+    assert(task_manager_can_start());
+    assert(runtime_stats.last_error != STATUS_OK);
+    assert_all_released();
+}
 
 static void test_every_startup_stage_rolls_back_and_restarts(void)
 {
@@ -542,17 +660,15 @@ static void test_every_startup_stage_rolls_back_and_restarts(void)
     for (unsigned i = 0u; i < sizeof(failures) / sizeof(failures[0]); ++i)
     {
         reset_fixture();
-        assert(runtime_prepare_start() == RT_EOK);
         fail_at = failures[i];
-        rollback_failed_initialization();
+        rollback_failed_startup();
 
         /* A fresh generation must be accepted only after all owners from the
          * failed generation have actually completed their release. */
         fail_at = STEP_NONE;
-        assert(runtime_prepare_start() == RT_EOK);
-        assert(runtime_initialize() == RT_EOK);
-        assert(runtime_mark_running() == RT_EOK);
-        assert(runtime_shutdown() == STATUS_OK);
+        assert(runtime_start() == RT_EOK);
+        assert(runtime_running());
+        assert(runtime_stop() == STATUS_OK);
         assert_all_released();
     }
 }
@@ -569,21 +685,18 @@ static void test_stop_request_at_resource_boundaries_rolls_back(void)
     for (unsigned i = 0u; i < sizeof(cancellations) / sizeof(cancellations[0]); ++i)
     {
         reset_fixture();
-        assert(runtime_prepare_start() == RT_EOK);
         cancel_at = cancellations[i];
-        rollback_failed_initialization();
+        rollback_failed_startup();
     }
 }
 
 static void test_partial_startup_cleanup_failure_blocks_restart_until_retry(void)
 {
     reset_fixture();
-    assert(runtime_prepare_start() == RT_EOK);
     fail_at = STEP_SENSOR_PREPARE;
     data_deinit_failures = 1u;
 
-    assert(runtime_initialize() != RT_EOK);
-    assert(runtime_shutdown() == STATUS_NOT_READY);
+    assert(runtime_start() != RT_EOK);
     assert(runtime_shutdown_pending());
     assert(data_owned == 1u);
     assert(runtime_prepare_start() == -RT_EBUSY);
@@ -592,19 +705,18 @@ static void test_partial_startup_cleanup_failure_blocks_restart_until_retry(void
     assert(!runtime_shutdown_pending());
     assert_all_released();
 
-    assert(runtime_prepare_start() == RT_EOK);
-    runtime_cancel_start();
+    assert(runtime_start() == RT_EOK);
+    assert(runtime_stop() == STATUS_OK);
 }
 
 static void test_imu_stop_failure_retains_later_startup_owners(void)
 {
     reset_fixture();
-    assert(runtime_prepare_start() == RT_EOK);
     fail_at = STEP_SENSOR_PREPARE;
     imu_stop_failures = 1u;
 
-    assert(runtime_initialize() != RT_EOK);
-    assert(runtime_shutdown() == STATUS_NOT_READY);
+    assert(runtime_start() != RT_EOK);
+    assert(runtime_shutdown_pending());
     assert(imu_open == 1u);
     assert(dshot_open == 1u);
     assert(data_owned == 1u);
@@ -618,12 +730,11 @@ static void test_imu_stop_failure_retains_later_startup_owners(void)
 static void test_algorithm_stop_failure_retains_output_and_ipc_owners(void)
 {
     reset_fixture();
-    assert(runtime_prepare_start() == RT_EOK);
     fail_at = STEP_SENSOR_PREPARE;
     estimator_stop_failures = 1u;
 
-    assert(runtime_initialize() != RT_EOK);
-    assert(runtime_shutdown() == STATUS_NOT_READY);
+    assert(runtime_start() != RT_EOK);
+    assert(runtime_shutdown_pending());
     assert(estimator_active == 1u);
     assert(dshot_open == 1u);
     assert(data_owned == 1u);
@@ -636,13 +747,11 @@ static void test_algorithm_stop_failure_retains_output_and_ipc_owners(void)
 static void test_successful_initialization_has_one_complete_release(void)
 {
     reset_fixture();
-    assert(runtime_prepare_start() == RT_EOK);
-    assert(runtime_initialize() == RT_EOK);
+    assert(runtime_start() == RT_EOK);
     assert(runtime_running());
-    assert(runtime_mark_running() == RT_EOK);
-    assert(runtime_shutdown() == STATUS_OK);
+    assert(runtime_stop() == STATUS_OK);
     assert_all_released();
-    assert(runtime_shutdown() == STATUS_OK);
+    assert(runtime_stop() == STATUS_OK);
     assert_all_released();
 }
 
