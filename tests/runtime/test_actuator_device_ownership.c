@@ -7,7 +7,7 @@
 
 static struct rt_device device;
 static unsigned device_open, open_calls, close_calls, close_failures;
-static unsigned stop_calls, stop_failures;
+static unsigned stop_calls, stop_failures, stats_failures;
 
 rt_device_t rt_device_find(const char *name)
 {
@@ -42,6 +42,7 @@ rt_err_t rt_device_control(rt_device_t dev, int command, void *argument)
     {
         struct dshot_stats *stats = argument;
         assert(stats);
+        if (stats_failures) { --stats_failures; return RT_EIO; }
         memset(stats, 0, sizeof(*stats));
         return RT_EOK;
     }
@@ -58,35 +59,61 @@ rt_err_t rt_device_set_tx_complete(rt_device_t dev, rt_device_tx_complete_t call
 rt_err_t rt_device_register(rt_device_t dev, const char *name, int flags)
 { (void)dev; (void)name; (void)flags; return RT_EOK; }
 
-int main(void)
+static void test_start_inhibit_failure_retains_open_handle(void)
+{
+    stop_failures = 1u;
+    assert(actuator_device_start() == STATUS_NOT_READY);
+    assert(device_open && open_calls == 1u);
+    /* A second Start must not OPEN the same adapter a second time. */
+    assert(actuator_device_start() == STATUS_NOT_READY);
+    assert(open_calls == 1u && device_open);
+
+    assert(actuator_device_inhibit_checked() == STATUS_OK);
+    assert(actuator_device_close() == STATUS_OK);
+    assert(!device_open && close_calls == 1u);
+}
+
+static void test_start_stats_failure_retains_open_handle(void)
+{
+    stats_failures = 1u;
+    assert(actuator_device_start() == STATUS_NOT_READY);
+    assert(device_open && open_calls == 2u);
+    /* GET_STATS failure is not interpreted as a healthy zero-fault snapshot. */
+    assert(actuator_device_close() == STATUS_OK);
+    assert(!device_open && close_calls == 2u);
+}
+
+static void test_stop_and_close_failures_are_retryable(void)
 {
     assert(actuator_device_start() == STATUS_OK);
-    assert(device_open && open_calls == 1u);
+    assert(device_open && open_calls == 3u);
 
     stop_failures = 1u;
     assert(actuator_device_inhibit_checked() == STATUS_NOT_READY);
-    assert(device_open && close_calls == 0u);
+    assert(device_open && close_calls == 2u);
 
     stop_failures = 1u;
     assert(actuator_device_close() == STATUS_NOT_READY);
-    assert(device_open && close_calls == 0u);
+    assert(device_open && close_calls == 2u);
 
     assert(actuator_device_inhibit_checked() == STATUS_OK);
     close_failures = 1u;
     assert(actuator_device_close() == STATUS_NOT_READY);
-    assert(device_open && close_calls == 1u);
+    assert(device_open && close_calls == 3u);
 
     /* Failed Close leaves the adapter handle owned and usable for another
      * checked inhibit and a later Close retry. */
     assert(actuator_device_inhibit_checked() == STATUS_OK);
     assert(actuator_device_close() == STATUS_OK);
-    assert(!device_open && close_calls == 2u);
-    assert(actuator_device_close() == STATUS_OK && close_calls == 2u);
+    assert(!device_open && close_calls == 4u);
+    assert(actuator_device_close() == STATUS_OK && close_calls == 4u);
+}
 
-    assert(actuator_device_start() == STATUS_OK);
-    assert(open_calls == 2u && device_open);
-    assert(actuator_device_close() == STATUS_OK);
-    assert(close_calls == 3u && !device_open);
+int main(void)
+{
+    test_start_inhibit_failure_retains_open_handle();
+    test_start_stats_failure_retains_open_handle();
+    test_stop_and_close_failures_are_retryable();
     puts("DShot adapter ownership tests: PASS");
     return 0;
 }

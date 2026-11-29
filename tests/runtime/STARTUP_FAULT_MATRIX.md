@@ -54,7 +54,10 @@ contracts. The test doubles deliberately model partial acquisition and Stop
 failures; they do not replace tests of the real driver implementations.
 The separate RuntimeData, HIL UART, IMU RX, DShot adapter, and Telemetry
 ownership tests exercise those real adapter source files against RT-Thread
-Host stubs.
+Host stubs. The IMU adapter suite also injects message-queue Init failure,
+RX callback registration failure, and cleanup failure during the failed Start;
+the DShot adapter suite injects initial inhibit and stats-read failure after
+OPEN, proving the device handle remains owned for Shutdown cleanup.
 
 This matrix is not evidence for real RT-Thread thread scheduling, target
 DMA/ISR quiescence, Cortex-M7 compilation, H723 hardware behavior, complete
