@@ -3005,8 +3005,11 @@ extern "C" Status ins_model_take_reset_event(StateResetEvent *out) {
   return STATUS_OK;
 }
 extern "C" Status ins_model_stop(void) {
+  /* Stop is idempotent: a failed init that never acquired the estimator
+   * workspace has nothing to release and must not leave Runtime ownership
+   * permanently pending. */
   if (!nav_ptr)
-    return STATUS_NOT_READY;
+    return STATUS_OK;
   nav.initialized = false;
   nav.ready = false;
   nav.cursor.cancel();

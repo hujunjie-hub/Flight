@@ -23,6 +23,13 @@ static int running;
 static rt_thread_t self_thread;
 static unsigned shutdown_calls;
 static Status shutdown_result;
+static unsigned cleanup_sem_releases;
+static unsigned hold_deferred_cleanup;
+static unsigned interrupt_nest;
+static unsigned reenter_start;
+static int nested_start_result;
+static unsigned reenter_stop;
+static Status nested_stop_result;
 
 #if defined(FLIGHT_SIM_LINK)
 #define BASE_TASK_COUNT 7u
@@ -67,14 +74,41 @@ int runtime_running(void)
     return running;
 }
 
+int runtime_prepare_start(void)
+{
+    return RT_EOK;
+}
+
+void runtime_cancel_start(void)
+{
+}
+
+int runtime_start_cancelled(void)
+{
+    return 0;
+}
+
+int runtime_mark_running(void)
+{
+    assert(critical_depth > 0u);
+    return RT_EOK;
+}
+
 int runtime_initialize(void)
 {
+    if (reenter_start)
+    {
+        reenter_start = 0u;
+        nested_start_result = runtime_start();
+    }
     running = 1;
     thread_count = 0u;
     startup_calls = 0u;
     detach_calls = 0u;
     cleanup_calls = 0u;
     cleanup_sem_detaches = 0u;
+    cleanup_sem_releases = 0u;
+    hold_deferred_cleanup = 0u;
     critical_depth = 0u;
     fake_tick = 0u;
     memset(threads, 0, sizeof(threads));
@@ -95,11 +129,12 @@ void runtime_request_stop(void)
     running = 0;
 }
 
-void runtime_shutdown(void)
+Status runtime_shutdown(void)
 {
     ++shutdown_calls;
     runtime_request_stop();
     shutdown_result = task_manager_stop();
+    return shutdown_result;
 }
 
 rt_err_t rt_sem_init(struct rt_semaphore *sem, const char *name,
@@ -123,6 +158,10 @@ rt_err_t rt_sem_release(struct rt_semaphore *sem)
         return -1;
     }
     ++sem->count;
+    if (sem->name && strcmp(sem->name, "flight_exit") == 0)
+    {
+        ++cleanup_sem_releases;
+    }
     return RT_EOK;
 }
 
@@ -132,7 +171,7 @@ static void process_deferred_cleanup(void)
     for (i = 0; i < thread_count; ++i)
     {
         struct rt_thread *thread = threads[i];
-        if (thread && !thread->cleanup_done &&
+        if (!hold_deferred_cleanup && thread && !thread->cleanup_done &&
             (thread->detached || (thread->started && !running)))
         {
             thread->cleanup_done = 1;
@@ -154,6 +193,11 @@ rt_err_t rt_sem_take(struct rt_semaphore *sem, rt_int32_t wait)
         return -1;
     }
 
+    if (reenter_stop)
+    {
+        reenter_stop = 0u;
+        nested_stop_result = task_manager_stop();
+    }
     process_deferred_cleanup();
     if (sem && sem->initialized && sem->count)
     {
@@ -219,6 +263,7 @@ rt_err_t rt_thread_detach(rt_thread_t thread)
 }
 
 rt_thread_t rt_thread_self(void) { return self_thread; }
+rt_uint8_t rt_interrupt_get_nest(void) { return (rt_uint8_t)interrupt_nest; }
 rt_base_t rt_enter_critical(void) { return (rt_base_t)critical_depth++; }
 void rt_exit_critical(void) { assert(critical_depth > 0u); --critical_depth; }
 rt_base_t rt_hw_interrupt_disable(void) { return 0; }
@@ -306,13 +351,78 @@ static void test_init_failures_leave_manager_reusable(void)
     fail_sem_init = 0u;
 }
 
+static void test_reentrant_start_is_rejected(void)
+{
+    reenter_start = 1u;
+    assert(runtime_start() == RT_EOK);
+    assert(nested_start_result == -RT_EBUSY);
+    assert(startup_calls == EXPECTED_TASK_COUNT);
+    runtime_request_stop();
+    assert(task_manager_stop() == STATUS_OK);
+    assert(task_manager_can_start());
+}
+
+static void test_concurrent_stop_is_serialized(void)
+{
+    assert(runtime_start() == RT_EOK);
+    runtime_request_stop();
+    reenter_stop = 1u;
+    assert(task_manager_stop() == STATUS_OK);
+    assert(nested_stop_result == STATUS_NOT_READY);
+    assert(task_manager_can_start());
+}
+
+static void test_stop_from_interrupt_is_rejected(void)
+{
+    assert(runtime_start() == RT_EOK);
+    runtime_request_stop();
+    interrupt_nest = 1u;
+    assert(task_manager_stop() == STATUS_NOT_PERMITTED);
+    assert(cleanup_calls == 0u && cleanup_sem_detaches == 0u);
+    assert(!task_manager_can_start());
+    interrupt_nest = 0u;
+    assert(task_manager_stop() == STATUS_OK);
+    assert(task_manager_can_start());
+}
+
+static void test_cleanup_ack_is_per_thread_and_idempotent(void)
+{
+    assert(runtime_start() == RT_EOK);
+    runtime_request_stop();
+    hold_deferred_cleanup = 1u;
+
+    assert(threads[0] && threads[0]->cleanup);
+    threads[0]->cleanup(threads[0]);
+    threads[0]->cleanup(threads[0]);
+    {
+        struct rt_thread unknown_thread;
+        memset(&unknown_thread, 0, sizeof(unknown_thread));
+        threads[0]->cleanup(&unknown_thread);
+    }
+    assert(cleanup_sem_releases == 1u);
+
+    timeout_once = 1u;
+    assert(task_manager_stop() == STATUS_DEADLINE_MISSED);
+    assert(cleanup_sem_detaches == 0u && !task_manager_can_start());
+
+    hold_deferred_cleanup = 0u;
+    assert(task_manager_stop() == STATUS_OK);
+    assert(cleanup_calls == EXPECTED_TASK_COUNT);
+    assert(cleanup_sem_releases == EXPECTED_TASK_COUNT);
+    assert(task_manager_can_start());
+}
+
 int main(void)
 {
     test_normal_stop_and_restart();
+    test_reentrant_start_is_rejected();
+    test_concurrent_stop_is_serialized();
     test_partial_start_rollback();
     test_timeout_retains_resources_then_retries();
     test_owner_cannot_join_itself();
     test_detach_failure_is_retryable();
+    test_stop_from_interrupt_is_rejected();
+    test_cleanup_ack_is_per_thread_and_idempotent();
     test_init_failures_leave_manager_reusable();
     puts("task manager lifecycle tests: PASS");
     return 0;

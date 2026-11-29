@@ -432,6 +432,15 @@ Status actuator_guard_frame_boundary(uint64_t now) {
   /* Recheck against the clock at submission, since frame preparation can
    * be preempted. Permit revocation and the nonblocking driver call serialize. */
   lock();
+  /* Revalidate shutdown/ground-stop state under the same lock as submission.
+   * actuator_stop() may run after the optimistic checks above while
+   * complete_pending_commit() polls outside the lock; without this final gate
+   * a stale frame could be committed after the Runtime has inhibited output. */
+  if(!a.initialized || a.state==ACTUATOR_GUARD_FAULT_LATCHED ||
+     gs.active || gs.latched || !a.has_demand) {
+    unlock();
+    return STATUS_NOT_READY;
+  }
   if(!clock_at_or_after(now,&clock)) { unlock(); return safe(STATUS_STALE_DATA,ACTUATOR_GUARD_FAULT_LATCHED); }
   if(io.fault_count && io.fault_count()!=a.faults) { unlock(); return safe(STATUS_NOT_READY,ACTUATOR_GUARD_FAULT_LATCHED); }
   now=clock.monotonic_us;

@@ -32,27 +32,104 @@ static const TaskDescriptor *const g_tasks[] = {
 #define TASK_COUNT ((unsigned)(sizeof(g_tasks) / sizeof(g_tasks[0])))
 #define TASK_STOP_TIMEOUT_MS 5000u
 
+enum {
+    TASK_MANAGER_STOPPED = 0u,
+    TASK_MANAGER_STARTING = 1u,
+    TASK_MANAGER_RUNNING = 2u,
+    TASK_MANAGER_STOPPING = 3u
+};
+
 static struct rt_thread g_threads[TASK_COUNT];
 static struct rt_semaphore g_cleanup_sem;
 static uint8_t g_thread_initialized[TASK_COUNT];
 static uint8_t g_thread_started[TASK_COUNT];
 static uint8_t g_thread_detach_requested[TASK_COUNT];
+static uint8_t g_thread_cleanup_done[TASK_COUNT];
 static volatile unsigned g_initialized_count;
 static volatile unsigned g_cleanup_count;
 static volatile uint8_t g_cleanup_sem_ready;
 static volatile uint8_t g_stop_in_progress;
+static volatile uint8_t g_manager_state;
+
+static int task_manager_begin_start(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    const int ready = g_manager_state == TASK_MANAGER_STOPPED &&
+                      !g_cleanup_sem_ready && !g_stop_in_progress &&
+                      g_initialized_count == 0u && g_cleanup_count == 0u;
+
+    if (ready)
+    {
+        g_manager_state = TASK_MANAGER_STARTING;
+    }
+    rt_hw_interrupt_enable(level);
+    return ready;
+}
+
+static void task_manager_abort_start(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+
+    if (g_manager_state == TASK_MANAGER_STARTING ||
+        g_manager_state == TASK_MANAGER_RUNNING)
+    {
+        g_manager_state = TASK_MANAGER_STOPPING;
+    }
+    rt_hw_interrupt_enable(level);
+}
+
+static int task_manager_mark_running(void)
+{
+    unsigned i;
+    int ready;
+    rt_base_t level = rt_hw_interrupt_disable();
+
+    ready = g_manager_state == TASK_MANAGER_STARTING &&
+            g_cleanup_sem_ready && g_initialized_count == TASK_COUNT &&
+            g_cleanup_count == 0u;
+    for (i = 0; ready && i < TASK_COUNT; ++i)
+    {
+        ready = g_thread_initialized[i] && g_thread_started[i] &&
+                !g_thread_cleanup_done[i];
+    }
+
+    if (ready)
+    {
+        g_manager_state = TASK_MANAGER_RUNNING;
+    }
+    rt_hw_interrupt_enable(level);
+    return ready ? RT_EOK : -RT_EBUSY;
+}
 
 static void task_thread_cleanup(struct rt_thread *thread)
 {
-    (void)thread;
+    unsigned i;
+    rt_base_t level;
 
-    /* Keep the count and wakeup atomic with respect to the waiting manager.
-     * RT-Thread invokes this callback from its deferred defunct cleanup path. */
-    (void)rt_enter_critical();
-    ++g_cleanup_count;
-    if (g_cleanup_sem_ready)
+    if (!thread)
     {
-        (void)rt_sem_release(&g_cleanup_sem);
+        return;
+    }
+
+    /* A cleanup acknowledgement belongs to one exact TCB. Ignore unknown or
+     * duplicate callbacks: an aggregate counter alone could let one repeated
+     * callback satisfy the join while another task still owns shared data. */
+    level = rt_enter_critical();
+    for (i = 0; i < TASK_COUNT; ++i)
+    {
+        if (thread == &g_threads[i])
+        {
+            if (g_thread_initialized[i] && !g_thread_cleanup_done[i])
+            {
+                g_thread_cleanup_done[i] = 1u;
+                ++g_cleanup_count;
+                if (g_cleanup_sem_ready)
+                {
+                    (void)rt_sem_release(&g_cleanup_sem);
+                }
+            }
+            break;
+        }
     }
     rt_exit_critical();
 }
@@ -60,8 +137,9 @@ static void task_thread_cleanup(struct rt_thread *thread)
 int task_manager_can_start(void)
 {
     rt_base_t level = rt_hw_interrupt_disable();
-    const int ready = !g_cleanup_sem_ready && !g_stop_in_progress &&
-                      g_initialized_count == 0u;
+    const int ready = g_manager_state == TASK_MANAGER_STOPPED &&
+                      !g_cleanup_sem_ready && !g_stop_in_progress &&
+                      g_initialized_count == 0u && g_cleanup_count == 0u;
     rt_hw_interrupt_enable(level);
     return ready;
 }
@@ -73,10 +151,12 @@ Status task_manager_stop(void)
     Status status = STATUS_OK;
     rt_base_t level;
     rt_thread_t self;
+    uint8_t sem_ready;
 
-    if (!g_cleanup_sem_ready)
+    /* Joining, waiting, or detaching is never legal from interrupt context. */
+    if (rt_interrupt_get_nest() != 0u)
     {
-        return g_initialized_count == 0u ? STATUS_OK : STATUS_NOT_READY;
+        return STATUS_NOT_PERMITTED;
     }
 
     level = rt_hw_interrupt_disable();
@@ -85,9 +165,33 @@ Status task_manager_stop(void)
         rt_hw_interrupt_enable(level);
         return STATUS_NOT_READY;
     }
+    if (g_manager_state == TASK_MANAGER_STARTING)
+    {
+        rt_hw_interrupt_enable(level);
+        return STATUS_NOT_READY;
+    }
+    if (g_manager_state == TASK_MANAGER_STOPPED &&
+        !g_cleanup_sem_ready && g_initialized_count == 0u)
+    {
+        rt_hw_interrupt_enable(level);
+        return STATUS_OK;
+    }
+
+    g_manager_state = TASK_MANAGER_STOPPING;
     g_stop_in_progress = 1u;
     expected = g_initialized_count;
+    sem_ready = g_cleanup_sem_ready;
     rt_hw_interrupt_enable(level);
+
+    if (!sem_ready)
+    {
+        if (expected == 0u)
+        {
+            goto cleanup_complete;
+        }
+        status = STATUS_NOT_READY;
+        goto stop_deferred;
+    }
 
     if (expected == 0u)
     {
@@ -131,7 +235,7 @@ Status task_manager_stop(void)
     }
 
     /* Wake the two event-driven owners. Periodic owners leave on their next
-     * bounded delay; the data objects remain alive until every cleanup ack. */
+     * bounded delay; shared data stays alive until every per-thread ack. */
     (void)rt_sem_release(&runtime_data.imu_event);
     (void)rt_sem_release(&runtime_data.plan_event);
 
@@ -161,7 +265,7 @@ Status task_manager_stop(void)
     }
 
 cleanup_complete:
-    if (rt_sem_detach(&g_cleanup_sem) != RT_EOK)
+    if (sem_ready && rt_sem_detach(&g_cleanup_sem) != RT_EOK)
     {
         status = STATUS_NOT_READY;
         goto stop_deferred;
@@ -170,20 +274,36 @@ cleanup_complete:
     memset(g_thread_initialized, 0, sizeof(g_thread_initialized));
     memset(g_thread_started, 0, sizeof(g_thread_started));
     memset(g_thread_detach_requested, 0, sizeof(g_thread_detach_requested));
+    memset(g_thread_cleanup_done, 0, sizeof(g_thread_cleanup_done));
     g_initialized_count = 0u;
     g_cleanup_count = 0u;
     g_cleanup_sem_ready = 0u;
 
     level = rt_hw_interrupt_disable();
+    g_manager_state = TASK_MANAGER_STOPPED;
     g_stop_in_progress = 0u;
     rt_hw_interrupt_enable(level);
     return STATUS_OK;
 
 stop_deferred:
     level = rt_hw_interrupt_disable();
+    g_manager_state = TASK_MANAGER_STOPPING;
     g_stop_in_progress = 0u;
     rt_hw_interrupt_enable(level);
     return status;
+}
+
+static int task_manager_rollback_start(int result)
+{
+    Status shutdown_status;
+
+    runtime_request_stop();
+    task_manager_abort_start();
+    shutdown_status = runtime_shutdown();
+
+    /* A failed rollback is itself a startup failure: keep the caller from
+     * mistaking a retained TCB/device/IPC owner for a cleanly stopped runtime. */
+    return shutdown_status == STATUS_OK ? result : -RT_EBUSY;
 }
 
 int runtime_start(void)
@@ -191,27 +311,37 @@ int runtime_start(void)
     unsigned i;
     int result;
 
-    if (!task_manager_can_start())
+    result = runtime_prepare_start();
+    if (result != RT_EOK)
     {
+        return result;
+    }
+    if (!task_manager_begin_start())
+    {
+        runtime_cancel_start();
         return -RT_EBUSY;
     }
 
     result = runtime_initialize();
     if (result != RT_EOK)
     {
-        return result;
+        return task_manager_rollback_start(result);
+    }
+    if (runtime_start_cancelled())
+    {
+        return task_manager_rollback_start(-RT_EBUSY);
     }
 
     result = rt_sem_init(&g_cleanup_sem, "flight_exit", 0, RT_IPC_FLAG_FIFO);
     if (result != RT_EOK)
     {
-        runtime_shutdown();
-        return result;
+        return task_manager_rollback_start(result);
     }
 
     memset(g_thread_initialized, 0, sizeof(g_thread_initialized));
     memset(g_thread_started, 0, sizeof(g_thread_started));
     memset(g_thread_detach_requested, 0, sizeof(g_thread_detach_requested));
+    memset(g_thread_cleanup_done, 0, sizeof(g_thread_cleanup_done));
     g_initialized_count = 0u;
     g_cleanup_count = 0u;
     g_cleanup_sem_ready = 1u;
@@ -223,14 +353,17 @@ int runtime_start(void)
                                 task->stack_size, task->priority, 1);
         if (result != RT_EOK)
         {
-            runtime_request_stop();
-            runtime_shutdown();
-            return result;
+            return task_manager_rollback_start(result);
         }
 
         g_threads[i].cleanup = task_thread_cleanup;
         g_thread_initialized[i] = 1u;
         ++g_initialized_count;
+    }
+
+    if (runtime_start_cancelled())
+    {
+        return task_manager_rollback_start(-RT_EBUSY);
     }
 
     /* All owners are initialized before any can run. If a startup operation
@@ -247,12 +380,24 @@ int runtime_start(void)
         }
         g_thread_started[i] = 1u;
     }
+
+    if (result == RT_EOK)
+    {
+        result = runtime_mark_running();
+    }
+    if (result == RT_EOK)
+    {
+        result = task_manager_mark_running();
+    }
+    if (result != RT_EOK)
+    {
+        runtime_request_stop();
+    }
     rt_exit_critical();
 
     if (result != RT_EOK)
     {
-        runtime_shutdown();
-        return result;
+        return task_manager_rollback_start(result);
     }
 
     return RT_EOK;
