@@ -1,4 +1,4 @@
-#include "runtime_internal.h"
+#include <runtime_internal.h>
 
 /* This function is called by the long-lived main thread, which is not one of
  * the Runtime-owned tasks. It is the retry owner for deferred STOPPING
