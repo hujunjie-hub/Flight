@@ -180,8 +180,8 @@ Flight 是面向多旋翼自主飞行的嵌入式飞控工程。当前唯一实�
 
 | 验证范围 | 当前结果 | 证据 |
 |---|---|---|
-| Runtime / Task Manager / Startup 与 Shutdown 故障矩阵 | PASS | [Runtime CI](https://github.com/hujunjie-hub/Flight/actions/runs/46286371113) |
-| M7 Guard Host + ASan/UBSan | PASS | [M7 CI](https://github.com/hujunjie-hub/Flight/actions/runs/46286371132) |
+| Runtime / Task Manager / Startup 与 Shutdown 故障矩阵 | PASS | [Runtime CI](https://github.com/hujunjie-hub/Flight/actions/runs/46286590662) |
+| M7 Guard Host + ASan/UBSan | PASS | [M7 CI](https://github.com/hujunjie-hub/Flight/actions/runs/46286590638) |
 | 完整 SCons / Cortex-M7 固件链接 | BLOCKED | 当前 package tree 未生成，尚无当前固件 map/ELF |
 | M3 数值回归、M4/M5/M6 集成及完整 SIL | NOT_RUN | 当前基线尚未执行完整算法与闭环验证 |
 | H723 目标板、DMA/Cache、WCET、栈水位和波形 | NOT_RUN | 需要目标板实测 |
