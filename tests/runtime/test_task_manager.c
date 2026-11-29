@@ -31,6 +31,9 @@ static unsigned hold_deferred_cleanup;
 static unsigned interrupt_nest;
 static unsigned reenter_start;
 static int nested_start_result;
+static unsigned cancel_start_after_prepare;
+static unsigned cancel_during_startup_at;
+static unsigned runtime_initialize_calls;
 static unsigned reenter_stop;
 static Status nested_stop_result;
 static unsigned cancel_start_after_init;
@@ -92,7 +95,8 @@ void runtime_cancel_start(void)
 
 int runtime_start_cancelled(void)
 {
-    return cancel_start_after_init != 0u;
+    return cancel_start_after_init != 0u ||
+           cancel_start_after_prepare != 0u;
 }
 
 int runtime_mark_running(void)
@@ -103,6 +107,7 @@ int runtime_mark_running(void)
 
 int runtime_initialize(void)
 {
+    ++runtime_initialize_calls;
     if (reenter_start)
     {
         reenter_start = 0u;
@@ -276,6 +281,11 @@ rt_err_t rt_thread_startup(rt_thread_t thread)
         return -1;
     }
     thread->started = 1;
+    if (cancel_during_startup_at &&
+        startup_calls == cancel_during_startup_at)
+    {
+        cancel_start_after_init = 1u;
+    }
     return RT_EOK;
 }
 
@@ -477,6 +487,25 @@ static void test_init_failures_leave_manager_reusable(void)
     fail_sem_init = 0u;
 }
 
+static void test_stop_between_prepare_and_initialize_skips_resource_acquisition(void)
+{
+    const unsigned init_before = runtime_initialize_calls;
+    const unsigned shutdown_before = shutdown_calls;
+
+    cancel_start_after_prepare = 1u;
+    assert(runtime_start() != RT_EOK);
+    assert(runtime_initialize_calls == init_before);
+    assert(startup_calls == 0u && thread_count == 0u);
+    assert(shutdown_calls == shutdown_before + 1u);
+    assert(shutdown_result == STATUS_OK);
+    assert(task_manager_can_start());
+
+    cancel_start_after_prepare = 0u;
+    assert(runtime_start() == RT_EOK);
+    runtime_request_stop();
+    assert(task_manager_stop() == STATUS_OK);
+}
+
 static void test_stop_request_during_initialization_rolls_back(void)
 {
     const unsigned shutdown_before = shutdown_calls;
@@ -508,6 +537,27 @@ static void test_stop_request_during_thread_initialization_stops_acquisition(voi
 
     cancel_during_thread_init_at = 0u;
     cancel_start_after_init = 0u;
+}
+
+static void test_stop_request_during_thread_startup_stops_starting_suffix(void)
+{
+    const unsigned shutdown_before = shutdown_calls;
+
+    cancel_start_after_init = 0u;
+    cancel_during_startup_at = 2u;
+    assert(runtime_start() != RT_EOK);
+    assert(startup_calls == 2u);
+    assert(detach_calls == EXPECTED_TASK_COUNT - 2u);
+    assert(cleanup_calls == EXPECTED_TASK_COUNT);
+    assert(shutdown_calls == shutdown_before + 1u);
+    assert(shutdown_result == STATUS_OK);
+    assert(task_manager_can_start());
+
+    cancel_during_startup_at = 0u;
+    cancel_start_after_init = 0u;
+    assert(runtime_start() == RT_EOK);
+    runtime_request_stop();
+    assert(task_manager_stop() == STATUS_OK);
 }
 
 static void test_reentrant_start_is_rejected(void)
@@ -578,8 +628,10 @@ int main(void)
     test_reentrant_start_is_rejected();
     test_concurrent_stop_is_serialized();
     test_partial_start_rollback();
+    test_stop_between_prepare_and_initialize_skips_resource_acquisition();
     test_stop_request_during_initialization_rolls_back();
     test_stop_request_during_thread_initialization_stops_acquisition();
+    test_stop_request_during_thread_startup_stops_starting_suffix();
     test_timeout_retains_resources_then_retries();
     test_owner_cannot_join_itself();
     test_detach_failure_is_retryable();

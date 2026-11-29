@@ -341,6 +341,14 @@ int runtime_start(void)
         return -RT_EBUSY;
     }
 
+    /* Stop may be requested after Runtime reserves INITIALIZING but before
+     * the Task Manager reserves STARTING. Roll back the empty transaction
+     * without acquiring sensors, IPCs, or algorithm modules. */
+    if (runtime_start_cancelled())
+    {
+        return task_manager_rollback_start(-RT_EBUSY);
+    }
+
     result = runtime_initialize();
     if (result != RT_EOK)
     {
@@ -415,6 +423,11 @@ int runtime_start(void)
             break;
         }
         g_thread_started[i] = 1u;
+        if (runtime_start_cancelled())
+        {
+            result = -RT_EBUSY;
+            break;
+        }
     }
 
     if (result == RT_EOK)

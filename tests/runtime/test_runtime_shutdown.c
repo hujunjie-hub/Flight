@@ -18,6 +18,8 @@ static unsigned actuator_stop_calls, actuator_stop_fail_at;
 static unsigned task_stop_failures, hil_close_failures, radio_failures;
 static unsigned reenter_shutdown;
 static Status nested_shutdown_result;
+static unsigned reenter_service;
+static Status nested_service_result;
 static unsigned imu_stop_failures, guidance_failures, fms_failures;
 static unsigned controller_failures, estimator_failures;
 static unsigned dshot_close_failures, data_deinit_failures;
@@ -46,6 +48,8 @@ static void reset_state(void)
     task_stop_failures = hil_close_failures = radio_failures = 0u;
     reenter_shutdown = 0u;
     nested_shutdown_result = STATUS_OK;
+    reenter_service = 0u;
+    nested_service_result = STATUS_OK;
     imu_stop_failures = guidance_failures = fms_failures = 0u;
     controller_failures = estimator_failures = 0u;
     dshot_close_failures = data_deinit_failures = 0u;
@@ -78,6 +82,11 @@ Status task_manager_stop(void)
     {
         reenter_shutdown = 0u;
         nested_shutdown_result = runtime_shutdown();
+    }
+    if (reenter_service)
+    {
+        reenter_service = 0u;
+        nested_service_result = runtime_service();
     }
     if (task_stop_failures) { --task_stop_failures; return STATUS_DEADLINE_MISSED; }
     return STATUS_OK;
@@ -338,6 +347,84 @@ static void test_multiple_release_failures_advance_one_owner_per_retry(void)
     assert(!runtime_shutdown_pending());
 }
 
+static void test_start_is_rejected_until_deferred_shutdown_finishes(void)
+{
+    reset_state();
+    hil_close_failures = 1u;
+    assert(runtime_shutdown() == STATUS_NOT_READY);
+    assert(runtime_shutdown_pending());
+
+    /* A new Runtime generation cannot acquire any resource while the old
+     * generation still owns a UART/device/IPC after a failed Close. */
+    assert(runtime_prepare_start() == -RT_EBUSY);
+    assert(runtime_shutdown_pending());
+    assert(runtime_service() == STATUS_OK);
+    assert(!runtime_shutdown_pending());
+
+    assert(runtime_prepare_start() == RT_EOK);
+    runtime_cancel_start();
+    assert(runtime_prepare_start() == RT_EOK);
+    runtime_cancel_start();
+}
+
+static void test_stop_during_initialization_publishes_cancel_only(void)
+{
+    reset_state();
+    assert(runtime_prepare_start() == RT_EOK);
+    assert(!runtime_start_cancelled());
+
+    /* runtime_stop() must not tear down partially initialized modules from
+     * another execution context. The Start owner performs the rollback. */
+    assert(runtime_stop() == STATUS_NOT_READY);
+    assert(runtime_start_cancelled());
+    assert(!runtime_shutdown_pending());
+    assert(call_count == 0u);
+
+    runtime_cancel_start();
+    assert(!runtime_start_cancelled());
+    assert(runtime_prepare_start() == RT_EOK);
+    runtime_cancel_start();
+}
+
+static void test_repeated_stop_retries_deferred_shutdown(void)
+{
+    reset_state();
+    hil_close_failures = 1u;
+
+    assert(runtime_stop() == STATUS_NOT_READY);
+    assert(runtime_shutdown_pending());
+    assert(count_call(CALL_HIL_CLOSE) == 1u);
+
+    assert(runtime_stop() == STATUS_OK);
+    assert(!runtime_shutdown_pending());
+    assert(count_call(CALL_HIL_CLOSE) == 2u);
+    assert(count_call(CALL_TASK_STOP) == 2u);
+}
+
+static void test_runtime_service_does_not_teardown_initializing_runtime(void)
+{
+    reset_state();
+    assert(runtime_prepare_start() == RT_EOK);
+    assert(runtime_stop() == STATUS_NOT_READY);
+    assert(!runtime_shutdown_pending());
+
+    /* Service is a STOPPING retry owner, not a second START rollback owner. */
+    assert(runtime_service() == STATUS_OK);
+    assert(call_count == 0u);
+    runtime_cancel_start();
+}
+
+static void test_runtime_service_reentry_is_serialized_with_shutdown(void)
+{
+    reset_state();
+    reenter_service = 1u;
+
+    assert(runtime_shutdown() == STATUS_OK);
+    assert(nested_service_result == STATUS_NOT_READY);
+    assert(count_call(CALL_TASK_STOP) == 1u);
+    assert(!runtime_shutdown_pending());
+}
+
 static void test_reentrant_runtime_shutdown_is_serialized(void)
 {
     reset_state();
@@ -409,6 +496,11 @@ int main(void)
     test_controller_stop_failure_blocks_estimator_and_later_owners();
     test_estimator_stop_failure_blocks_output_release();
     test_multiple_release_failures_advance_one_owner_per_retry();
+    test_start_is_rejected_until_deferred_shutdown_finishes();
+    test_stop_during_initialization_publishes_cancel_only();
+    test_repeated_stop_retries_deferred_shutdown();
+    test_runtime_service_does_not_teardown_initializing_runtime();
+    test_runtime_service_reentry_is_serialized_with_shutdown();
     test_reentrant_runtime_shutdown_is_serialized();
     test_final_inhibit_failure_blocks_dshot_close_and_ipc_detach();
     test_dshot_close_failure_blocks_runtime_data_detach();

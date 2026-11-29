@@ -39,7 +39,17 @@ Run sh tests/runtime/run_task_manager_tests.sh to execute:
   Close, telemetry reclaim, IMU stop, each Guidance/FMS/Controller/Estimator
   Stop gate, DShot Close, and RuntimeData Deinit.
 - Chained HIL, telemetry, IMU, Guidance, DShot, and RuntimeData failures across
-  successive Shutdown service retries, plus reentrant Shutdown serialization.
+  successive Shutdown service retries, plus reentrant Shutdown and Runtime
+  Service serialization.
+- Start rejection while a previous Shutdown is pending; Stop during Runtime
+  INITIALIZING publishes cancellation without allowing Service to tear down
+  partially initialized owners.
+- Stop cancellation between Runtime preparation and Task Manager reservation,
+  during Runtime initialization, during TCB initialization, and during the
+  TCB startup prefix; rollback must stop acquiring new owners and clean only
+  the resources already acquired.
+- Repeated Stop retries the same deferred shutdown generation without
+  reopening the Start gate.
 - Task Manager partial TCB-detach prefix preservation, cleanup-semaphore
   Detach failure/retry after all TCB acknowledgements, repeated Shutdown
   service, and restart after cleanup.
