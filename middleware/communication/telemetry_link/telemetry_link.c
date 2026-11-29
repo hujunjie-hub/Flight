@@ -71,14 +71,14 @@ Status telemetry_link_release_radio(void)
 {
   radio_released = 1u;
 
-  if (radio_active)
+  /* Close unconditionally: data_radio_open() may have acquired the UART
+   * before callback/queue setup failed, while radio_active is still false.
+   * The device adapter owns that partial-open handle and closes it idempotently. */
+  if (!data_radio_close())
   {
-    if (!data_radio_close())
-    {
-      return STATUS_NOT_READY;
-    }
-    radio_active = 0u;
+    return STATUS_NOT_READY;
   }
+  radio_active = 0u;
 
   if (tx_queue_ready)
   {
@@ -103,14 +103,12 @@ Status telemetry_link_reclaim_radio(void)
 
   /* A previous release may have failed after closing the UART but before
    * detaching its TX queue. Retry that ownership transition before reopening. */
-  if (radio_active)
+  /* Also recover a partial adapter open left by a failed queue setup. */
+  if (!data_radio_close())
   {
-    if (!data_radio_close())
-    {
-      return STATUS_NOT_READY;
-    }
-    radio_active = 0u;
+    return STATUS_NOT_READY;
   }
+  radio_active = 0u;
   if (tx_queue_ready)
   {
     if (rt_mq_detach(&tx_queue) != RT_EOK)
@@ -131,20 +129,20 @@ Status telemetry_link_reclaim_radio(void)
 
 void telemetry_link_send(uint32_t id,unsigned extra,const uint8_t *payload,unsigned len) {
   uint8_t frame[TX_FRAME_SIZE];
-  if(!radio_active || tx_pending+data_radio_tx_busy()>=TX_CAPACITY) { tx_dropped++; return; }
+  if(radio_released || !radio_active || tx_pending+data_radio_tx_busy()>=TX_CAPACITY) { tx_dropped++; return; }
   const size_t size=wire_encode(id,(uint8_t)extra,payload,len,tx_sequence++,frame,sizeof(frame));
   if(!size || rt_mq_send(&tx_queue,frame,size)!=RT_EOK) { tx_dropped++; return; }
   ++tx_pending;
 }
 void telemetry_link_poll_transmit(void) {
-  if(!radio_active || data_radio_tx_busy() || !tx_pending) return;
+  if(radio_released || !radio_active || data_radio_tx_busy() || !tx_pending) return;
   const rt_ssize_t expected=rt_mq_recv(&tx_queue,tx_frame,sizeof(tx_frame),0);
   if(expected<=0) return;
   --tx_pending;
   if(data_radio_write(tx_frame,(size_t)expected)!=(size_t)expected) tx_dropped++;
 }
 bool telemetry_link_tx_idle(void) {
-  return radio_active && !tx_pending && !data_radio_tx_busy();
+  return !radio_released && radio_active && !tx_pending && !data_radio_tx_busy();
 }
 
 static Status open_radio(void)

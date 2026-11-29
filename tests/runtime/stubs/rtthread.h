@@ -1,5 +1,6 @@
 #ifndef FLIGHT_TEST_RTTHREAD_H
 #define FLIGHT_TEST_RTTHREAD_H
+#include <stddef.h>
 #include <stdint.h>
 
 typedef uint8_t rt_uint8_t;
@@ -8,6 +9,8 @@ typedef int32_t rt_int32_t;
 typedef int rt_err_t;
 typedef uint32_t rt_tick_t;
 typedef intptr_t rt_base_t;
+typedef long rt_ssize_t;
+typedef size_t rt_size_t;
 
 struct rt_thread;
 typedef struct rt_thread *rt_thread_t;
@@ -28,6 +31,16 @@ struct rt_semaphore {
     const char *name;
 };
 
+struct rt_messagequeue {
+    unsigned count;
+    int initialized;
+    const char *name;
+};
+
+#define RT_ALIGN_SIZE 4u
+#define RT_MQ_BUF_SIZE(size, count) ((size) * (count))
+#define rt_align(n) __attribute__((aligned(n)))
+
 #define RT_EOK 0
 #define RT_EBUSY 1
 #define RT_IPC_FLAG_FIFO 0u
@@ -38,6 +51,13 @@ rt_err_t rt_sem_init(struct rt_semaphore *sem, const char *name,
 rt_err_t rt_sem_release(struct rt_semaphore *sem);
 rt_err_t rt_sem_take(struct rt_semaphore *sem, rt_int32_t wait);
 rt_err_t rt_sem_detach(struct rt_semaphore *sem);
+rt_err_t rt_mq_init(struct rt_messagequeue *mq, const char *name, void *pool,
+                    rt_size_t msg_size, rt_size_t pool_size, unsigned flag);
+rt_err_t rt_mq_detach(struct rt_messagequeue *mq);
+rt_err_t rt_mq_send(struct rt_messagequeue *mq, const void *buffer, rt_size_t size);
+rt_ssize_t rt_mq_recv(struct rt_messagequeue *mq, void *buffer, rt_size_t size,
+                      rt_int32_t timeout);
+int rt_kprintf(const char *format, ...);
 
 rt_err_t rt_thread_init(struct rt_thread *thread, const char *name,
                         void (*entry)(void *), void *parameter, void *stack,

@@ -21,3 +21,29 @@ build_and_run() {
 build_and_run production
 build_and_run simulation -DFLIGHT_SIM_LINK
 build_and_run storage -DFLIGHT_LOGGER_ENABLE -DFLIGHT_NOR_LOG_ENABLE
+
+build_and_run_data_radio() {
+    cc -std=c99 -Wall -Wextra -Werror \
+        -I"$ROOT/tests/runtime/stubs" \
+        -I"$ROOT/sensor_device/telemetry/data_radio" \
+        "$ROOT/sensor_device/telemetry/data_radio/data_radio.c" \
+        "$ROOT/tests/runtime/test_data_radio.c" \
+        -o "$BUILD_DIR/data_radio"
+    "$BUILD_DIR/data_radio"
+}
+
+build_and_run_data_radio
+
+build_and_run_telemetry_ownership() {
+    cc -std=c99 -Wall -Wextra -Werror -DFLIGHT_SIM_LINK \
+        -I"$ROOT/tests/runtime/stubs" \
+        -I"$ROOT/middleware/communication" \
+        "$ROOT/middleware/communication/telemetry_link/telemetry_link.c" \
+        "$ROOT/tests/runtime/test_telemetry_link_ownership.c" \
+        -o "$BUILD_DIR/telemetry_link"
+    "$BUILD_DIR/telemetry_link" partial
+    "$BUILD_DIR/telemetry_link" queue-failure
+    "$BUILD_DIR/telemetry_link" close-retry
+}
+
+build_and_run_telemetry_ownership

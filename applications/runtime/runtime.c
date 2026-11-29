@@ -193,6 +193,25 @@ bool runtime_nor_writes_allowed(void)
 }
 #endif
 
+static int runtime_initialization_cancelled(void)
+{
+    int cancelled;
+    rt_base_t level = rt_hw_interrupt_disable();
+
+    cancelled = shutdown_requested ||
+                runtime_lifecycle != RUNTIME_LIFECYCLE_INITIALIZING;
+    rt_hw_interrupt_enable(level);
+    return cancelled;
+}
+
+#define CHECK_START_CANCELLED() do {                                      \
+    if (runtime_initialization_cancelled())                               \
+    {                                                                     \
+        runtime_stats.last_error = STATUS_NOT_READY;                     \
+        goto stop_runtime;                                                \
+    }                                                                     \
+} while (0)
+
 int runtime_initialize(void)
 {
     static const ActuatorDriver driver = {
@@ -221,7 +240,9 @@ int runtime_initialize(void)
     {
         goto stop_runtime;
     }
+    CHECK_START_CANCELLED();
     load_bench_config(&config);
+    CHECK_START_CANCELLED();
     if (!config.provisional || config.actuator.payload.output_policy_id != FLIGHT_OUTPUT_POLICY_ID ||
         config.fms.payload.output_policy_id != FLIGHT_OUTPUT_POLICY_ID)
     {
@@ -238,6 +259,7 @@ int runtime_initialize(void)
             goto stop_runtime;
         }
     }
+    CHECK_START_CANCELLED();
     {
         const Status status = runtime_calibration_init(&config.imu);
         if (status != STATUS_OK)
@@ -246,6 +268,7 @@ int runtime_initialize(void)
             goto stop_runtime;
         }
     }
+    CHECK_START_CANCELLED();
     /* MAG heading aiding requires a stored magnetometer calibration; enabling
      * it without one would bias heading, so the product default (disabled) is
      * kept unless CAL_MAG_OK exists. */
@@ -266,6 +289,7 @@ int runtime_initialize(void)
         runtime_stats.last_error = STATUS_NOT_READY;
         goto stop_runtime;
     }
+    CHECK_START_CANCELLED();
 #ifdef FLIGHT_SIM_LINK
     /* The HIL link takes the telemetry UART before any task polls it; M1 then
      * never opens that device, so only task_sim reads HIL frames from it. */
@@ -277,6 +301,7 @@ int runtime_initialize(void)
             goto stop_runtime;
         }
     }
+    CHECK_START_CANCELLED();
 #endif
     {
         const Status status = actuator_device_start();
@@ -286,6 +311,7 @@ int runtime_initialize(void)
             goto stop_runtime;
         }
     }
+    CHECK_START_CANCELLED();
     {
         const Status status = sensor_imu_start(signal_imu_ready);
         if (status != STATUS_OK)
@@ -294,8 +320,10 @@ int runtime_initialize(void)
             goto stop_runtime;
         }
     }
+    CHECK_START_CANCELLED();
 
 #define INIT_PORT(call) do {                                              \
+    CHECK_START_CANCELLED();                                              \
     Status result = (call);                                               \
     if (result != STATUS_OK)                                             \
     {                                                                    \
@@ -303,6 +331,7 @@ int runtime_initialize(void)
         runtime_stats.last_error = result;                                \
         goto stop_runtime;                                               \
     }                                                                    \
+    CHECK_START_CANCELLED();                                              \
 } while (0)
     INIT_PORT(actuator_guard_set_driver(&driver));
     INIT_PORT(estimator_validate(&config.profile));
@@ -322,6 +351,7 @@ int runtime_initialize(void)
     INIT_PORT(actuator_init(&config.actuator));
     INIT_PORT(task_sensor_prepare(&config.imu, &config.estimator.payload, &clock));
 #undef INIT_PORT
+#undef CHECK_START_CANCELLED
     (void)estimator_get_snapshot(&runtime_data.nav);
     (void)estimator_get_capability(&runtime_data.nav_cap);
     (void)actuator_poll(runtime_now_us(), &runtime_data.actuator);

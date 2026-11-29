@@ -30,6 +30,7 @@ static unsigned reenter_start;
 static int nested_start_result;
 static unsigned reenter_stop;
 static Status nested_stop_result;
+static unsigned cancel_start_after_init;
 
 int runtime_start(void);
 
@@ -87,7 +88,7 @@ void runtime_cancel_start(void)
 
 int runtime_start_cancelled(void)
 {
-    return 0;
+    return cancel_start_after_init != 0u;
 }
 
 int runtime_mark_running(void)
@@ -351,6 +352,23 @@ static void test_init_failures_leave_manager_reusable(void)
     fail_sem_init = 0u;
 }
 
+static void test_stop_request_during_initialization_rolls_back(void)
+{
+    const unsigned shutdown_before = shutdown_calls;
+
+    cancel_start_after_init = 1u;
+    assert(runtime_start() != RT_EOK);
+    assert(startup_calls == 0u && detach_calls == 0u && cleanup_calls == 0u);
+    assert(shutdown_calls == shutdown_before + 1u);
+    assert(shutdown_result == STATUS_OK);
+    assert(task_manager_can_start());
+
+    cancel_start_after_init = 0u;
+    assert(runtime_start() == RT_EOK);
+    runtime_request_stop();
+    assert(task_manager_stop() == STATUS_OK);
+}
+
 static void test_reentrant_start_is_rejected(void)
 {
     reenter_start = 1u;
@@ -415,6 +433,7 @@ static void test_cleanup_ack_is_per_thread_and_idempotent(void)
 int main(void)
 {
     test_normal_stop_and_restart();
+    test_stop_request_during_initialization_rolls_back();
     test_reentrant_start_is_rejected();
     test_concurrent_stop_is_serialized();
     test_partial_start_rollback();
