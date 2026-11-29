@@ -31,11 +31,9 @@ typedef struct {
   int mag_reference_valid;
   float baro_reference_offset_m;
   float baro_drift_m_per_min;
-  uint32_t baro_samples;
   int baro_reference_valid;
   uint64_t baro_first_us;
   uint64_t last_metrics_us;
-  uint32_t attitude_samples;
 } SensorMetricState;
 static SensorMetricState metrics_state;
 
@@ -119,21 +117,22 @@ void task_sensor_metrics_measurement(const SensorMeasurement *m, const Navigatio
             0.05f * (slope - metrics_state.baro_drift_m_per_min);
       }
     }
-    if (metrics_state.baro_samples < UINT32_MAX) ++metrics_state.baro_samples;
   }
 }
 
 void task_sensor_metrics_publish(const NavigationSnapshot *nav, uint64_t now) {
   RuntimeSensorMetrics out;
   unsigned axis;
-  if (metrics_state.last_metrics_us != 0u && now - metrics_state.last_metrics_us < 500000u)
-    return;
-  metrics_state.last_metrics_us = now;
-  memset(&out, 0, sizeof(out));
-  out.updated_us = now;
   if (!nav) {
     return;
   }
+  if (metrics_state.last_metrics_us != 0u && now >= metrics_state.last_metrics_us &&
+      now - metrics_state.last_metrics_us < 500000u) {
+    return;
+  }
+  metrics_state.last_metrics_us = now;
+  memset(&out, 0, sizeof(out));
+  out.updated_us = now;
   if ((nav->core.valid_mask & NAV_VALID_ATTITUDE) &&
       isfinite(nav->core.attitude_std_rad[0]) && isfinite(nav->core.attitude_std_rad[1]) &&
       isfinite(nav->core.attitude_std_rad[2])) {
@@ -143,7 +142,6 @@ void task_sensor_metrics_publish(const NavigationSnapshot *nav, uint64_t now) {
     if (magnitude_deg > 180.0f) magnitude_deg = 180.0f;
     out.attitude_error_deg = magnitude_deg;
     out.validity_mask |= RUNTIME_METRIC_ATTITUDE_ERROR;
-    ++metrics_state.attitude_samples;
   }
   if (metrics_state.stationary_samples >= 1000u) {
     float variance = 0.0f;
@@ -155,7 +153,8 @@ void task_sensor_metrics_publish(const NavigationSnapshot *nav, uint64_t now) {
     out.mag_interference_gauss = metrics_state.mag_interference_gauss;
     out.validity_mask |= RUNTIME_METRIC_MAG_INTERFERENCE;
   }
-  if (metrics_state.baro_reference_valid && now - metrics_state.baro_first_us >= 20000000u) {
+  if (metrics_state.baro_reference_valid && now >= metrics_state.baro_first_us &&
+      now - metrics_state.baro_first_us >= 20000000u) {
     out.baro_drift_m_per_min = metrics_state.baro_drift_m_per_min;
     out.validity_mask |= RUNTIME_METRIC_BARO_DRIFT;
   }
