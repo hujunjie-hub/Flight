@@ -1,5 +1,9 @@
+#if defined(FLIGHT_RUNTIME_DATA_LIFECYCLE_TEST)
+#include "../../tests/runtime/runtime_data_lifecycle_test_stub.h"
+#else
 #include "runtime_internal.h"
 #include "contract_checks/algorithm_checks.h"
+#endif
 #include <string.h>
 
 RuntimeData runtime_data;
@@ -155,104 +159,79 @@ init_failed:
 
 Status runtime_data_deinit(void)
 {
-    Status status = STATUS_OK;
-
 #ifdef FLIGHT_NOR_LOG_ENABLE
     if (critical_queue_ready)
     {
-        if (rt_mq_detach(&critical_queue) == RT_EOK)
+        if (rt_mq_detach(&critical_queue) != RT_EOK)
         {
-            critical_queue_ready = 0u;
+            return STATUS_NOT_READY;
         }
-        else
-        {
-            status = STATUS_NOT_READY;
-        }
+        critical_queue_ready = 0u;
     }
 #endif
 #ifdef FLIGHT_LOGGER_ENABLE
     if (log_event_queue_ready)
     {
-        if (rt_mq_detach(&log_event_queue) == RT_EOK)
+        if (rt_mq_detach(&log_event_queue) != RT_EOK)
         {
-            log_event_queue_ready = 0u;
+            return STATUS_NOT_READY;
         }
-        else
-        {
-            status = STATUS_NOT_READY;
-        }
+        log_event_queue_ready = 0u;
     }
 #endif
     if (measurement_queue_ready)
     {
-        if (rt_mq_detach(&measurement_queue) == RT_EOK)
+        if (rt_mq_detach(&measurement_queue) != RT_EOK)
         {
-            measurement_queue_ready = 0u;
+            return STATUS_NOT_READY;
         }
-        else
-        {
-            status = STATUS_NOT_READY;
-        }
+        measurement_queue_ready = 0u;
     }
     if (request_queue_ready)
     {
-        if (rt_mq_detach(&request_queue) == RT_EOK)
+        if (rt_mq_detach(&request_queue) != RT_EOK)
         {
-            request_queue_ready = 0u;
+            return STATUS_NOT_READY;
         }
-        else
-        {
-            status = STATUS_NOT_READY;
-        }
+        request_queue_ready = 0u;
     }
     if (event_queue_ready)
     {
-        if (rt_mq_detach(&event_queue) == RT_EOK)
+        if (rt_mq_detach(&event_queue) != RT_EOK)
         {
-            event_queue_ready = 0u;
+            return STATUS_NOT_READY;
         }
-        else
-        {
-            status = STATUS_NOT_READY;
-        }
+        event_queue_ready = 0u;
     }
     if (data_plan_event_ready)
     {
-        if (rt_sem_detach(&runtime_data.plan_event) == RT_EOK)
+        if (rt_sem_detach(&runtime_data.plan_event) != RT_EOK)
         {
-            data_plan_event_ready = 0u;
+            return STATUS_NOT_READY;
         }
-        else
-        {
-            status = STATUS_NOT_READY;
-        }
+        data_plan_event_ready = 0u;
     }
     if (data_imu_event_ready)
     {
-        if (rt_sem_detach(&runtime_data.imu_event) == RT_EOK)
+        if (rt_sem_detach(&runtime_data.imu_event) != RT_EOK)
         {
-            data_imu_event_ready = 0u;
+            return STATUS_NOT_READY;
         }
-        else
-        {
-            status = STATUS_NOT_READY;
-        }
+        data_imu_event_ready = 0u;
     }
     if (data_mutex_ready)
     {
-        if (rt_mutex_detach(&runtime_data.mutex) == RT_EOK)
+        if (rt_mutex_detach(&runtime_data.mutex) != RT_EOK)
         {
-            data_mutex_ready = 0u;
+            return STATUS_NOT_READY;
         }
-        else
-        {
-            status = STATUS_NOT_READY;
-        }
+        data_mutex_ready = 0u;
     }
 
-    return runtime_data_has_resources() ? STATUS_NOT_READY : status;
+    return runtime_data_has_resources() ? STATUS_NOT_READY : STATUS_OK;
 }
 
+#ifndef FLIGHT_RUNTIME_DATA_LIFECYCLE_TEST
 int runtime_data_lock(rt_int32_t wait)
 {
     return data_mutex_ready && rt_mutex_take(&runtime_data.mutex, wait) == RT_EOK;
@@ -533,3 +512,5 @@ bool runtime_data_take_measurement(SensorMeasurement *out)
     return measurement_queue_ready && out &&
            rt_mq_recv(&measurement_queue, out, sizeof(*out), 0) == (rt_ssize_t)sizeof(*out);
 }
+
+#endif /* !FLIGHT_RUNTIME_DATA_LIFECYCLE_TEST */

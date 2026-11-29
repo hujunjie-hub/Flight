@@ -7,6 +7,7 @@
 RuntimeData runtime_data;
 
 static struct rt_thread *threads[16];
+static unsigned detach_attempts[16];
 static unsigned thread_count;
 static unsigned startup_calls;
 static unsigned detach_calls;
@@ -118,6 +119,7 @@ int runtime_initialize(void)
     critical_depth = 0u;
     fake_tick = 0u;
     memset(threads, 0, sizeof(threads));
+    memset(detach_attempts, 0, sizeof(detach_attempts));
     runtime_data.imu_event.initialized = 1;
     runtime_data.plan_event.initialized = 1;
     runtime_data.imu_event.count = 0u;
@@ -273,8 +275,18 @@ rt_err_t rt_thread_startup(rt_thread_t thread)
 
 rt_err_t rt_thread_detach(rt_thread_t thread)
 {
+    unsigned i;
     assert(critical_depth > 0u);
     ++detach_calls;
+    for (i = 0; i < thread_count; ++i)
+    {
+        if (threads[i] == thread)
+        {
+            ++detach_attempts[i];
+            break;
+        }
+    }
+    assert(i < thread_count);
     if (fail_detach_at && detach_calls == fail_detach_at)
     {
         return -1;
@@ -385,8 +397,40 @@ static void test_detach_failure_is_retryable(void)
     assert(shutdown_result == STATUS_NOT_READY && !task_manager_can_start());
     fail_start_at = 0u;
     fail_detach_at = 0u;
-    assert(task_manager_stop() == STATUS_OK);
+    assert(runtime_service() == STATUS_OK);
+    assert(!runtime_shutdown_pending());
     assert(task_manager_can_start());
+}
+
+static void test_partial_detach_failure_retries_only_unreleased_suffix(void)
+{
+    fail_start_at = 2u;
+    fail_detach_at = 2u;
+
+    assert(runtime_start() != RT_EOK);
+    assert(shutdown_result == STATUS_NOT_READY);
+    assert(detach_calls == 2u);
+    assert(threads[1]->detached);
+    assert(!threads[2]->detached);
+    assert(!task_manager_can_start());
+
+    fail_start_at = 0u;
+    fail_detach_at = 0u;
+    assert(runtime_service() == STATUS_OK);
+    assert(!runtime_shutdown_pending());
+    assert(detach_calls == EXPECTED_TASK_COUNT);
+    assert(detach_attempts[1] == 1u);
+    assert(detach_attempts[2] == 2u);
+    for (unsigned i = 3u; i < EXPECTED_TASK_COUNT; ++i)
+    {
+        assert(threads[i]->detached);
+        assert(detach_attempts[i] == 1u);
+    }
+    assert(task_manager_can_start());
+
+    assert(runtime_start() == RT_EOK);
+    runtime_request_stop();
+    assert(task_manager_stop() == STATUS_OK);
 }
 
 static void test_init_failures_leave_manager_reusable(void)
@@ -508,6 +552,7 @@ int main(void)
     test_timeout_retains_resources_then_retries();
     test_owner_cannot_join_itself();
     test_detach_failure_is_retryable();
+    test_partial_detach_failure_retries_only_unreleased_suffix();
     test_stop_from_interrupt_is_rejected();
     test_cleanup_ack_is_per_thread_and_idempotent();
     test_init_failures_leave_manager_reusable();

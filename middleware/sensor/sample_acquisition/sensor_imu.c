@@ -1,6 +1,7 @@
 #include "sample_acquisition/sensor_input.h"
 #include "adis16505.h"
 #include "ports/port_api.h"
+#include <rtdevice.h>
 
 /* TEMPORARY DIAGNOSTIC (H723 M3 replay bring-up): IMU acquisition age probe.
  * [0] arrival - sample_time for the last decoded sample, [1] its maximum,

@@ -2,6 +2,7 @@
 #include "dshot.h"
 #include "dshot_packet.h"
 #include "ports/port_api.h"
+#include <rtdevice.h>
 
 static rt_device_t dshot;
 static uint32_t pending_frame_count;

@@ -51,6 +51,26 @@ enum {
     RUNTIME_MODULE_ACTUATOR = 1u << 4
 };
 
+#ifdef FLIGHT_RUNTIME_SHUTDOWN_TEST
+void runtime_test_prepare_shutdown(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+
+    runtime_lifecycle = RUNTIME_LIFECYCLE_RUNNING;
+    running = 1u;
+    shutdown_in_progress = 0u;
+    shutdown_requested = 0u;
+    initialized_modules = RUNTIME_MODULE_ESTIMATOR |
+                          RUNTIME_MODULE_CONTROLLER |
+                          RUNTIME_MODULE_FMS |
+                          RUNTIME_MODULE_GUIDANCE |
+                          RUNTIME_MODULE_ACTUATOR;
+    runtime_stats.started = 1u;
+
+    rt_hw_interrupt_enable(level);
+}
+#endif
+
 /* Output policy of this image. BENCH_INHIBIT (1) is the only policy allowed in
  * a flight build. The Host SIL harness (tests/simulation/sil_flight.c) defines
  * FLIGHT_HOST_SIL to use SIM_CONTROLLED_STOP (2), which spec 04 section M7
@@ -563,6 +583,25 @@ Status runtime_shutdown(void)
         goto shutdown_deferred;
     }
 
+    /* Complete M7 guard Stop only after every task has acknowledged exit.
+     * The earlier call revokes the demand path before joining; this owner call
+     * confirms the module is stopped before any downstream resource is released. */
+    status = runtime_stop_module(RUNTIME_MODULE_ACTUATOR, actuator_stop);
+    if (status != STATUS_OK)
+    {
+        goto shutdown_deferred;
+    }
+
+    /* A failed first inhibit is allowed a guarded retry after all output tasks
+     * have exited. This post-join confirmation is a hard gate: no HIL, IMU,
+     * algorithm, DShot-close, or RuntimeData owner is released while inhibit
+     * remains unconfirmed. */
+    status = actuator_device_inhibit_checked();
+    if (status != STATUS_OK)
+    {
+        goto shutdown_deferred;
+    }
+
 #ifdef FLIGHT_SIM_LINK
     /* task_sim has exited and released its UART before the telemetry owner
      * attempts to reclaim the shared port. Failed close/reclaim is retryable. */
@@ -584,13 +623,7 @@ Status runtime_shutdown(void)
         goto shutdown_deferred;
     }
 
-    /* Complete module Stop only after every task has acknowledged exit. */
-    status = runtime_stop_module(RUNTIME_MODULE_ACTUATOR, actuator_stop);
-    if (status != STATUS_OK)
-    {
-        goto shutdown_deferred;
-    }
-
+    /* Stop the remaining algorithm modules only after their consumers exited. */
     status = runtime_stop_module(RUNTIME_MODULE_GUIDANCE, guidance_stop);
     if (status == STATUS_OK)
         status = runtime_stop_module(RUNTIME_MODULE_FMS, fms_policy_stop);
