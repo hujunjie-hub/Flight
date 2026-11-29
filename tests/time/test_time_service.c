@@ -241,6 +241,48 @@ static void test_utc_requires_pps_pairing(void)
         STATUS_NOT_READY);
 }
 
+static void test_utc_tracking_tracks_qualified_consecutive_anchors(void)
+{
+  TimeConfig config = base_config();
+  config.holdover_rate_bound_ppb = 500000u;
+  reset_clock(0u);
+  CHECK(systime_init(&config, fake_source) == STATUS_OK);
+  for (uint32_t seq = 1u; seq <= 9u; ++seq) {
+    fake_tick = (uint64_t)seq * TICK_HZ;
+    CHECK(submit_pps(fake_tick, seq) == STATUS_OK);
+  }
+  GnssTimeObservation observation = {0};
+  observation.utc_time_ns = 1700000000000000000ull;
+  observation.paired_pps_tick64 = fake_tick;
+  observation.pps_edge_sequence = 9u;
+  observation.time_epoch = 1u;
+  observation.receiver_accuracy_ns = 50000u;
+  observation.time_scale = TIME_SCALE_UTC;
+  observation.validity_flags = GNSS_TIME_UTC_VALID | GNSS_TIME_PPS_PAIRED;
+  CHECK(time_submit_gnss_time(&observation) == STATUS_OK);
+  ClockDomainMappingStatus before, after;
+  CHECK(time_get_mapping_status(CLOCK_DOMAIN_UTC_POSIX, &before) == STATUS_OK);
+
+  fake_tick = 10ull * TICK_HZ;
+  CHECK(submit_pps(fake_tick, 10u) == STATUS_OK);
+  observation.utc_time_ns += 1000500000ull;
+  observation.paired_pps_tick64 = fake_tick;
+  observation.pps_edge_sequence = 10u;
+  CHECK(time_submit_gnss_time(&observation) == STATUS_OK);
+  CHECK(time_get_mapping_status(CLOCK_DOMAIN_UTC_POSIX, &after) == STATUS_OK);
+  CHECK(after.mapping_epoch == before.mapping_epoch);
+  CHECK(after.uncertainty_ns >= observation.utc_time_ns - after.anchor_source_time_ns +
+                                observation.receiver_accuracy_ns);
+  CHECK(after.uncertainty_ns <= 150000u);
+  CHECK(after.mapping_state == CLOCK_MAPPING_DEGRADED);
+
+  fake_tick = 11ull * TICK_HZ + TICK_HZ / 10u;
+  CHECK(submit_pps(11ull * TICK_HZ, 11u) == STATUS_OK);
+  CHECK(time_get_mapping_status(CLOCK_DOMAIN_UTC_POSIX, &after) == STATUS_OK);
+  CHECK(after.uncertainty_ns <= 710000u);
+  CHECK(after.mapping_state == CLOCK_MAPPING_DEGRADED);
+}
+
 static void test_utc_uncertainty_limit(void)
 {
   TimeConfig config = base_config();
@@ -316,6 +358,7 @@ int main(void)
   test_pps_period_gate();
   test_pps_timeout_holdover();
   test_utc_locked();
+  test_utc_tracking_tracks_qualified_consecutive_anchors();
   test_utc_requires_pps_pairing();
   test_utc_uncertainty_limit();
   test_external_mapping();

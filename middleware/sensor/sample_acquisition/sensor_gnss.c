@@ -31,6 +31,11 @@ typedef struct
     uint8_t mapping_state;  /* ClockMappingState at admission; never relabelled */
 } GnssTimeMap;
 
+#if defined(FLIGHT_M3_COST_PROBE)
+volatile uint32_t gnss_time_probe[4]; /* over-bound, max bound ns, max reference age ms, last bound ns */
+volatile uint32_t gnss_rectime_probe[3]; /* accepted, receiver no solution, max accepted gap ms */
+#endif
+
 static Status gnss_time_map_from_status(const ClockDomainMappingStatus *status, uint64_t source_time_ns,
                                GnssTimeMap *out)
 {
@@ -91,6 +96,20 @@ static Status gnss_time_map_source(uint32_t source_clock_domain_id, uint64_t sou
         {
             return SENSOR_ERR_NOT_CONFIGURED;
         }
+#if defined(FLIGHT_M3_COST_PROBE)
+        if (status.uncertainty_ns > GNSS_OBS_MAPPING_MAX_UNCERTAINTY_NS)
+        {
+            const uint64_t age_ms = now.monotonic_us >= status.last_sync_local_us ?
+                (now.monotonic_us - status.last_sync_local_us) / 1000u : 0u;
+            const uint32_t bound = status.uncertainty_ns > UINT32_MAX ?
+                UINT32_MAX : (uint32_t)status.uncertainty_ns;
+            ++gnss_time_probe[0];
+            if (bound > gnss_time_probe[1]) gnss_time_probe[1] = bound;
+            if (age_ms > gnss_time_probe[2]) gnss_time_probe[2] =
+                age_ms > UINT32_MAX ? UINT32_MAX : (uint32_t)age_ms;
+            gnss_time_probe[3] = bound;
+        }
+#endif
     }
     return gnss_time_map_from_status(&status, source_time_ns, out);
 }
@@ -255,6 +274,15 @@ static void process_gnss_log(const UnicoreAsciiMessage *m, uint64_t now, SensorM
     if(time_submit_gnss_time(&observation)) {
       ++gnss_unmapped; ++gnss_unmapped_reason[SENSOR_GNSS_RECTIME_SUBMIT]; return;
     }
+#if defined(FLIGHT_M3_COST_PROBE)
+    ++gnss_rectime_probe[0];
+    if (mapping_reference_time != 0u && now >= mapping_reference_time) {
+      const uint64_t gap_ms = (now - mapping_reference_time) / 1000u;
+      if (gap_ms > gnss_rectime_probe[2]) {
+        gnss_rectime_probe[2] = gap_ms > UINT32_MAX ? UINT32_MAX : (uint32_t)gap_ms;
+      }
+    }
+#endif
     last_receiver_clock_offset_ns=m->receiver_clock_offset_ns;
     gps_to_utc_ns=(int64_t)m->utc_time_ns-(int64_t)m->gps_time_ns;
     mapping_reference_time=now; return;
@@ -423,7 +451,12 @@ void sensor_gnss_poll(uint64_t now, SensorMeasurementSink submit_measurement) {
           uint64_t arrival=now; (void)clock_now_us(&arrival);
           if (fed == 1) process_gnss_log(&gnss_message, arrival, submit_measurement);
           else if (gnss_message.kind == UNICORE_ASCII_BESTNAV) last_bestnav_arrival = arrival;
-          else if (gnss_message.kind == UNICORE_ASCII_RECTIME) last_rectime_arrival = arrival;
+          else if (gnss_message.kind == UNICORE_ASCII_RECTIME) {
+            last_rectime_arrival = arrival;
+#if defined(FLIGHT_M3_COST_PROBE)
+            ++gnss_rectime_probe[1];
+#endif
+          }
         }
       }
     }

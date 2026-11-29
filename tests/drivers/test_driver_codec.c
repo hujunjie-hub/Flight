@@ -71,6 +71,10 @@ static void check_bmp585_retry_edge(void)
     CHECK(!bmp585_retry_edge(true, false, 4u, 4u));
     CHECK(!bmp585_retry_edge(false, true, 4u, 4u));
     CHECK(!bmp585_retry_edge(true, true, UINT32_MAX, 0u));
+    CHECK(bmp585_retry_window(169999u, 100000u, 10000000u));
+    CHECK(!bmp585_retry_window(170000u, 100000u, 10000000u));
+    CHECK(bmp585_retry_window(20000u, 0xfffffff0u, 10000000u));
+    CHECK(!bmp585_retry_window(20000u, 10000u, 0u));
 }
 
 int main(void)

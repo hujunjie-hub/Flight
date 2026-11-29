@@ -730,10 +730,33 @@ static Status impl_time_submit_gnss_time(const GnssTimeObservation *observation)
       time.utc_offset_ns = (uint64_t)new_offset;
       time.utc_mapping_epoch++;
     } else {
-      time.utc_offset_ns = (uint64_t)((int64_t)time.utc_offset_ns + diff / 8);
+      int64_t correction = diff / 8;
+      const int64_t tracking_residual = (int64_t)time.config.utc_locked_uncertainty_ns;
+      const uint64_t offset_error = (uint64_t)(diff < 0 ? -diff : diff);
+      const uint64_t spacing = mono_at_pps > time.utc_anchor_mono_us ?
+                               mono_at_pps - time.utc_anchor_mono_us : 0u;
+      /* When consecutive qualified PPS anchors agree within their combined
+       * bounds, follow the fresh reference closely enough to keep an old
+       * smoothing residual from consuming the next second's holdover
+       * budget. Reacquisition and contradictory anchors retain slow tracking. */
+      const uint64_t predicted_uncertainty = time_utc_uncertainty_ns(&time, mono_at_pps);
+      if ((observation->validity_flags & GNSS_TIME_PPS_PAIRED) != 0u &&
+          time.discipline_state == LOCAL_TIMEBASE_LOCKED && time.local_valid != 0u &&
+          spacing >= 998000u && spacing <= 1002000u &&
+          accuracy_ns <= (uint64_t)tracking_residual &&
+          (offset_error <= predicted_uncertainty ||
+           offset_error - predicted_uncertainty <= accuracy_ns)) {
+        const int64_t residual = diff - correction;
+        if (residual > tracking_residual) {
+          correction = diff - tracking_residual;
+        } else if (residual < -tracking_residual) {
+          correction = diff + tracking_residual;
+        }
+      }
+      time.utc_offset_ns = (uint64_t)((int64_t)time.utc_offset_ns + correction);
       /* Include the part of the latest PPS correction still outside the
        * smoothed mapping. Its sign does not reduce receiver uncertainty. */
-      const int64_t residual = diff - diff / 8;
+      const int64_t residual = diff - correction;
       accuracy_ns += (uint64_t)(residual < 0 ? -residual : residual);
     }
   }

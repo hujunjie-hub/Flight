@@ -101,6 +101,13 @@ static inline bool bmp585_retry_edge(bool was_asserted, bool still_asserted,
     return was_asserted && still_asserted && before == after;
 }
 
+static inline bool bmp585_retry_window(uint32_t now, uint32_t edge, uint32_t tick_hz)
+{
+    /* Reserve the final millisecond of the 8 ms association window.
+     * The completed read still has to pass the full capture check. */
+    return (uint32_t)(now - edge) < 7u * (tick_hz / 1000u);
+}
+
 #if !defined(FLIGHT_DRIVER_CODEC_TEST)
 #include "timer_capture.h"
 
@@ -1775,6 +1782,7 @@ static uint32_t g_baro_drdy_consumed;     /* DRDY edges already claimed by a rea
 static uint32_t g_baro_tick_hz;           /* TIM2 tick rate for capture extension */
 #if defined(FLIGHT_M3_COST_PROBE)
 volatile uint32_t bmp585_read_probe[3]; /* bus failure, clock failure, retry retained */
+volatile uint32_t bmp585_recovery_probe[3]; /* retry attempted, ready read recovered, edge too old */
 #endif
 
 static int timebase_now(uint64_t *ticks)
@@ -1952,6 +1960,19 @@ static rt_err_t baro_close(rt_device_t dev)
     return RT_EOK;
 }
 
+static int baro_read_data_and_status(struct barometer_raw_sample *sample, uint8_t *ready)
+{
+    /* Read the complete data group before reaching clear-on-read INT_STATUS. */
+    uint8_t burst[BMP585_READY_OFFSET + 1u];
+    const int result = bmp5_get_regs(BMP5_REG_TEMP_DATA_XLSB, burst, sizeof(burst), &g_baro);
+    if (result == BMP5_OK)
+    {
+        *ready = burst[BMP585_READY_OFFSET];
+        memcpy(sample->data, burst, BMP585_PAYLOAD_BYTES);
+    }
+    return result;
+}
+
 static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
                             rt_size_t size)
 {
@@ -1975,8 +1996,8 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
     const rt_tick_t now = rt_tick_get();
     /* EXTI owns both fields. Mask interrupts only while taking the snapshot. */
     const rt_base_t irq_level = rt_hw_interrupt_disable();
-    const uint32_t drdy_seq = g_baro_drdy_seq;
-    const uint32_t drdy_raw = g_baro_drdy_raw;
+    uint32_t drdy_seq = g_baro_drdy_seq;
+    uint32_t drdy_raw = g_baro_drdy_raw;
     const bool drdy_asserted = rt_pin_read(BAROMETER_DATA_READY_PIN) == PIN_HIGH;
     rt_hw_interrupt_enable(irq_level);
     /* The latched pin avoids idle I2C transactions. A periodic status read
@@ -1990,17 +2011,31 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
         return 0;
     }
     g_baro_status_tick = now;
-    const uint32_t pending_edges = drdy_seq - g_baro_drdy_consumed;
+    bool edge_matches_data = drdy_asserted;
     if (drdy_asserted)
     {
-        /* Read all six data bytes before reaching clear-on-read INT_STATUS.
-         * The intervening registers are read-only and return zero. */
-        uint8_t burst[BMP585_READY_OFFSET + 1u];
-        result = bmp5_get_regs(BMP5_REG_TEMP_DATA_XLSB, burst, sizeof(burst), &g_baro);
-        if (!result)
+        result = baro_read_data_and_status(sample, &ready);
+        if (result && drdy_seq != g_baro_drdy_consumed)
         {
-            ready = burst[BMP585_READY_OFFSET];
-            memcpy(sample->data, burst, BMP585_PAYLOAD_BYTES);
+            const rt_base_t level = rt_hw_interrupt_disable();
+            const bool same_edge = bmp585_retry_edge(true,
+                rt_pin_read(BAROMETER_DATA_READY_PIN) == PIN_HIGH, drdy_seq, g_baro_drdy_seq);
+            const bool retry = same_edge &&
+                bmp585_retry_window(timebase_raw_ticks(), drdy_raw, g_baro_tick_hz);
+            rt_hw_interrupt_enable(level);
+#if defined(FLIGHT_M3_COST_PROBE)
+            bmp585_recovery_probe[2] += same_edge && !retry;
+#endif
+            if (retry)
+            {
+#if defined(FLIGHT_M3_COST_PROBE)
+                ++bmp585_recovery_probe[0];
+#endif
+                result = baro_read_data_and_status(sample, &ready);
+#if defined(FLIGHT_M3_COST_PROBE)
+                bmp585_recovery_probe[1] += result == BMP5_OK && (ready & BMP5_INT_ASSERTED_DRDY);
+#endif
+            }
         }
     }
     else
@@ -2009,10 +2044,22 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
         result = bmp5_get_interrupt_status(&ready, &g_baro);
         if (!result && (ready & BMP5_INT_ASSERTED_DRDY))
         {
+            /* A new edge can land while the status read is in flight. A low
+             * pin after that clear-on-read status lets us pair the edge before
+             * the data burst. A newer edge during the burst fails the check below. */
+            const rt_base_t level = rt_hw_interrupt_disable();
+            if (rt_pin_read(BAROMETER_DATA_READY_PIN) != PIN_HIGH)
+            {
+                drdy_seq = g_baro_drdy_seq;
+                drdy_raw = g_baro_drdy_raw;
+                edge_matches_data = true;
+            }
+            rt_hw_interrupt_enable(level);
             result = bmp5_get_regs(BMP5_REG_TEMP_DATA_XLSB, sample->data,
                                    BMP585_PAYLOAD_BYTES, &g_baro);
         }
     }
+    const uint32_t pending_edges = drdy_seq - g_baro_drdy_consumed;
     if (result)
     {
         /* INT_STATUS is clear-on-read. A failed transfer may occur before
@@ -2058,7 +2105,7 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
         {
             sample->capture_tick = now_ticks;
             uint64_t capture_tick;
-            if (pending_edges != 0u && drdy_asserted && drdy_seq == g_baro_drdy_seq &&
+            if (pending_edges != 0u && edge_matches_data && drdy_seq == g_baro_drdy_seq &&
                 bmp585_resolve_capture_tick(now_ticks, drdy_raw, g_baro_tick_hz,
                                             &capture_tick))
             {
