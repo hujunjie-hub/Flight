@@ -7,7 +7,14 @@
 
 ## 项目落位与官方资料入口
 
-M2 语义在 `middleware/sensor/`，M3 调度/状态发布在 `middleware/model/ins/`，项目 KF-GINS Port/适配在 `middleware/model/ins/kf_gins/`，Sensor Integrity 在 `middleware/sensor/`。可替换算法后端随使用方整体归档（KF-GINS 在 `middleware/model/ins/kf_gins/`）；器件原厂 SensorAPI 内联进 `sensor_device/` 的对应驱动文件；板级共享第三方包（CMSIS/HAL/CMSIS-Driver）仍在 `packages/`。采集复用 `libraries/HAL_Drivers/` 和 `board/`，不重新生成 SPI/I2C/UART/Timer/DMA 驱动。目录/构建唯一见03 §0，以下路径均相对 Flight 根。
+M2 语义在 `middleware/sensor/`，M3 调度/状态发布在 `middleware/model/ins/`，项目 KF-GINS Port/适配在 `middleware/model/ins/kf_gins/`，Sensor Integrity 在 `middleware/sensor/`。KF-GINS 的上游锁和修改记录位于其实现目录；器件原厂 SensorAPI 内联进 `sensor_device/` 对应驱动文件。板级共享 HAL/RT-Thread 代码复用 `libraries/HAL_Drivers/` 和 `rt-thread/`；当前 main 不存在根 `packages/`。采集不重新生成 SPI/I2C/UART/Timer/DMA 驱动。目录/构建唯一见03 §0，以下路径均相对 Flight 根。
+
+### 当前 main 实现与证据边界
+
+- `middleware/model/ins/kf_gins/UPSTREAM_LOCK.json`、`MODIFICATIONS.md`、裁剪核心、QUAD_X4 adapter 和数据集工具仍在当前树；上游来源记录可见，但原 `tests/`、`spec/validation/` 和历史 golden evidence 已删除，当前 main 的数值回归状态为 `NOT_RUN`。
+- `sensor_imu.c`、`sensor_gnss.c`、`sensor_baro_mag.c` 通过 RT-Thread 原生设备接口读取样本；ADIS DMA descriptor 是驱动内部对象，不是公共 ICD 类型。
+- 当前 H723 配置使用 30 ms Baro/Mag 辅助观测最小间隔和 800 µs/5 ms M3 replay 默认预算；台架 `FLIGHT_M3_BENCH_ALL_AIDING` 不属于生产默认。
+- 具体线程拆分见本文件 §8 和 07 §2.1.1；WCET、时间误差、融合准入和数据完整性均须用当前 main 的可复现测试重新验证。
 
 | 设备/输入 | 本地官方资料或用例 | 后续接入边界 |
 |---|---|---|
@@ -199,16 +206,25 @@ pool/ring high-water mark。
 
 ### 8. RTOS 调度与数据处理
 
-推荐逻辑任务： - `SensorIrq/DmaIsr`：中断上下文，最小化。 -
-`SensorIngestTask`：高优先级，消费 DMA descriptor，检查传输状态，复制到驱动私有样本队列并回收 DMA 槽。 - `M2SensorProcessTask`：通过原生设备读取原始样本，完成解码、校准和滤波后发布标准化测量。 -
-`M3InsPredictTask`：高优先级，消费 M2 IMU ring，执行 INS prediction。 -
-`SensorSlowTask`：处理中低频传感器的校准/滤波/质量检查。 -
-`EstimatorFusionTask`：处理 GNSS/VIO/Baro 等异步观测和延迟融合。 -
-`HealthTask`：低频统计和健康汇总。
+当前 main 的实际 RT-Thread 线程不是把每个逻辑阶段都拆成独立线程：
 
-这是逻辑任务划分，不强制每个传感器单独创建 RTOS
-task。任务数量和优先级必须根据 WCET 和调度分析确定。优先级要保证 ingest
-worker 及时释放 DMA buffer，同时 estimator 按时消费 IMU ring。
+| 实际线程 | 当前工作 |
+|---|---|
+| `task_sensor`（IMU事件或1 ms超时） | IMU 原生设备样本接入、M2 标准化/质量、M3 高频传播和观测提交、M6 快速控制；不另建 `SensorIngestTask` / `M2SensorProcessTask` 线程。 |
+| `task_barometer`、`task_magnetometer`（各2 ms poll） | 分别读取 BMP585/BMM350 原生设备，转换捕获时间、校准/滤波并向 M3 提交候选测量。 |
+| `task_communication`（4 ms） | RC/GCS/数传通信，并轮询 GNSS 接收缓存；GNSS 接收机输出率与任务轮询率是不同概念。 |
+| `task_mission`（20 ms或规划事件） | M4 FMS 与 M5 当前已接入的任务参考生成。 |
+| `task_mpc`（20 ms） | 50 Hz MPC 外环。 |
+| `task_actuator`（1 ms） | M7 Permit/Demand 复核和输出守卫；H723 `BENCH_INHIBIT` 不提交物理输出。 |
+| `task_supervisor`（100 ms） | 心跳/看门狗监督。 |
+| `task_logger`、`task_flash`（各50 ms） | 分别独占 SD 日志和 NOR 关键事件写入。 |
+| `task_sim`（1 ms，`FLIGHT_SIM_LINK`） | 可选 HIL 线程；当前 `.config` 未启用。 |
+
+完整线程优先级、栈和条件编译见 07 §2.1.1。上表是当前源码实现，不代表所有逻辑阶段都拥有独立线程。
+
+采样率、轮询率、融合准入率必须分开记录：ADIS IMU 目标 ODR 为 1 kHz；BMP585/BMM350 目标 ODR 为 100 Hz，poll 线程周期 2 ms；GNSS 接收机目标输出约 10 Hz，通信任务每 4 ms 检查缓存。当前非 bench-all-aiding 配置在 `task_sensor.c` 对 Baro/Mag 辅助观测施加 `AIDING_MIN_INTERVAL_US=30000`，即每源最多约 33.3 Hz 的提交准入；原始样本采集/诊断频率不随该门控降低。H723 默认关闭 MAG aiding，只有显式校准/能力条件满足后才可启用。
+
+当前生产默认 M3 replay 预算为 800 µs / 5 ms token bucket；`FLIGHT_M3_BENCH_ALL_AIDING` 是台架专用覆盖，允许全速辅助准入并将预算提高到 3600 µs / 5 ms。不得把 bench 参数或台架数据写成生产默认。目标板 WCET、准入率和丢样率仍须按 09 重新取得可追溯证据。
 
 ### 9. STM32H723 D-Cache 与 DMA
 
@@ -307,7 +323,7 @@ ADIS16505-2 DRDY改接PA3/TIM2_CH4，UM982 PPS继续使用PA2/TIM2_CH3。两个�
 
 ### GNSS信号中断期间的采集链路
 
-UM982始终接入。GNSS失锁、串口数据中断或PPS丢失时，ADIS16505-2采集路径保持不变：PA3/TIM2_CH4捕获DRDY，TIM2 UIF扩展本地monotonic，捕获时间随SPI DMA descriptor传入M2。PA2/TIM2_CH3、UART4 RX DMA和GNSS解析/健康监控路径保持启用，持续等待真实信号恢复；不等待PPS才启动IMU，不补造测量时间。
+UM982始终接入。GNSS失锁、串口数据中断或PPS丢失时，ADIS16505-2采集路径保持不变：PA3/TIM2_CH4捕获DRDY，TIM2 UIF扩展本地monotonic；捕获 tick/序号由驱动私有 DMA descriptor 关联，并通过 RT-Thread 原生设备读取结果交给 M2。descriptor 不跨 M2/M3 公共接口暴露，也不存在旧 RawIngress/Lease 公共契约。PA2/TIM2_CH3、UART4 RX DMA和GNSS解析/健康监控路径保持启用，持续等待真实信号恢复；不等待PPS才启动IMU，不补造测量时间。
 
 ---
 
@@ -395,7 +411,7 @@ TIM2基线：
 - 目标计数频率10 MHz（100 ns/tick）；最终值必须根据实际RCC timer kernel clock、APB分频规则和PSC计算，并写入生成的板级常量。
 - 10 MHz时32位计数器约429.4967296 s回绕一次；UIF更新中断扩展为64位单调tick。
 - `TIM2_IRQn`统一优先级1；处理CC1比较、CC3、CC4、UIF、CC3OF/CC4OF；ISR禁止RTOS API。
-- CC4捕获值直接关联当前IMU DMA descriptor；CC4 ISR只走预配置、无锁、非阻塞SPI DMA启动快速路径。
+- CC4捕获值写入驱动私有 IMU DMA descriptor；descriptor 在驱动内部关联样本序号和 capture tick，M2 只通过原生 RT-Thread 设备读取样本及其元数据。CC4 ISR只走预配置、无锁、非阻塞SPI DMA启动快速路径。
 - 当前产品始终配置CC3/PPS输入捕获；无PPS边沿也不关闭CH3，不以等待PPS作为启动本地时钟/IMU的条件。
 - 输入滤波使用满足电气抗毛刺要求的最小必要值；输入滤波延迟和GPIO同步器延迟纳入时间误差预算。
 - DMA RX/TX完成时间、SPI EOT时间和M2消费时间分别记录，不覆盖硬件捕获时间。
