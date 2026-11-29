@@ -13,7 +13,7 @@ M2 语义在 `middleware/sensor/`，M3 调度/状态发布在 `middleware/model/
 
 ### 当前 main 实现与证据边界
 
-- `middleware/model/ins/kf_gins/UPSTREAM_LOCK.json`、`MODIFICATIONS.md`、裁剪核心、QUAD_X4 adapter 和数据集工具仍在当前树；上游来源记录可见，但原 `tests/`、`spec/validation/` 和历史 golden evidence 已删除，当前 main 的数值回归状态为 `NOT_RUN`。
+- `middleware/model/ins/kf_gins/UPSTREAM_LOCK.json`、`MODIFICATIONS.md`、裁剪核心、QUAD_X4 adapter 和数据集工具仍在当前树；上游来源记录可见，但原完整算法回归测试套件（包括 KF-GINS golden tests）、`spec/validation/` 和历史 golden evidence 已删除。当前根 `tests/` 仅恢复 `tests/runtime/` 与 `tests/actuation/` 两组专用 Host Stub 测试，没有 KF-GINS 数值回归用例，因此当前 main 的数值回归状态仍为 `NOT_RUN`。
 - `sensor_imu.c`、`sensor_gnss.c`、`sensor_baro_mag.c` 通过 RT-Thread 原生设备接口读取样本；ADIS DMA descriptor 是驱动内部对象，不是公共 ICD 类型。
 - 当前 H723 配置使用 30 ms Baro/Mag 辅助观测最小间隔和 800 µs/5 ms M3 replay 默认预算；台架 `FLIGHT_M3_BENCH_ALL_AIDING` 不属于生产默认。注意：`task_sensor.c` 邻近注释仍残留旧的400 µs/5 ms、8%说法，当前编译宏默认值800 µs/5 ms才与实际配置一致；该源码注释漂移需单独清理。
 - 具体线程拆分见本文件 §8 和 07 §2.1.1；WCET、时间误差、融合准入和数据完整性均须用当前 main 的可复现测试重新验证。
