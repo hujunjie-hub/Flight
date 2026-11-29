@@ -5,6 +5,7 @@
 #include "runtime_internal.h"
 
 RuntimeData runtime_data;
+RuntimeStats runtime_stats;
 
 static struct rt_thread *threads[16];
 static unsigned detach_attempts[16];
@@ -87,6 +88,7 @@ int runtime_running(void)
 
 int runtime_prepare_start(void)
 {
+    runtime_stats.last_error = STATUS_OK;
     return RT_EOK;
 }
 

@@ -14,7 +14,12 @@ typedef struct {
     struct rt_semaphore plan_event;
 } RuntimeData;
 
+typedef struct {
+    Status last_error;
+} RuntimeStats;
+
 extern RuntimeData runtime_data;
+extern RuntimeStats runtime_stats;
 
 int runtime_prepare_start(void);
 void runtime_cancel_start(void);
