@@ -47,6 +47,11 @@ Run sh tests/runtime/run_task_manager_tests.sh to execute:
 - Unexpected Sensor, MPC, and Actuator TCB exits while RUNNING each latch the
   Task Manager fault; the Actuator task and independent Supervisor fallback
   take the fail-closed path. Normal deferred join callbacks must not latch it.
+- Repeat 128 complete lifecycle generations across normal Stop, RuntimeData
+  Deinit retry, partial TCB startup plus Detach retry, cleanup semaphore Detach
+  retry, and DShot inhibit/Close recovery. Each generation checks that static
+  TCB registrations, the cleanup semaphore, peripheral handles, and RuntimeData
+  ownership return to zero/STOPPED before the next Start.
 - Start rejection while a previous Shutdown is pending; Stop during Runtime
   INITIALIZING publishes cancellation without allowing Service to tear down
   partially initialized owners.

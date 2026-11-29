@@ -77,8 +77,11 @@ static unsigned rt_thread_count;
 static __thread unsigned rt_critical_depth;
 static unsigned rt_fake_tick;
 static unsigned rt_sem_init_failures;
+static unsigned rt_sem_active;
+static unsigned rt_sem_detach_failures;
 static unsigned rt_thread_init_fail_at;
 static unsigned rt_thread_start_fail_at;
+static unsigned rt_thread_detach_failures;
 static unsigned rt_thread_init_calls;
 static unsigned rt_thread_start_calls;
 
@@ -251,14 +254,21 @@ static void reset_fixture(void)
     rt_critical_depth = 0u;
     rt_fake_tick = 0u;
     rt_sem_init_failures = 0u;
+    rt_sem_active = 0u;
+    rt_sem_detach_failures = 0u;
     rt_thread_init_fail_at = 0u;
     rt_thread_start_fail_at = 0u;
+    rt_thread_detach_failures = 0u;
     rt_thread_init_calls = 0u;
     rt_thread_start_calls = 0u;
 }
 
 static void assert_all_released(void)
 {
+    assert(rt_thread_count == 0u);
+    assert(rt_sem_active == 0u);
+    assert(runtime_data.imu_event.initialized == 0);
+    assert(runtime_data.plan_event.initialized == 0);
     assert(data_owned == 0u);
     assert(radio_open == 1u && radio_released == 0u);
     assert(dshot_open == 0u);
@@ -667,6 +677,7 @@ rt_err_t rt_sem_init(struct rt_semaphore *sem, const char *name,
     sem->name = name;
     sem->count = value;
     sem->initialized = 1;
+    ++rt_sem_active;
     return RT_EOK;
 }
 
@@ -694,7 +705,15 @@ rt_err_t rt_sem_take(struct rt_semaphore *sem, rt_int32_t wait)
 rt_err_t rt_sem_detach(struct rt_semaphore *sem)
 {
     if (!sem || !sem->initialized) return RT_EINVAL;
+    if (sem->name && strcmp(sem->name, "flight_exit") == 0 &&
+        rt_sem_detach_failures)
+    {
+        --rt_sem_detach_failures;
+        return RT_ERROR;
+    }
     sem->initialized = 0;
+    assert(rt_sem_active > 0u);
+    --rt_sem_active;
     if (sem->name && strcmp(sem->name, "flight_exit") == 0)
         rt_thread_count = 0u;
     return RT_EOK;
@@ -733,6 +752,11 @@ rt_err_t rt_thread_startup(rt_thread_t thread)
 rt_err_t rt_thread_detach(rt_thread_t thread)
 {
     if (!thread || rt_critical_depth == 0u) return RT_EINVAL;
+    if (rt_thread_detach_failures)
+    {
+        --rt_thread_detach_failures;
+        return RT_ERROR;
+    }
     thread->detached = 1;
     process_deferred_cleanup();
     return RT_EOK;
@@ -1047,6 +1071,75 @@ static void test_successful_initialization_has_one_complete_release(void)
     assert_all_released();
 }
 
+static void test_repeated_lifecycle_fault_stress_has_no_owner_leaks(void)
+{
+    enum { STRESS_CYCLES = 128 };
+
+    for (unsigned cycle = 0u; cycle < STRESS_CYCLES; ++cycle)
+    {
+        reset_fixture();
+
+        switch (cycle % 5u)
+        {
+        case 0u:
+            /* Clean Start/Stop generation. */
+            assert(runtime_start() == RT_EOK);
+            assert(rt_thread_count > 0u && rt_sem_active == 1u);
+            assert(runtime_stop() == STATUS_OK);
+            break;
+
+        case 1u:
+            /* RuntimeData Deinit fails once during startup rollback. */
+            fail_at = STEP_SENSOR_PREPARE;
+            data_deinit_failures = 1u;
+            assert(runtime_start() != RT_EOK);
+            assert(runtime_shutdown_pending());
+            assert(runtime_service() == STATUS_OK);
+            break;
+
+        case 2u:
+            /* Partial thread startup plus a failed static-TCB Detach. */
+            rt_thread_start_fail_at = 3u;
+            rt_thread_detach_failures = 1u;
+            assert(runtime_start() != RT_EOK);
+            assert(runtime_shutdown_pending());
+            assert(rt_thread_count > 0u && rt_sem_active == 1u);
+            assert(runtime_prepare_start() == -RT_EBUSY);
+            assert(runtime_service() == STATUS_OK);
+            break;
+
+        case 3u:
+            /* All task cleanup acknowledgements arrive, but semaphore Detach
+             * fails. The semaphore and TCB generation must remain owned until
+             * the next Runtime Service retry succeeds. */
+            assert(runtime_start() == RT_EOK);
+            rt_sem_detach_failures = 1u;
+            assert(runtime_stop() == STATUS_NOT_READY);
+            assert(runtime_shutdown_pending());
+            assert(rt_thread_count > 0u && rt_sem_active == 1u);
+            assert(runtime_prepare_start() == -RT_EBUSY);
+            assert(runtime_service() == STATUS_OK);
+            break;
+
+        default:
+            /* Device inhibit recovers after join, then DShot Close fails once. */
+            assert(runtime_start() == RT_EOK);
+            inhibit_failures = 1u;
+            dshot_close_failures = 1u;
+            assert(runtime_stop() == STATUS_NOT_READY);
+            assert(runtime_shutdown_pending());
+            assert(dshot_open == 1u && dshot_inhibited == 1u);
+            assert(data_owned == 1u);
+            assert(runtime_service() == STATUS_OK);
+            break;
+        }
+
+        assert(!runtime_shutdown_pending());
+        assert(task_manager_can_start());
+        assert_all_released();
+    }
+}
+
 typedef struct {
     int result;
 } IntCallResult;
@@ -1213,6 +1306,7 @@ int main(void)
     {
         test_concurrent_stop_and_service_reentry_is_serialized();
     }
-    puts("Runtime startup rollback and concurrent lifecycle tests: PASS");
+    test_repeated_lifecycle_fault_stress_has_no_owner_leaks();
+    puts("Runtime startup rollback, concurrent lifecycle and resource stress tests: PASS");
     return 0;
 }
