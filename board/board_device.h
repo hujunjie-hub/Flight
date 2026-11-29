@@ -113,6 +113,6 @@
  * synchronously on this hot failure path (H723 2026-11-29: console ULOG output
  * turned each abort into 18-61 ms, past the association window). */
 #define I2C4_BUS_CONFIG { .Instance=I2C4, .name="hwi2c4", .timing=0x20A7313Bu, \
-    .timeout=2, .evirq_type=I2C4_EV_IRQn, .erirq_type=I2C4_ER_IRQn }
+    .timeout=5, .evirq_type=I2C4_EV_IRQn, .erirq_type=I2C4_ER_IRQn }
 
 #endif

@@ -16,6 +16,36 @@
 
 #include "drv_hard_i2c.h"
 
+#if defined(FLIGHT_M3_COST_PROBE)
+/* TEMPORARY H723 I2C4 failure attribution (probe builds only).
+ * [0] I2C4 transfers started, [1] I2C4 transfers failed,
+ * [2] completion-wait timeouts, [3] HAL ErrorCode set after a completed wait,
+ * [4] HAL start returned non-OK, [5] stale controller state before start,
+ * [6] controller re-initialisations, [7] abort waits,
+ * [8] last HAL ErrorCode, [9] last HAL State, [10] last failed frame index,
+ * [11] failures that required an abort, [12] failures on the transmit frame,
+ * [13] failures on the receive frame, [14] stale ErrorCode seen before start,
+ * [15] successful transfers (no stale error). */
+volatile uint32_t i2c4_probe[16];
+/* Error-code classification for the same I2C4 failures:
+ * [0] AF/NACK, [1] BERR, [2] ARLO, [3] OVR, [4] other code,
+ * [5] completion timeouts, [6] successful transfers, [7] last non-zero code. */
+volatile uint32_t i2c4_err_probe[8];
+#endif
+
+#if defined(FLIGHT_M3_COST_PROBE)
+static inline void i2c4_note_error_code(uint32_t code)
+{
+    if (code == 0u) return;
+    if (code & (uint32_t)HAL_I2C_ERROR_AF) ++i2c4_err_probe[0];
+    else if (code & (uint32_t)HAL_I2C_ERROR_BERR) ++i2c4_err_probe[1];
+    else if (code & (uint32_t)HAL_I2C_ERROR_ARLO) ++i2c4_err_probe[2];
+    else if (code & (uint32_t)HAL_I2C_ERROR_OVR) ++i2c4_err_probe[3];
+    else ++i2c4_err_probe[4];
+    i2c4_err_probe[7] = code;
+}
+#endif
+
 /* Hot-path I2C error logging is rate limited. Synchronous ULOG console output
  * costs roughly 0.1 ms per character; on the H723 bench the BMP585 abort+retry
  * path logged 2-3 lines and grew to 18-61 ms, past the sensor's 8 ms DRDY
@@ -262,6 +292,9 @@ static rt_err_t stm32_i2c4_reinitialize(struct stm32_i2c *i2c_obj)
     HAL_NVIC_ClearPendingIRQ(cfg->evirq_type);
     HAL_NVIC_ClearPendingIRQ(cfg->erirq_type);
     rt_completion_init(&i2c_obj->completion);
+#if defined(FLIGHT_M3_COST_PROBE)
+    ++i2c4_probe[6];
+#endif
 
     if (stm32_i2c_init(i2c_obj) != RT_EOK)
     {
@@ -290,6 +323,9 @@ static void stm32_i2c4_finish_failed_transfer(struct stm32_i2c *i2c_obj,
 
     if (wait_for_abort)
     {
+#if defined(FLIGHT_M3_COST_PROBE)
+        ++i2c4_probe[7];
+#endif
         while ((HAL_I2C_GetState(handle) != HAL_I2C_STATE_READY) && (timeout > 0U))
         {
             rt_thread_mdelay(1);
@@ -606,6 +642,18 @@ static rt_ssize_t stm32_i2c_master_xfer(struct rt_i2c_bus_device *bus,
 #if defined(STM32_I2C4_IRQ_RECOVERY)
     const rt_bool_t recover_i2c4 = (handle->Instance == I2C4) &&
         !(i2c_obj->i2c_dma_flag & (RT_DEVICE_FLAG_DMA_RX | RT_DEVICE_FLAG_DMA_TX));
+#if defined(FLIGHT_M3_COST_PROBE)
+    if (recover_i2c4)
+    {
+        ++i2c4_probe[0];
+        if (handle->ErrorCode != HAL_I2C_ERROR_NONE) ++i2c4_probe[14];
+        if (HAL_I2C_GetState(handle) != HAL_I2C_STATE_READY)
+        {
+            ++i2c4_probe[5];
+            i2c4_probe[9] = (uint32_t)handle->State;
+        }
+    }
+#endif
 
     if (recover_i2c4 && (HAL_I2C_GetState(handle) != HAL_I2C_STATE_READY))
     {
@@ -662,6 +710,9 @@ static rt_ssize_t stm32_i2c_master_xfer(struct rt_i2c_bus_device *bus,
             ret = stm32_i2c_master_receive_start(i2c_obj, msg, &route);
             if (ret != HAL_OK)
             {
+#if defined(FLIGHT_M3_COST_PROBE)
+                if (recover_i2c4) { ++i2c4_probe[4]; ++i2c4_probe[1]; ++i2c4_probe[12]; i2c4_probe[8] = (uint32_t)handle->ErrorCode; i2c4_probe[9] = (uint32_t)handle->State; i2c4_probe[10] = (uint32_t)i; i2c4_note_error_code(i2c4_probe[8]); }
+#endif
                 LOG_E("I2C[%s] Read error(%d)!", bus->parent.parent.name, ret);
                 goto out;
             }
@@ -672,6 +723,17 @@ static rt_ssize_t stm32_i2c_master_xfer(struct rt_i2c_bus_device *bus,
                 if (ret != RT_EOK)
                 {
                     need_abort = RT_TRUE;
+#if defined(FLIGHT_M3_COST_PROBE)
+                    if (recover_i2c4)
+                    {
+                        ++i2c4_probe[2]; ++i2c4_probe[1]; ++i2c4_probe[13];
+                        ++i2c4_err_probe[5];
+                        i2c4_probe[8] = (uint32_t)handle->ErrorCode;
+                        i2c4_probe[9] = (uint32_t)handle->State;
+                        i2c4_probe[10] = (uint32_t)i;
+                        i2c4_note_error_code(i2c4_probe[8]);
+                    }
+#endif
                     if (i2c_error_log_due())
                         LOG_W("I2C[%s] receive wait failed %d, timeout %u ms", bus->parent.parent.name, ret, route.timeout);
                     goto out;
@@ -680,6 +742,16 @@ static rt_ssize_t stm32_i2c_master_xfer(struct rt_i2c_bus_device *bus,
                 if (handle->ErrorCode != HAL_I2C_ERROR_NONE)
                 {
                     need_abort = RT_TRUE;
+#if defined(FLIGHT_M3_COST_PROBE)
+                    if (recover_i2c4)
+                    {
+                        ++i2c4_probe[3]; ++i2c4_probe[1]; ++i2c4_probe[13];
+                        i2c4_probe[8] = (uint32_t)handle->ErrorCode;
+                        i2c4_probe[9] = (uint32_t)handle->State;
+                        i2c4_probe[10] = (uint32_t)i;
+                        i2c4_note_error_code(i2c4_probe[8]);
+                    }
+#endif
                     if (i2c_error_log_due())
                         LOG_E("I2C[%s] receive failed, error code: 0x%08x", bus->parent.parent.name, handle->ErrorCode);
                     goto out;
@@ -693,6 +765,9 @@ static rt_ssize_t stm32_i2c_master_xfer(struct rt_i2c_bus_device *bus,
             ret = stm32_i2c_master_transmit_start(i2c_obj, msg, &route);
             if (ret != HAL_OK)
             {
+#if defined(FLIGHT_M3_COST_PROBE)
+                if (recover_i2c4) { ++i2c4_probe[4]; ++i2c4_probe[1]; i2c4_probe[10] = (uint32_t)i; i2c4_probe[8] = (uint32_t)handle->ErrorCode; i2c4_probe[9] = (uint32_t)handle->State; i2c4_note_error_code(i2c4_probe[8]); }
+#endif
                 LOG_E("I2C[%s] Write error(%d)!", bus->parent.parent.name, ret);
                 goto out;
             }
@@ -703,6 +778,17 @@ static rt_ssize_t stm32_i2c_master_xfer(struct rt_i2c_bus_device *bus,
                 if (ret != RT_EOK)
                 {
                     need_abort = RT_TRUE;
+#if defined(FLIGHT_M3_COST_PROBE)
+                    if (recover_i2c4)
+                    {
+                        ++i2c4_probe[2]; ++i2c4_probe[1]; ++i2c4_probe[12];
+                        ++i2c4_err_probe[5];
+                        i2c4_probe[8] = (uint32_t)handle->ErrorCode;
+                        i2c4_probe[9] = (uint32_t)handle->State;
+                        i2c4_probe[10] = (uint32_t)i;
+                        i2c4_note_error_code(i2c4_probe[8]);
+                    }
+#endif
                     if (i2c_error_log_due())
                         LOG_W("I2C[%s] transmit wait failed %d, timeout %u ms", bus->parent.parent.name, ret, route.timeout);
                     goto out;
@@ -711,6 +797,16 @@ static rt_ssize_t stm32_i2c_master_xfer(struct rt_i2c_bus_device *bus,
                 if (handle->ErrorCode != HAL_I2C_ERROR_NONE)
                 {
                     need_abort = RT_TRUE;
+#if defined(FLIGHT_M3_COST_PROBE)
+                    if (recover_i2c4)
+                    {
+                        ++i2c4_probe[3]; ++i2c4_probe[1]; ++i2c4_probe[12];
+                        i2c4_probe[8] = (uint32_t)handle->ErrorCode;
+                        i2c4_probe[9] = (uint32_t)handle->State;
+                        i2c4_probe[10] = (uint32_t)i;
+                        i2c4_note_error_code(i2c4_probe[8]);
+                    }
+#endif
                     if (i2c_error_log_due())
                         LOG_E("I2C[%s] transmit failed, error code: 0x%08x", bus->parent.parent.name, handle->ErrorCode);
                     goto out;
@@ -724,6 +820,9 @@ static rt_ssize_t stm32_i2c_master_xfer(struct rt_i2c_bus_device *bus,
         }
     }
     ret = num;
+#if defined(FLIGHT_M3_COST_PROBE)
+    if (recover_i2c4) { ++i2c4_probe[15]; ++i2c4_err_probe[6]; }
+#endif
     LOG_D("xfer  end  %d megs\r\n", num);
     return ret;
 
@@ -764,6 +863,9 @@ out:
          * BMP585 latched conversion is only recoverable within its 8 ms DRDY
          * association window, so a stuck controller is reset quickly. */
         const rt_uint32_t abort_timeout = route.timeout < 2u ? route.timeout : 2u;
+#if defined(FLIGHT_M3_COST_PROBE)
+        ++i2c4_probe[11];
+#endif
         stm32_i2c4_finish_failed_transfer(i2c_obj, (uint16_t)(msg->addr << 1), abort_timeout);
         return ret;
     }

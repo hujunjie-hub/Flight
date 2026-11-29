@@ -139,6 +139,12 @@ path += [os.path.join(cwd, 'config')]
 if GetDepend('BSP_USING_ON_CHIP_FLASH'):
     path += [os.path.join(cwd, 'drv_flash')]
 
-group += DefineGroup('Drivers', src, depend = [''], CPPPATH = path)
+# TEMPORARY H723 I2C4 failure attribution (opt-in probe build only; the
+# delivery build must stay byte-identical, so no flag is added otherwise).
+if os.environ.get('FLIGHT_M3_COST_PROBE'):
+    group += DefineGroup('Drivers', src, depend=[''], CPPPATH=path,
+                         LOCAL_CFLAGS=' -DFLIGHT_M3_COST_PROBE')
+else:
+    group += DefineGroup('Drivers', src, depend=[''], CPPPATH=path)
 
 Return('group')
