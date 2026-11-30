@@ -1,5 +1,6 @@
 #include "control_interface.h"
 #include "control_backend.h"
+#include <stddef.h>
 
 Status controller_validate(const ProductProfile *profile)
 {
@@ -69,7 +70,12 @@ Status control_model_check_domain(const OperatingPoint *op)
 
 Status control_outer_update(const ControllerInput *input)
 {
-    return control_backend_outer_update(input);
+    return control_backend_outer_update(input, NULL);
+}
+
+Status control_outer_update_with_feedback(const ControllerInput *input, NmpcFeedback *feedback)
+{
+    return control_backend_outer_update(input, feedback);
 }
 
 void control_sim_config(ProductControllerConfig *config)

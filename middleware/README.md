@@ -16,3 +16,7 @@
 | 仿真 | [plant](model/plant/) | Host 被控对象接口 |
 
 时间基准见 [time_base](../sensor_device/time_base/)，板级外设见 [board](../board/)。模块通过原生设备接口消费硬件，由应用层提供任务和数据交接。目录与构建接入见 [工程目录](../PROJECT_STRUCTURE.md)。
+
+## 控制模型与任务管理
+
+NMPC 结果通过 Runtime 传回 FMS，由 Guidance 按新版速度包线重生成参考。协议层不参与这条进程内回路。 [模型层](model/README.md)

@@ -22,7 +22,7 @@ CARGO_CMD = {
 tools_dir = os.path.join(cwd, '..', '..', 'tools')
 sys.path.insert(0, tools_dir)
 
-from build_support import detect_rust_target, ensure_rust_target_installed, clean_rust_build
+from rtt_rust_build_support import detect_rust_target, ensure_rust_target_installed, clean_rust_build
 
 def _has(sym: str) -> bool:
     """Helper function to check if a configuration symbol is enabled"""

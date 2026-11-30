@@ -57,8 +57,19 @@ enum {
   FMS_INPUT_HAS_ACTUATOR = 1u << 8,
   FMS_INPUT_HAS_FAULT_SUMMARY = 1u << 9,
   FMS_INPUT_HAS_PRODUCT_EXTENSION = 1u << 10,
-  FMS_INPUT_HAS_GUIDANCE_STATUS = 1u << 11
+  FMS_INPUT_HAS_GUIDANCE_STATUS = 1u << 11,
+  FMS_INPUT_HAS_NMPC_FEEDBACK = 1u << 12
 };
+
+/* In-process M6 to M4 advisory. It carries no actuator authority. */
+typedef struct {
+  uint64_t boot_id, completed_us, valid_until_us;
+  uint32_t time_epoch, state_epoch, origin_id, authority_epoch;
+  uint32_t directive_epoch, reference_epoch, envelope_epoch, job_sequence;
+  uint32_t solver_status;
+  uint16_t infeasible_streak, feasible_streak;
+  Status status;
+} NmpcFeedback;
 
 typedef struct {
   const OperationRequest *pending_requests;          /* fixed-capacity array view */
@@ -80,6 +91,7 @@ typedef struct {
   uint32_t presence_mask;
   ProductFmsInputExtension product_extension;
   uint64_t evaluation_time_us;
+  const NmpcFeedback *nmpc_feedback;
 } FmsInputView;
 
 typedef struct {

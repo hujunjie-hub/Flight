@@ -1,6 +1,7 @@
 #ifndef INS_MODEL_H
 #define INS_MODEL_H
 
+#include <stdbool.h>
 #include "ports/port_api.h"
 
 /* Implemented by the model selected at build time. */
@@ -12,7 +13,7 @@ Status ins_model_push_measurement(const SensorMeasurement *sample);
 Status ins_model_set_sensor_policy(const SensorUsePolicy *policy, uint64_t evaluation_time_us);
 Status ins_model_push_gap(const SensorDataGapEvent *event);
 Status ins_model_get_sensor_consistency(uint32_t sensor_instance_id, SensorConsistencyEvidence *out);
-Status ins_model_update(uint64_t now_us);
+Status ins_model_update(uint64_t now_us, bool defer_aiding);
 Status ins_model_get_snapshot(NavigationSnapshot *output);
 Status ins_model_get_origin(NavigationOriginSnapshot *output);
 Status ins_model_stop(void);

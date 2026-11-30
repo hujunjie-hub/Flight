@@ -258,7 +258,7 @@ static void task_logger_entry(void *parameter)
                 LOG_W("SD recording unavailable; retrying");
             storage_unavailable = true;
             log_close(&session);
-            rt_thread_mdelay(LOG_RETRY_MS);
+            runtime_delay_while_running(LOG_RETRY_MS);
             continue;
         }
         storage_unavailable = false;
@@ -289,13 +289,13 @@ static void task_logger_entry(void *parameter)
             runtime_stats.sd_write_errors++;
             LOG_W("SD recording interrupted");
             storage_unavailable = true;
-            rt_thread_mdelay(LOG_RETRY_MS);
+            runtime_delay_while_running(LOG_RETRY_MS);
         }
     }
 }
 
 /* The kernel initializes the stack. SDMMC DMA uses the driver's staging buffer. */
-static uint8_t task_logger_stack[4096] __attribute__((section(".logger_stack"), aligned(8)));
+static uint8_t task_logger_stack[3072] __attribute__((section(".logger_stack"), aligned(8)));
 
 const TaskDescriptor task_logger = {
     "logger",

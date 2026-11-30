@@ -55,7 +55,7 @@ rust/
 │   └── modules/                # 动态模块示例
 ├── docs/                        # 详细文档
 └── tools/                       # 构建工具
-    ├── build_support.py        # 构建支持函数
+    ├── rtt_rust_build_support.py # 构建支持函数
     ├── build_component.py      # 组件构建工具
     ├── build_usrapp.py         # 用户应用构建工具
     ├── feature_config_component.py  # 组件特性配置

@@ -1,4 +1,5 @@
-/* QUAD fixed ZOH double integrator; no physical-plant simulation is linked. */
+/* Six-state acceleration-space view shared with the control contract. The
+ * NMPC rollout adds thrust and direction dynamics in private state. */
 #include "contract_checks/algorithm_checks.h"
 #include "control_backend.h"
 
@@ -20,8 +21,10 @@ Status control_backend_model_check_domain(const OperatingPoint *op) {
       !finite_array(op->input.input, 3) ||
       !isfinite(op->operating_speed_mps) || !isfinite(op->operating_voltage_v))
     return STATUS_INVALID_ARGUMENT;
+  /* Zero denotes an unavailable voltage. The acceleration-space view uses
+   * the checked thrust envelope and has no voltage-dependent parameters. */
   if (op->operating_speed_mps < 0 || op->operating_speed_mps > 30 ||
-      op->operating_voltage_v <= 0 || op->operating_voltage_v > 60)
+      op->operating_voltage_v < 0 || op->operating_voltage_v > 60)
     return STATUS_MODEL_OUT_OF_DOMAIN;
   return STATUS_OK;
 }

@@ -19,6 +19,8 @@ NED NavigationSnapshot、Origin、Capability 和 Health。IMU 原始姿态矩阵
 所有导航调用归同一串行 owner，不能让 replay 和传播并发改写 active。快照保留原 State Time；
 查询不会把旧状态续租成新测量。安装源不受允许策略、时间/标定/映射不可信时不接纳。
 
+实时任务在 NMPC 的 2 ms 窗口内可以推迟非紧急的辅助回放。IMU 传播、观测入队与快照发布继续执行。H723 原生配置默认启用 `FLIGHT_M3_NATIVE_FULL_RATE`。也可用 `FLIGHT_M3_FULL_RATE_AIDING=1` 显式选择。该配置保留 PPS 映射后的观测时刻、源隔离与创新门控，回放提交同时替换路径中生成的中间检查点。
+
 `estimator_update()` 支持Host同步回放与`ins_set_replay_budget()`选择的分片cursor；固件启用
 400 us/5 ms记账及每次最多16个数值操作。不可分数值操作的目标WCET及server RTA仍未测量，
 不能把该记账值当作目标硬时限证据。
@@ -102,3 +104,7 @@ pwsh tests/estimator_backend/run_host_tests.ps1 `
 - 任务 `T191-B-UPSTREAM` 仍为 `READY_FOR_ASSIGNMENT`，前置 `T191-D-REVIEW` 未执行；本目录内容为
   **独立准备**，不表示已接单/已审核/已通过，verification_status 仍为 `NOT_RUN`。
 - 未执行：官方数据集复现、H723 链接/map/WCET、SIL/HIL、独立审查与 Gate C 会签。
+
+## 快环导航输入
+
+M6 worker 从 Runtime 快照同时取当前导航与已完成的计划，导航时刻保留 M3 的版本和时间属性。 [调度及控制](../../../applications/runtime/README.md)

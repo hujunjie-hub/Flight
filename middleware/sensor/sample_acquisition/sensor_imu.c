@@ -1,4 +1,5 @@
 #include "sample_acquisition/sensor_input.h"
+#include "calibration/sensor_calibration_service.h"
 #include "adis16505.h"
 #include "ports/port_api.h"
 #include <rtdevice.h>
@@ -194,6 +195,7 @@ Status sensor_imu_read(const sensor_imu_config_t *config, sensor_context_t *cont
         /* Keep the 32-bit DRDY sequence and its gaps across DATA_CNTR wrap. */
         out->sample_sequence = raw.sequence;
         out->header.event_time_uncertainty_us += 1u;
+        sensor_calibration_feed_imu(out, reading.gyro_dps, *arrival_us);
 #if defined(FLIGHT_M3_COST_PROBE)
         {
             const int64_t age_us =

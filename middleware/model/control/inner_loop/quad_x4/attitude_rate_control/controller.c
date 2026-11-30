@@ -381,7 +381,7 @@ Status control_backend_update(const ControllerInput *in, ControllerOutput *out) 
                            : CONTROL_REASON_NONE);
   e = &in->safety_envelope->vehicle_extension;
   if(mode==GUIDANCE_REFERENCE_TRAJECTORY&&
-     (e->max_total_thrust_n/(1.73205080757f*c->mass_kg)<CONTROL_GRAVITY_MPS2||
+     (e->max_total_thrust_n/c->mass_kg<CONTROL_GRAVITY_MPS2||
       e->min_total_thrust_n>c->mass_kg*CONTROL_GRAVITY_MPS2))
     return fail_output(out,STATUS_MODEL_OUT_OF_DOMAIN,CONTROL_REASON_MPC_HOVER_OUTSIDE_APPROX_DOMAIN);
   same_navigation = m6.boot_id == in->navigation->header.boot_id &&
@@ -472,16 +472,22 @@ Status control_backend_update(const ControllerInput *in, ControllerOutput *out) 
         rate[i] += rel[3 * i + j] * desired_rate[j];
     }
   }
+  const float cutoff_radps = 6.28318530718f * c->rate_d_cutoff_hz;
+  const float derivative_alpha = expf(-cutoff_radps * dt);
+  const float observer_bandwidth = fminf(75.0f, cutoff_radps / 3.0f);
   for (i = 0; i < 3; ++i) {
     float measured = in->navigation->core.body_rate_frd_radps[i];
-    float alpha = expf(-6.28318530718f * c->rate_d_cutoff_hz * dt);
+    const float compensation = rate_adrc_torque(&m6.rate_adrc[i], measured,
+        c->inertia_frd_kgm2[4 * i], observer_bandwidth, c->rate_integral_limit_nm[i],
+        dt, reset);
     rate[i] = clip(rate[i], -e->max_body_rate_frd_radps[i],
                       e->max_body_rate_frd_radps[i]);
     if (!reset)
-      m6.derivative[i] = alpha * m6.derivative[i] +
-                         (1 - alpha) * (measured - m6.last_rate[i]) / dt;
+      m6.derivative[i] = derivative_alpha * m6.derivative[i] +
+                         (1 - derivative_alpha) * (measured - m6.last_rate[i]) / dt;
     w[i + 1] = c->rate_kp_nm_per_radps[i] * (rate[i] - measured) +
-               m6.integral[i] - c->rate_kd_nm_per_radps2[i] * m6.derivative[i];
+               m6.integral[i] - c->rate_kd_nm_per_radps2[i] * m6.derivative[i] +
+               compensation;
   }
   for (i = 0; i < 4; ++i) {
     const ProductActuatorCapability *cap =
@@ -553,6 +559,7 @@ Status control_backend_update(const ControllerInput *in, ControllerOutput *out) 
       return fail_output(out, STATUS_NUMERIC_ERROR, 0);
     m6.integral[i] = clip(integral, -c->rate_integral_limit_nm[i],
                              c->rate_integral_limit_nm[i]);
+    m6.rate_adrc[i].previous_torque_nm = allocation.achieved[i + 1];
   }
   expiry = min_time(in->evaluation_time_us + 5000,
                        in->navigation->header.valid_until_us);

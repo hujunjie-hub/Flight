@@ -19,7 +19,7 @@ Status control_backend_model_predict(const ControlModelState *x, const ControlMo
 Status control_backend_model_get_linear_model(const OperatingPoint *op, float dt_s, ControlLinearModel *output);
 Status control_backend_model_get_constraints(const SafetyEnvelope *envelope, ControlModelBounds *output);
 Status control_backend_model_check_domain(const OperatingPoint *op);
-Status control_backend_outer_update(const ControllerInput *input);
+Status control_backend_outer_update(const ControllerInput *input, NmpcFeedback *feedback);
 void control_backend_sim_config(ProductControllerConfig *config);
 EXTERN_C_END
 

@@ -15,8 +15,9 @@ import glob
 _hal_ospi = glob.glob(os.path.join(cwd, '..', 'stm32h7_hal_driver-*',
                                    'Src', 'stm32h7xx_hal_ospi.c'))
 if _hal_ospi:
-    src += _hal_ospi
-    path += [os.path.join(os.path.dirname(_hal_ospi[0]), '..', 'Inc')]
+    sdk_sources = os.path.dirname(_hal_ospi[0])
+    src += ['stm32h7xx_hal_ospi_link.c']
+    path += [sdk_sources, os.path.join(sdk_sources, '..', 'Inc')]
 
 if not GetDepend('PKG_USING_CMSIS_CORE'):
     path += [os.path.join(cwd, 'CMSIS', 'Include')]

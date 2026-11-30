@@ -29,7 +29,7 @@
 
 namespace ins {
 
-#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING) || defined(FLIGHT_M3_FULL_RATE_AIDING)
 /* The four full-rate streams use the larger fixed history during measurement.
  * The default target keeps the reduced arena. */
 constexpr std::uint32_t kImuSlots = 256u;
@@ -122,6 +122,18 @@ struct ObservationEvaluation {
     std::uint64_t sample_time_us=0;
     bool accepted=false;
 };
+#if defined(FLIGHT_M3_COST_PROBE)
+enum class VelocityEvaluation : std::uint8_t { kNotEvaluated, kAccepted, kRejected };
+struct PendingVelocityEvaluation {
+    std::uint32_t journal_sequence;
+    VelocityEvaluation outcome;
+};
+#endif
+#if defined(FLIGHT_M3_FULL_RATE_AIDING)
+constexpr unsigned kReplayIntermediateSlots = 4u;
+constexpr std::uint64_t kReplayIntermediateIntervalUs = 20000u;
+#endif
+
 /* Candidate handed back by the replay; the caller owns the commit decision. */
 struct ReplayCandidate {
     kfg::QuadCheckpoint checkpoint; /* resulting state at the target boundary */
@@ -132,6 +144,13 @@ struct ReplayCandidate {
     std::uint64_t accepted_sample_time_us[4]; /* per observation kind, internal */
     ObservationEvaluation latest_evaluation[4];
     bool shadow_only=false; /* Probe candidates can never be committed. */
+#if defined(FLIGHT_M3_FULL_RATE_AIDING)
+    kfg::QuadCheckpoint intermediate[kReplayIntermediateSlots];
+    unsigned intermediate_written = 0u;
+#endif
+#if defined(FLIGHT_M3_COST_PROBE)
+    PendingVelocityEvaluation pending_velocity[kJournalSlots]{};
+#endif
 };
 
 class InsHistory {
@@ -279,16 +298,24 @@ public:
     std::uint32_t probeNext() const { return next_; }
 #endif
 private:
+#if defined(FLIGHT_M3_FULL_RATE_AIDING)
+    unsigned intermediate_written_ = 0u;
+#endif
     bool restart_required_ = false;
     const ObservationRecord &record(const InsHistory &h,unsigned index) const {
         return index<kJournalSlots ? h.journal(index) : probes_[index-kJournalSlots];
     }
     static_assert(kJournalSlots + 2u <= UINT8_MAX + 1u, "Replay slot index must fit");
     std::uint8_t order_[kJournalSlots+2]{};
-    std::uint64_t quantized_[kJournalSlots+2]{};
+    /* IMU endpoint in microseconds relative to base_time_. Absolute epochs
+     * stay 64-bit in the journal and checkpoints. */
+    std::uint32_t quantized_offset_us_[kJournalSlots+2]{};
     ObservationRecord probes_[2]{};
     unsigned probe_count_=0;
     ObservationEvaluation latest_evaluation_[4]{};
+#if defined(FLIGHT_M3_COST_PROBE)
+    PendingVelocityEvaluation pending_velocity_[kJournalSlots]{};
+#endif
     std::uint64_t accepted_[4]{};
     std::uint32_t count_=0, next_=0, applied_=0, revision_=0, watermark_=0;
     std::uint32_t sequence_=0, origin_=0, state_=0;

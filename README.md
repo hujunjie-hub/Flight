@@ -19,7 +19,7 @@ Flight 是面向多旋翼自主飞行的嵌入式飞控工程。当前唯一实�
 | 公共契约 | Schema 6.0；Product / Port Revision 0x00010906 | 公共 ABI 与消息布局以 02 号规范及其验证锁为准 |
 | 导航估计（M3） | 可插拔 EstimatorPort；QUAD_X4 绑定 KF-GINS_QUAD，21 维核心 + 1 维气压偏置扩展 | 导航软件链路已集成；目标板精度、漂移和资源指标未完成验收 |
 | 传感器 | ADIS16505-2、UM982、BMP585、BMM350 | UM982 为必装器件；各传感器的运行配置见第 3 章 |
-| 控制（M6） | LTI-MPC 外环、SO(3) 姿态控制、Rate PID 和 X4 控制分配 | 机体模型、推力映射、WCET 和闭环性能仍需实测 |
+| 控制（M6） | NMPC 外环、SO(3) 姿态控制、ADRC+Rate PID 和 X4 控制分配 | 机体模型、推力映射、WCET 和闭环性能仍需实测 |
 | 飞行管理（M4） | 任务、模式、Authority、Home、Geofence、PreArm 和 Failsafe | 软件策略已接入；实机场景和安全动作尚未完成验收 |
 | 制导（M5） | 手动参考、航点、路径与轨迹生成/验证 | 当前障碍物输入为 `NONE`，没有已接入并验收的动态避障传感器 |
 | 执行器（M7） | 输出守卫、限幅、变化率约束、DShot 命令准备 | ESC RPM 反馈为 `NONE`；真实 ESC 响应与推力映射仍待实测 |
@@ -50,7 +50,7 @@ Flight 是面向多旋翼自主飞行的嵌入式飞控工程。当前唯一实�
 | **M3 INS / Estimator** | 惯导传播、异步观测融合、观测门控、延迟观测回放 | NavigationSnapshot、NavigationCapability、EstimatorHealth |
 | **M4 FMS / Vehicle Management** | 任务生命周期、飞行阶段、模式、Authority、Home、Geofence、PreArm 和 Failsafe | MissionStatus、VehicleDirective、SafetyEnvelope、ActuationPermit |
 | **M5 Guidance** | 消费 M4 授权任务；生成手动/自动运动参考、航点轨迹和可行性结果 | MotionReference、PilotControlReference、GuidanceFeasibility |
-| **M6 Control** | MPC 外环、SO(3) 姿态控制、Rate PID 角速度控制和 X4 推力分配 | ActuatorDemand |
+| **M6 Control** | NMPC 外环、SO(3) 姿态控制、ADRC+Rate PID 和 X4 推力分配 | ActuatorDemand、NmpcFeedback |
 | **M7 Actuator** | 独立复核 Permit、Demand、Epoch、TTL；执行物理限幅、变化率限制、通道映射和输出提交 | PreparedActuatorFrame、ActuatorStatus、ActuatorCommitReceipt |
 
 模块职责的完整输入/输出、字段、生命周期和拒绝行为以 [01 总体架构](spec/01_系统总体架构与设计决议.md) 和 [02 接口契约](spec/02_接口契约与公共数据规范.md) 为准；本表只作导航摘要。
@@ -65,8 +65,8 @@ Flight 是面向多旋翼自主飞行的嵌入式飞控工程。当前唯一实�
 
 ![M6 飞行控制闭环](figures/control-loop.svg)
 
-- **外环：** LTI-MPC 设计周期为 20 ms（50 Hz），由独立任务求解；快环读取最新有效结果，不等待求解器。
-- **快环：** 以 IMU 事件为主要触发，设计/调度基线约 1 kHz；执行 SO(3) 姿态控制、Rate PID 和控制分配。该频率不是已经通过目标板 WCET 验收的实测结论。
+- **外环：** NMPC 设计周期为 20 ms（50 Hz），由独立任务求解；快环读取最新有效结果，不等待求解器。
+- **快环：** 以 IMU 事件为主要触发，设计/调度基线约 1 kHz；执行 SO(3) 姿态控制、ADRC+Rate PID 和控制分配。该频率不是已经通过目标板 WCET 验收的实测结论。
 - **回退：** MPC 结果无效或过期时使用受限 PD 回退，不无限续用旧解。
 - **手动模式：** RATE、ATTITUDE 和 ALT_HOLD 复用姿态/角速度控制与分配器；ALT_HOLD 不强制进入完整 XYZ 位置 MPC。
 - **执行输出：** 默认 DShot300；DShot 位速率与帧刷新率不同。当前守卫的最小帧间隔为 2.5 ms（最多 400 Hz），但 H723 仍禁止物理输出。
@@ -144,7 +144,7 @@ Flight 是面向多旋翼自主飞行的嵌入式飞控工程。当前唯一实�
 | **middleware/model/ins/** | M3 EstimatorPort 与 KF-GINS_QUAD |
 | **middleware/model/fms/** | M4 FMS、任务状态、权限与安全策略 |
 | **middleware/guidance/** | M5 参考生成、路径/轨迹规划与可行性检查 |
-| **middleware/model/control/** | M6 MPC、SO(3)、Rate PID 和 X4 控制分配 |
+| **middleware/model/control/** | M6 NMPC、SO(3)、ADRC+Rate PID 和 X4 控制分配 |
 | **middleware/actuator/** | M7 输出守卫与执行器设备适配 |
 | **middleware/model/plant/** | Host/SIL/HIL PlantSimulationPort，不进入 H723 实机路径 |
 | **rt-thread/**、**libraries/** | RT-Thread 内核、组件和 HAL/CMSIS 依赖 |
@@ -175,7 +175,7 @@ scons -Q -j8
 
 `build_support/rtt_package_lock.json` 固定 RT-Thread 5.3.0 所需的 CMSIS-Core、STM32H7 HAL 和 STM32H7 CMSIS 源码提交，并记录 STM32H723 startup 汇编文件的本地 EABI 属性补丁。Kconfig 中的 `latest` 仅保留为 Env 包索引的版本选择名；SCons 构建前会核对实际 Git SHA、origin 和允许的补丁差异，禁止无提示漂移。HAL-SDK 源码按 RT-Thread Env 的共享 `libraries/` 布局安装，`packages/` 中只保留生成的 SCons bridge。ARM 构建还会检查所有目标文件及最终 ELF 的 32 位枚举属性。
 
-项目当前不启用板载 UTest 注册；自动化 Host 验证由 Runtime 生命周期/资源故障矩阵和 M7 Guard 两组实际测试脚本执行。
+Host CI 运行 Runtime 生命周期故障矩阵、NMPC/ADRC/FMS 反馈回归和 M7 Guard。当前配置未启用板载 UTest。
 
 ### 5.2 当前配置
 
@@ -195,9 +195,10 @@ RT-Thread idle 线程执行。测试前必须拆除螺旋桨。
 |---|---|---|
 | Runtime / Task Manager / Startup 与 Shutdown 故障矩阵 | PASS | [Runtime CI](https://github.com/hujunjie-hub/Flight/actions/runs/46287148014) |
 | M7 Guard Host + ASan/UBSan | PASS | [M7 CI](https://github.com/hujunjie-hub/Flight/actions/runs/46287147921) |
-| 完整 SCons / Cortex-M7 固件链接 | BLOCKED | 当前 package tree 未生成，尚无当前固件 map/ELF |
-| M3 数值回归、M4/M5/M6 集成及完整 SIL | NOT_RUN | 当前基线尚未执行完整算法与闭环验证 |
-| H723 目标板、DMA/Cache、WCET、栈水位和波形 | NOT_RUN | 需要目标板实测 |
+| 完整 SCons / Cortex-M7 固件链接 | LINKED | 本地生成 ELF、map 和 bin。CubeCLT 最终 ELF 枚举属性校验仍未通过 |
+| NMPC、ADRC、M6 控制 Port 及 FMS 反馈 | PASS（Host） | `sh tests/control/run_host_tests.sh` |
+| M3 全量数值回归及完整 SIL | NOT_RUN | 完整闭环验收仍需独立运行 |
+| H723 实机资源 | PARTIAL | 四路传感器、融合、NOR 与隔离 NMPC 并发，已采集 CPU、堆及栈水位。SD 和有输出闭环待测 |
 | 完整 HIL 与实机飞行 | NOT_RUN | 尚无完整闭环与飞行放行证据 |
 
 当前飞行放行状态为 `FLIGHT_RELEASE_NOT_AUTHORIZED`。Host 测试通过不代表 ARM 完整构建、H723 硬件验收或实机飞行通过。
@@ -228,3 +229,7 @@ RT-Thread idle 线程执行。测试前必须拆除螺旋桨。
 ---
 
 本 README 是项目入口和架构索引，不是第二份系统规范。产品事实以当前源码、配置和硬件证据为准；接口与设计规则以 spec/00～09 的权威归属为准；实机放行以 spec/09 的验收证据为准。
+
+## 控制链验证
+
+NMPC 求解器将当前参考的可行性、求解时限及身份版本反馈给 FMS。FMS 调整允许速度，再通过 Guidance 生成与新版包线匹配的参考。测试用 `sh tests/control/run_host_tests.sh` 验证跟踪、约束、过期状态、ADRC 补偿和反馈适配。物理台架使用 `FLIGHT_NMPC_LOAD_TEST=1` 可按 50 Hz 调度执行隔离的 NMPC 计算负载。物理许可和测试范围见 [详细控制设计](spec/04_飞控核心模块与控制系统设计.md)。

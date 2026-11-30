@@ -68,6 +68,7 @@ if rtconfig.PLATFORM == 'gcc' and rtconfig.BUILD == 'release':
     size_optimized_groups = {
         'STM32H7-HAL', 'Finsh', 'UTest', 'Utilities', 'FlightBoardServices',
         'NorFlashStorage', 'SdmmcStorage', 'MavlinkProtocol', 'GnssProtocols',
+        'FlightLogger', 'FlightNorLog',
     }
     for group in Projects:
         if group['name'] in size_optimized_groups:

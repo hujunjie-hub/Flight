@@ -59,7 +59,7 @@ static void level_trim_rotation(float roll_deg, float pitch_deg, float out[3][3]
     const float pitch = pitch_deg * (float)(3.14159265358979323846 / 180.0);
     const float cr = cosf(roll), sr = sinf(roll);
     const float cp = cosf(pitch), sp = sinf(pitch);
-    const float rx[3][3] = {{1.0f, 0.0f, 0.0f}, {0.0f, cr, -sr}, {0.0f, sr, cr}};
+    const float rx[3][3] = {{1.0f, 0.0f, 0.0f}, {0.0f, cr, sr}, {0.0f, -sr, cr}};
     const float ry[3][3] = {{cp, 0.0f, -sp}, {0.0f, 1.0f, 0.0f}, {sp, 0.0f, cp}};
     rotation_multiply(ry, rx, out);
 }
@@ -107,15 +107,13 @@ static void calibration_complete(const SensorCalibrationStatus *status)
 {
     if (!status || status->state != SENSOR_CAL_DONE)
         return;
-    /* The service measures the residual after the current calibration was
-     * applied.  Accumulate it instead of replacing the previous values, so a
-     * repeated calibration converges and a failed run does not erase a good
-     * one. */
+    /* Gyro input is in the native sensor frame before correction. Accel,
+     * magnetometer and level procedures measure residual corrections. */
     switch (status->kind) {
     case SENSOR_CAL_GYRO:
-        store_calibration_value("CAL_GYRO_X", calibration_value("CAL_GYRO_X") + status->gyro_bias_dps[0]);
-        store_calibration_value("CAL_GYRO_Y", calibration_value("CAL_GYRO_Y") + status->gyro_bias_dps[1]);
-        store_calibration_value("CAL_GYRO_Z", calibration_value("CAL_GYRO_Z") + status->gyro_bias_dps[2]);
+        store_calibration_value("CAL_GYRO_X", status->gyro_bias_dps[0]);
+        store_calibration_value("CAL_GYRO_Y", status->gyro_bias_dps[1]);
+        store_calibration_value("CAL_GYRO_Z", status->gyro_bias_dps[2]);
         store_calibration_value("CAL_GYRO_OK", 1.0f);
         break;
     case SENSOR_CAL_ACCEL:

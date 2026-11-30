@@ -69,11 +69,11 @@ static void task_flash_entry(void *parameter)
         runtime_stats.nor_recording = false;
         if (!ready)
             runtime_stats.nor_io_errors++;
-        rt_thread_mdelay(2000);
+        runtime_delay_while_running(2000u);
     }
 }
 
-static uint8_t task_flash_stack[2048] __attribute__((section(".flash_work"), aligned(8)));
+static uint8_t task_flash_stack[1536] __attribute__((section(".flash_work"), aligned(8)));
 const TaskDescriptor task_flash = {
     "flash", task_flash_entry, task_flash_stack, sizeof(task_flash_stack), TASK_FLASH_PRIORITY
 };

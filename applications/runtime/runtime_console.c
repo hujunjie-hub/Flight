@@ -6,6 +6,8 @@
  * output policy and writable controller tuning parameters.
  */
 #include "runtime_internal.h"
+#include "calibration/sensor_calibration_service.h"
+#include "fms_contract/fms_contract.h"
 #include "output_guard/actuator_guard.h"
 #include "parameter_store.h"
 
@@ -32,6 +34,55 @@ static void flight_status(void) {
 MSH_CMD_EXPORT(flight_status, Flight pipeline diagnostics);
 
 #ifdef FLIGHT_BENCH_TUNING
+static int flight_cal(int argc, char **argv)
+{
+    if (argc == 1 || (argc == 2 && strcmp(argv[1], "status") == 0)) {
+        SensorCalibrationStatus status;
+        sensor_calibration_get_status(&status);
+        rt_kprintf("cal kind=%u state=%u faces=0x%x progress=%u samples=%u %s\n",
+                   (unsigned)status.kind, (unsigned)status.state, (unsigned)status.face_mask,
+                   (unsigned)status.progress_permille, (unsigned)status.sample_count, status.message);
+        return RT_EOK;
+    }
+
+    const uint64_t now = runtime_now_us();
+    FmsStateSnapshot fms = {0};
+    PreArmCheckResult prearm = {0};
+    if (!runtime_running() || !runtime_bench_inhibit_active() ||
+        runtime_get_fms(&fms, &prearm) != STATUS_OK ||
+        !runtime_data_header_is_current(&fms.header, now) ||
+        fms.arm_state != ARM_STATE_DISARMED) {
+        rt_kprintf("Calibration requires a running inhibited bench in DISARMED state.\n");
+        return -RT_ERROR;
+    }
+
+    char error[64] = "Usage: flight_cal [gyro|accel|mag|level|baro|face 0-5|cancel]";
+    bool accepted = false;
+    if (argc == 2 && strcmp(argv[1], "cancel") == 0) {
+        sensor_calibration_cancel(now);
+        accepted = true;
+    } else if (argc == 3 && strcmp(argv[1], "face") == 0 &&
+               argv[2][0] >= '0' && argv[2][0] < '0' + SENSOR_CAL_ACCEL_FACES &&
+               argv[2][1] == '\0') {
+        accepted = sensor_calibration_capture_accel_face((uint8_t)(argv[2][0] - '0'), now,
+                                                         error, sizeof(error));
+    } else if (argc == 2) {
+        static const struct { const char *name; uint8_t kind; } procedures[] = {
+            {"gyro", SENSOR_CAL_GYRO}, {"accel", SENSOR_CAL_ACCEL}, {"mag", SENSOR_CAL_MAG},
+            {"level", SENSOR_CAL_LEVEL}, {"baro", SENSOR_CAL_BARO},
+        };
+        for (unsigned i = 0; i < sizeof(procedures) / sizeof(procedures[0]); ++i) {
+            if (strcmp(argv[1], procedures[i].name) == 0) {
+                accepted = sensor_calibration_start(procedures[i].kind, now, error, sizeof(error));
+                break;
+            }
+        }
+    }
+    rt_kprintf("%s\n", accepted ? "Calibration command accepted." : error);
+    return accepted ? RT_EOK : -RT_ERROR;
+}
+MSH_CMD_EXPORT(flight_cal, Run sensor calibration on an inhibited bench);
+
 static bool bench_parameter_writable(unsigned index)
 {
     return parameter_store_writable(index) &&

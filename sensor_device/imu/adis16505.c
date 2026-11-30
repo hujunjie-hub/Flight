@@ -42,7 +42,9 @@ sensor_status_t adis16505_payload_checksum(const uint8_t *burst, size_t burst_le
     for (index = 0; index < burst_len - 2u; ++index) {
         sum = (uint16_t)(sum + (uint16_t)burst[index]);
     }
-    return (sum == checksum) ? SENSOR_OK : SENSOR_ERR_CHECKSUM;
+    /* A disconnected or held-low DOUT can produce an entire zero burst.
+     * Its checksum also reads as zero, but there is no sensor data to use. */
+    return (sum != 0u && sum == checksum) ? SENSOR_OK : SENSOR_ERR_CHECKSUM;
 }
 
 Adis16505Encoding adis16505_default_encoding(void)
@@ -150,7 +152,7 @@ static struct rt_mutex g_imu_lock;
 static struct rt_semaphore g_imu_sem;
 static uint32_t g_tick_hz;
 static struct rt_thread g_imu_thread;
-static uint8_t g_imu_stack[1024] __attribute__((aligned(8)));
+static uint8_t g_imu_stack[768] __attribute__((aligned(8)));
 static uint16_t g_imu_tx[32] DMA_BUFFER;
 static uint16_t g_imu_rx[IMU_SLOTS][32] DMA_BUFFER;
 static rt_device_t g_timebase;
@@ -340,6 +342,7 @@ static void imu_ingest(void *parameter)
             }
             if (!imu_burst_checksum_valid(wire))
             {
+                sample.flags |= IMU_FLAG_TRANSPORT_ERROR;
                 g_stats.checksum_errors++;
             }
             g_tail++;

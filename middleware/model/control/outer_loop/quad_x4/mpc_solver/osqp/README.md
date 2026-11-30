@@ -1,7 +1,7 @@
 # OSQP 1.0.0 — QUAD embedded workspace
 
-本目录保存 M6 控制器的固定求解器、生成工作区、稀疏模式、来源锁和生成器。替换求解器时，
-在控制模块内同步调整本目录与 `mpc.c` 的求解器接入。对外入口见 ControllerPort。
+本目录保存历史 M6 线性 MPC 的固定求解器、生成工作区、稀疏模式、来源锁和生成器，用于复现历史基线。
+当前 M6 的 QUAD_X4 外环由上级目录中的 `mpc.c` 和 `nmpc.c` 实现，默认固件构建不链接本目录。对外入口见 ControllerPort。
 
 来源及完整 commit/archive/license SHA-256 见 `SOURCE_LOCK.json`；嵌入式文件逐项 Git Blob SHA-1
 及上游溯源见 `UPSTREAM_LOCK.json`。重新生成时只刷新本地补丁与生成文件的摘要；上游原样文件
@@ -26,7 +26,7 @@ build/host_deps/osqp-env/Scripts/python.exe middleware/model/control/outer_loop/
 `SConscript` 仅选择 `generated/src/*.c` 与 `quad_workspace.c`。生成器附带的 Python 扩展、
 CMake/Makefile、示例入口不参与固件构建。根工程仍由原 SCons 管理。
 
-OSQP 求解器工作区与 `mpc.c` 静态数据单独受 32 KiB `.data + .bss` 预算约束；该数字不包含
+历史 OSQP 构建中，求解器工作区与当时的 `mpc.c` 静态数据单独受 32 KiB `.data + .bss` 预算约束；该数字不包含
 MPC worker 的 8 KiB 线程栈、`worker_bundle` 或其他运行时全局数据。ARM 验证报告会分别记录
 求解器静态 RAM、worker 栈和两者之和。为满足求解器预算，生成器执行三项固定修改：
 

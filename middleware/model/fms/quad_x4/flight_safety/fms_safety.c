@@ -12,6 +12,62 @@
 #include "flight_state_machine/fms_internal.h"
 #include "geofence_geometry/geofence_geometry.h"
 
+static void fms_set_tracking_scale(FmsEngine *e, float scale)
+{
+  if (!e->tracking_envelope_epoch)
+    e->tracking_envelope_epoch = 1u;
+  if (scale == e->tracking_speed_scale)
+    return;
+  e->tracking_speed_scale = scale;
+  if (++e->tracking_envelope_epoch == 0u)
+    e->tracking_envelope_epoch = 1u;
+}
+
+void fms_tracking_limits_update(FmsEngine *e, const FmsInputs *in, const FmsInputView *view)
+{
+  if (!e->tracking_envelope_epoch) {
+    e->tracking_envelope_epoch = 1u;
+    e->tracking_speed_scale = 1.0f;
+  }
+  if (e->flight.arm_state != ARM_STATE_ARMED ||
+      (e->flight.flight_mode != FLIGHT_MODE_AUTO_MISSION &&
+       e->flight.flight_mode != FLIGHT_MODE_POS_HOLD) ||
+      e->flight.failsafe_level != 0u) {
+    fms_set_tracking_scale(e, 1.0f);
+    return;
+  }
+  const NmpcFeedback *feedback = view->nmpc_feedback;
+  const GuidanceStatus *guidance = view->guidance_status;
+  if (!(view->presence_mask & FMS_INPUT_HAS_NMPC_FEEDBACK) ||
+      !(view->presence_mask & FMS_INPUT_HAS_GUIDANCE_STATUS) ||
+      !feedback || !guidance || !in->guidance_ok || !in->nav_ok || !feedback->job_sequence ||
+      feedback->job_sequence == e->tracking_last_job ||
+      feedback->boot_id != e->clock.boot_id || feedback->time_epoch != e->clock.time_epoch ||
+      feedback->state_epoch != in->nav->state_epoch || feedback->origin_id != in->nav->origin_id ||
+      feedback->authority_epoch != e->authority.epoch ||
+      feedback->directive_epoch != e->flight.directive_epoch ||
+      feedback->reference_epoch != guidance->reference_epoch ||
+      feedback->envelope_epoch != e->tracking_envelope_epoch ||
+      feedback->completed_us > in->now_us || feedback->valid_until_us <= in->now_us)
+    return;
+  e->tracking_last_job = feedback->job_sequence;
+
+  if (feedback->status == STATUS_OUT_OF_RANGE &&
+      feedback->solver_status == CONTROL_SOLVER_PRIMAL_INFEASIBLE &&
+      feedback->infeasible_streak >= 3u) {
+    const float scale = fmaxf(0.50f, e->tracking_speed_scale * 0.75f);
+    const float speed = e->policy->default_max_speed_mps * scale;
+    const float *velocity = in->nav->core.velocity_ned_mps;
+    /* Avoid publishing a slower envelope that the current state already
+     * violates. The next fresh job can request the reduction again. */
+    if (fms_finite3(velocity) && fabsf(velocity[0]) + 0.1f < speed &&
+        fabsf(velocity[1]) + 0.1f < speed && fabsf(velocity[2]) + 0.1f < 0.5f * speed)
+      fms_set_tracking_scale(e, scale);
+  } else if (feedback->status == STATUS_OK && feedback->feasible_streak >= 100u) {
+    fms_set_tracking_scale(e, fminf(1.0f, e->tracking_speed_scale + 0.125f));
+  }
+}
+
 /* The FMT plant's frame-rate force ripple is not sustained vehicle motion.
  * Estimate acceleration from the navigation velocity only in Host/SIL. */
 #define FMS_MOTION_TIME_CONSTANT_US 250000u

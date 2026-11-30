@@ -62,6 +62,7 @@ static void guidance_epochs_from_input(const GuidanceInput *in, uint16_t kind,
   ctx->kind = kind;
   ctx->authority_epoch = in->authority_status->authority_epoch;
   ctx->directive_epoch = in->directive->directive_epoch;
+  ctx->envelope_epoch = in->safety_envelope->envelope_epoch;
   ctx->state_epoch = in->navigation->state_epoch;
   ctx->origin_id = in->navigation->origin_id;
   ctx->boot_id = in->navigation->header.boot_id;
@@ -78,7 +79,8 @@ static void guidance_epochs_from_input(const GuidanceInput *in, uint16_t kind,
 static uint8_t guidance_context_same(const GuidanceRefContext *a, const GuidanceRefContext *b)
 {
   if (a->boot_id != b->boot_id || a->time_epoch != b->time_epoch || a->kind != b->kind || a->authority_epoch != b->authority_epoch ||
-      a->directive_epoch != b->directive_epoch || a->state_epoch != b->state_epoch ||
+      a->directive_epoch != b->directive_epoch || a->envelope_epoch != b->envelope_epoch ||
+      a->state_epoch != b->state_epoch ||
       a->origin_id != b->origin_id || a->mission_epoch != b->mission_epoch ||
       a->current_item_id != b->current_item_id ||
       a->execution_token != b->execution_token) {

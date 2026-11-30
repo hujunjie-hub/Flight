@@ -6,6 +6,7 @@ EXTERN_C_BEGIN
  * from controller_update; serialize lifecycle with both worker and fast loop.
  * Snapshot publication is nonblocking; calls on the worker itself serialize. */
 Status control_outer_update(const ControllerInput *input);
+Status control_outer_update_with_feedback(const ControllerInput *input, NmpcFeedback *feedback);
 /* Acceptance accounting: the MPC task reports each worker tick so a scenario
  * that never reaches the solver can explain itself. Diagnostics only. */
 void mpc_note_worker(uint64_t now_us, int ready);

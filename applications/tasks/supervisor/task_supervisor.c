@@ -64,7 +64,7 @@ static void task_supervisor_step(void)
 #endif
 }
 
-static uint8_t task_supervisor_stack[2048] __attribute__((aligned(8)));
+static uint8_t task_supervisor_stack[1024] __attribute__((aligned(8)));
 
 static void task_supervisor_entry(void *parameter)
 {

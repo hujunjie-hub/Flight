@@ -302,7 +302,7 @@ def build_example_component(cwd, has_func, rtconfig, build_root=None):
     tools_dir = os.path.abspath(os.path.join(cwd, '..', '..', 'tools'))
     if tools_dir not in sys.path:
         sys.path.append(tools_dir)
-    from build_support import (
+    from rtt_rust_build_support import (
         detect_rust_target,
         ensure_rust_target_installed,
         collect_features,

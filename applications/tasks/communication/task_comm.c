@@ -29,7 +29,7 @@ static void link_status(void)
 }
 MSH_CMD_EXPORT(link_status, Flight native GNSS and telemetry diagnostics);
 
-static uint8_t task_communication_stack[4096] __attribute__((aligned(8)));
+static uint8_t task_communication_stack[3584] __attribute__((aligned(8)));
 
 static void task_communication_entry(void *parameter)
 {
@@ -72,8 +72,8 @@ static void task_magnetometer_entry(void *parameter)
     }
 }
 
-static uint8_t barometer_stack[3072] __attribute__((aligned(8)));
-static uint8_t magnetometer_stack[3072] __attribute__((aligned(8)));
+static uint8_t barometer_stack[1536] __attribute__((aligned(8)));
+static uint8_t magnetometer_stack[2048] __attribute__((aligned(8)));
 
 const TaskDescriptor task_barometer = {
     "baro_poll", task_barometer_entry, barometer_stack,

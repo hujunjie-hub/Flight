@@ -13,6 +13,8 @@
 #ifdef FLIGHT_HOST_SIL
 #include <cinttypes>
 #include <cstdio>
+#endif
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_M3_COST_PROBE)
 #include "kfgins/quad_models.hpp"
 #endif
 
@@ -28,7 +30,16 @@ volatile long long m3_cursor_probe[8];
 /* Per-kind innovation-gate rejections during replay evaluation; the record is
  * still committed/evaluated, so this is filter-level evidence, not data loss. */
 volatile long long m3_nis_kind[5];
+/* Bounded SWD log of rejected evaluations. The event number is written last. */
+struct GnssVelocityRejection {
+    std::uint64_t sample_us, imu_us;
+    std::uint32_t event, source_sequence, journal_sequence, flags;
+    float observed_mps[3], predicted_mps[3], sigma_mps[3], nis;
+};
+volatile GnssVelocityRejection m3_gnss_velocity_trace[16];
+volatile std::uint32_t m3_gnss_velocity_trace_count;
 }
+static_assert(sizeof(GnssVelocityRejection) == 72u, "SWD rejection trace layout");
 #endif
 
 /* TEMPORARY H723 clinic (probe builds only): DWT cost of observation applies.
@@ -48,6 +59,33 @@ static inline unsigned m3_ap_cyc() { return *(volatile unsigned *)0xE0001004u; }
 
 namespace ins {
 namespace {
+
+#if defined(FLIGHT_M3_COST_PROBE)
+void recordVelocityRejection(const kfg::QuadCore &core, const ObservationRecord &record,
+                             std::uint64_t imu_time_us, bool shadow_only)
+{
+    if (record.id.kind != ObservationKind::kGnssVelocity)
+        return;
+    const auto event = m3_gnss_velocity_trace_count + 1u;
+    auto &entry = m3_gnss_velocity_trace[(event - 1u) % 16u];
+    entry.event = 0;
+    entry.sample_us = record.sample_time_us;
+    entry.imu_us = imu_time_us;
+    entry.source_sequence = record.id.source_sequence;
+    entry.journal_sequence = record.journal_sequence;
+    entry.flags = (shadow_only ? 1u : 0u) | (record.pending_since_us != 0u ? 2u : 0u);
+    const auto predicted = kfg::gnssVelocityPrediction(
+        core.nominal(), core.config(), kfg::vec3(record.omega[0], record.omega[1], record.omega[2]));
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        entry.observed_mps[axis] = static_cast<float>(record.a[axis]);
+        entry.predicted_mps[axis] = static_cast<float>(predicted(axis, 0));
+        entry.sigma_mps[axis] = static_cast<float>(record.b[axis]);
+    }
+    entry.nis = static_cast<float>(core.diagnostics().last_nis);
+    entry.event = event;
+    m3_gnss_velocity_trace_count = event;
+}
+#endif
 
 bool sameId(const ObservationId &a, const ObservationId &b) {
     return (a.boot_id == b.boot_id) && (a.source_id == b.source_id) &&
@@ -512,12 +550,18 @@ kfg::Status ReplayEngine::replay(const InsHistory &history, std::uint32_t checkp
     if (candidate == nullptr) {
         return kfg::kErrArgument;
     }
+#if defined(FLIGHT_M3_FULL_RATE_AIDING)
+    candidate->intermediate_written = 0u;
+#endif
     if (history.checkpointCount() == 0u) {
         return kfg::kErrArgument;
     }
 
     const kfg::QuadCheckpoint &base = history.checkpoint(checkpoint_index);
     candidate->shadow_only=false;
+#if defined(FLIGHT_M3_COST_PROBE)
+    std::memset(candidate->pending_velocity, 0, sizeof(candidate->pending_velocity));
+#endif
     for(auto &evaluation:candidate->latest_evaluation) evaluation=ObservationEvaluation{};
     std::memset(candidate->accepted_sample_time_us,0,sizeof(candidate->accepted_sample_time_us));
     if (base.sample_time_us >= target_time_us) {
@@ -548,14 +592,15 @@ kfg::Status ReplayEngine::replay(const InsHistory &history, std::uint32_t checkp
             if (!imu_count || (record.sample_time_us > imu_end)) {
                 continue; /* not quantizable yet: delay, keep pending */
             }
-            if (!history.nearestImuTime(record.sample_time_us, &quantized[i]) ||
-                quantized[i] <= base.sample_time_us) {
-                /* The epoch is inside the retained IMU history but has no
-                 * usable quantization endpoint (gap/non-uniform interval) or
-                 * maps at/before the checkpoint base: a genuine discontinuity,
-                 * not a not-yet-pushed sample.  Fail closed. */
+            if (!history.nearestImuTime(record.sample_time_us, &quantized[i]))
                 return kfg::kErrTimeDiscontinuity;
-            }
+            /* A processed observation just after the base in raw time can
+             * quantize to the base itself. Its correction is already captured
+             * by this checkpoint. Pending observations may not use this case. */
+            if (quantized[i] == base.sample_time_us && !record.pending_since_us)
+                continue;
+            if (quantized[i] <= base.sample_time_us)
+                return kfg::kErrTimeDiscontinuity;
             order[count++] = i;
         }
     }
@@ -627,6 +672,12 @@ kfg::Status ReplayEngine::replay(const InsHistory &history, std::uint32_t checkp
             if (observation_status == kfg::kErrNisRejected) {
                 const unsigned nis_kind = static_cast<unsigned>(record.id.kind);
                 if (nis_kind >= 1u && nis_kind <= 4u) ++m3_nis_kind[nis_kind];
+                recordVelocityRejection(shadow, record, sample_time_us, false);
+            }
+            if (record.id.kind == ObservationKind::kGnssVelocity && record.pending_since_us) {
+                candidate->pending_velocity[order[next_observation]] = {record.journal_sequence,
+                    observation_status == kfg::kOk
+                        ? VelocityEvaluation::kAccepted : VelocityEvaluation::kRejected};
             }
 #endif
             {
@@ -679,8 +730,14 @@ kfg::Status ReplayCursor::begin(const InsHistory &h, std::uint32_t index,
     if(result!=kfg::kOk) return result;
     count_=next_=applied_=0; revision_=revision; watermark_=h.journalHighWatermark();
     sequence_=base.imu_sequence; base_time_=time_=base.sample_time_us;
+#if defined(FLIGHT_M3_FULL_RATE_AIDING)
+    intermediate_written_ = 0u;
+#endif
     origin_=base.origin_id; state_=base.state_epoch;
     std::memset(accepted_,0,sizeof(accepted_));
+#if defined(FLIGHT_M3_COST_PROBE)
+    std::memset(pending_velocity_, 0, sizeof(pending_velocity_));
+#endif
     for(auto &evaluation:latest_evaluation_) evaluation=ObservationEvaluation{};
     probe_count_=probe_count;
     for(unsigned i=0;i<probe_count;++i) probes_[i]=probes[i];
@@ -699,14 +756,22 @@ kfg::Status ReplayCursor::begin(const InsHistory &h, std::uint32_t index,
          * batch to cover the deferred epoch (CR M3-REPLAY-ADMIT-01). */
         if(!imu_count || r.sample_time_us>imu_end) continue;
         std::uint64_t endpoint=0;
-        if(!h.nearestImuTime(r.sample_time_us,&endpoint) || endpoint<=base_time_)
+        if(!h.nearestImuTime(r.sample_time_us,&endpoint))
+            return kfg::kErrTimeDiscontinuity;
+        if(endpoint == base_time_ && !r.pending_since_us)
+            continue; /* The committed checkpoint already includes this boundary. */
+        if(endpoint<=base_time_)
             return kfg::kErrTimeDiscontinuity;
         if(endpoint>target) continue;
+        const auto offset_us = endpoint - base_time_;
+        if (offset_us > UINT32_MAX) return kfg::kErrTimeDiscontinuity;
         std::uint32_t j=count_;
         while(j && observationLess(r,record(h,order_[j-1]))) {
-            order_[j]=order_[j-1]; quantized_[j]=quantized_[j-1]; --j;
+            order_[j]=order_[j-1]; quantized_offset_us_[j]=quantized_offset_us_[j-1]; --j;
         }
-        order_[j]=static_cast<std::uint8_t>(slot); quantized_[j]=endpoint; ++count_;
+        order_[j]=static_cast<std::uint8_t>(slot);
+        quantized_offset_us_[j]=static_cast<std::uint32_t>(offset_us);
+        ++count_;
     }
     active_=true; return kfg::kOk;
 }
@@ -753,23 +818,26 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
             /* Observations beyond this candidate's target stay in the journal
              * for the next replay; they are not part of the current candidate. */
             if(endpoint>target) continue;
+            const auto offset_us = endpoint - base_time_;
+            if (offset_us > UINT32_MAX) return kfg::kErrTimeDiscontinuity;
             /* Insert (slot, endpoint) keeping ascending (endpoint, order) order. */
             std::uint32_t pos=count_;
-            while(pos>0u && (quantized_[pos-1u]>endpoint ||
-                  (quantized_[pos-1u]==endpoint && observationLess(r,record(h,order_[pos-1u]))))) {
+            while(pos>0u && (quantized_offset_us_[pos-1u]>offset_us ||
+                  (quantized_offset_us_[pos-1u]==offset_us && observationLess(r,record(h,order_[pos-1u]))))) {
                 order_[pos]=order_[pos-1u];
-                quantized_[pos]=quantized_[pos-1u];
+                quantized_offset_us_[pos]=quantized_offset_us_[pos-1u];
                 --pos;
             }
             order_[pos]=static_cast<std::uint8_t>(i);
-            quantized_[pos]=endpoint;
+            quantized_offset_us_[pos]=static_cast<std::uint32_t>(offset_us);
             ++count_;
         }
         watermark_=high;
         }
     }
-    if(next_<count_ && quantized_[next_]<=time_) {
-        if(quantized_[next_]!=time_ || !increment_.dt) return kfg::kErrTimeDiscontinuity;
+    const auto elapsed_us = time_ - base_time_;
+    if(next_<count_ && quantized_offset_us_[next_]<=elapsed_us) {
+        if(quantized_offset_us_[next_]!=elapsed_us || !increment_.dt) return kfg::kErrTimeDiscontinuity;
 #if defined(FLIGHT_M3_COST_PROBE)
         ++m3_cursor_probe[7];
 #endif
@@ -788,8 +856,15 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
         if(result!=kfg::kOk && result!=kfg::kErrNisRejected) return result;
         const auto kind=static_cast<unsigned>(observation.id.kind);
 #if defined(FLIGHT_M3_COST_PROBE)
-        if (result == kfg::kErrNisRejected && kind >= 1u && kind <= 4u)
+        if (result == kfg::kErrNisRejected && kind >= 1u && kind <= 4u) {
             ++m3_nis_kind[kind];
+            recordVelocityRejection(shadow, observation, time_, probe_count_ != 0u);
+        }
+        if (probe_count_ == 0u && observation.id.kind == ObservationKind::kGnssVelocity &&
+            observation.pending_since_us) {
+            pending_velocity_[order_[next_]] = {observation.journal_sequence,
+                result == kfg::kOk ? VelocityEvaluation::kAccepted : VelocityEvaluation::kRejected};
+        }
 #endif
         if(kind>=1 && kind<=4) latest_evaluation_[kind-1]={observation.id.source_id,
             observation.id.source_sequence,observation.policy_epoch,observation.sample_time_us,result==kfg::kOk};
@@ -838,10 +913,31 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
         out->base_fusion_revision=revision_; out->journal_high_watermark=watermark_;
         out->applied_observations=applied_; out->target_imu_sequence=sequence_;
         std::memcpy(out->accepted_sample_time_us,accepted_,sizeof(accepted_));
+#if defined(FLIGHT_M3_COST_PROBE)
+        std::memcpy(out->pending_velocity, pending_velocity_, sizeof(pending_velocity_));
+#endif
         for(unsigned i=0;i<4;++i) out->latest_evaluation[i]=latest_evaluation_[i];
         out->shadow_only=probe_count_!=0;
+#if defined(FLIGHT_M3_FULL_RATE_AIDING)
+        out->intermediate_written = intermediate_written_;
+#endif
         *done=true; cancel(); return kfg::kOk;
     }
+#if defined(FLIGHT_M3_FULL_RATE_AIDING)
+    /* Pending observations at this boundary were handled above. Keep
+     * replacement checkpoints private until the entire candidate commits. */
+    if (probe_count_ == 0u && shadow.atCovarianceBoundary()) {
+        const auto previous = intermediate_written_ == 0u ? base_time_ :
+            out->intermediate[(intermediate_written_ - 1u) % kReplayIntermediateSlots].sample_time_us;
+        if (time_ - previous >= kReplayIntermediateIntervalUs) {
+            auto &slot = out->intermediate[intermediate_written_ % kReplayIntermediateSlots];
+            const auto result = shadow.saveCheckpoint(&slot, revision_, origin_, state_, time_, sequence_);
+            if (result != kfg::kOk)
+                return result;
+            ++intermediate_written_;
+        }
+    }
+#endif
     /* Search by physical epoch each slice; the IMU ring may advance between
      * calls, so a saved logical ring index would silently select a new slot. */
     std::uint32_t index=0;

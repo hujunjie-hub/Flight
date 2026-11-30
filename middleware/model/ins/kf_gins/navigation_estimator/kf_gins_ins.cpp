@@ -193,14 +193,17 @@ volatile uint32_t replay_bench_timing[8];
 #endif
 #define nav (*nav_ptr)
 constexpr double kD2R = 0.017453292519943295;
-#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
-/* Bench-only four-source full-rate profile: a mapped UM982 observation can
- * start a job whose replay base is ~130-200 ms behind the live state, so the
- * 60 ms production job deadline expires and discards already-admitted low-rate
- * records (H723 2026-11-29: deadline=92, 8 baro + 82 mag records dropped in
- * 300 s with GNSS discard=0). The bench profile extends the job window to
- * 200 ms with a larger replay supply; production stays at 60 ms. */
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING) || defined(FLIGHT_M3_FULL_RATE_AIDING)
+/* Four-source replay uses a 200 ms job deadline and a larger token
+ * bucket. The compact profile uses 60 ms. The deadline belongs to journal
+ * processing and is independent of the sensor's observation epoch. */
 constexpr uint64_t kReplayDeadlineUs = 200000u;
+/* Give nearby auxiliary samples one chance to share a replay job. The
+ * original arrival-based deadline still leaves the same hard end time. */
+constexpr uint64_t kReplayCoalesceUs = 3000u;
+#if defined(FLIGHT_M3_COST_PROBE)
+long long m3_replay_coalesce_yields = 0;
+#endif
 #else
 constexpr uint64_t kReplayDeadlineUs = 60000u;
 #endif
@@ -336,6 +339,11 @@ extern "C" volatile uint32_t m3_span_clamp_probe[4] = {0, 0, 0, 0};
  * ObservationKind 1..4. Per-source loss is then exactly
  *   admitted - committed - discarded - pending,  all from one probe snapshot. */
 long long m3_committed_kind[5] = {0, 0, 0, 0, 0};
+/* Final decisions for distinct velocity records in successful active commits.
+ * An unclassified record is reported separately instead of assuming fusion. */
+extern "C" {
+volatile std::uint32_t m3_gnss_velocity_commit[3];
+}
 /* Writes one coherent record: every value below is sampled here, not by the
  * host, so the differences are real quantities rather than read skew. */
 void m3_probe_write(long long result) {
@@ -545,7 +553,11 @@ void m3_probe_write(long long result) {
     }
     m3_time_probe[159] = m3_gnss_fix_type;
     m3_time_probe[160] = m3_gnss_quality;
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING) || defined(FLIGHT_M3_FULL_RATE_AIDING)
+    m3_time_probe[161] = m3_replay_coalesce_yields;
+#else
     m3_time_probe[161] = 0;
+#endif
     m3_time_probe[168] = static_cast<long long>(origin(0, 0) * 1.0e6f);
     for (int i = 169; i < 192; ++i) m3_time_probe[i] = 0;
     m3_time_probe[169] = m3_apply_probe[0];  /* cursor apply cycles */
@@ -590,10 +602,8 @@ void m3_probe_write(long long result) {
       m3_time_probe[206] = m3_discard_max_age_us; /* oldest dropped epoch age */
       m3_time_probe[207] = m3_gnss_epoch_probe[1]; /* max bench GNSS epoch clamp us */
     }
-    /* Per-kind final fusion accounting: committed (evaluated into the filter),
-     * NIS-rejected during evaluation, and still pending. Together with the
-     * admitted/discarded counters above this closes every admitted record:
-     *   admitted - committed - pending = discarded + nis. */
+    /* Committed counts records covered by a successful replay, including NIS
+     * rejections. Evaluation counts may repeat a record or include a probe. */
     for (unsigned kind = 1u; kind <= 4u; ++kind) {
       m3_time_probe[207 + kind] = m3_committed_kind[kind]; /* 208..211 */
       m3_time_probe[211 + kind] = m3_nis_kind[kind];       /* 212..215 */
@@ -1119,6 +1129,20 @@ void publish(uint64_t now) {
                                        : MODULE_HEALTH_HEALTHY;
 }
 
+/* Static-alignment motion gate. Upstream KF-GINS has no automatic alignment,
+ * so this project owns the thresholds. The ADIS16505-2 runs with FILT_CTRL=0
+ * at 1 kHz; H723 bench captures (2026-11-30) measured a per-sample gyro
+ * standard deviation of 0.15-0.26 deg/s, i.e. 2.7e-6..2.1e-5 (rad/s)^2 over
+ * 1000-sample windows, and an accel standard deviation near 0.016 m/s^2
+ * (2.6e-4 (m/s^2)^2). The previous 1e-5 (rad/s)^2 gate sat *inside* the gyro
+ * noise: a level, untouched board then failed the variance check at random and
+ * static alignment only completed after 10-30 s of retries, during which no
+ * aided observation could be admitted. 1e-4 (rad/s)^2 (0.57 deg/s RMS) keeps
+ * >4x margin over the measured noise while still rejecting bench handling;
+ * the instantaneous 0.05 rad/s norm gate above keeps the gross-motion check. */
+constexpr double kAlignmentGyroVarianceMax = 1e-4;   /* (rad/s)^2 */
+constexpr double kAlignmentAccelVarianceMax = 1e-2;  /* (m/s^2)^2 */
+
 __attribute__((noinline)) Status align_sample(const kfg::ImuSample &in,
                                               const ClockInstant &now) {
   kfg::ImuIncrement increment{};
@@ -1150,7 +1174,8 @@ __attribute__((noinline)) Status align_sample(const kfg::ImuSample &in,
   for (int i = 0; i < 6; ++i) {
     const double mean = nav.sum[i] / nav.alignment_count;
     const double variance = nav.sum_sq[i] / nav.alignment_count - mean * mean;
-    if (variance > (i < 3 ? 1e-5 : .01)) {
+    if (variance > (i < 3 ? kAlignmentGyroVarianceMax
+                          : kAlignmentAccelVarianceMax)) {
       reset_alignment();
       return STATUS_NOT_READY;
     }
@@ -1606,9 +1631,11 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
       return STATUS_INVALID_ARGUMENT;
     records[0].id.kind = ins::ObservationKind::kBaroHeight;
     records[0].a[0] = s.altitude_m - nav.baro_zero;
+    const double vertical_timing_sigma = (h->timestamp_flags & TIMESTAMP_FLAG_EVENT_BRACKETED)
+        ? 10.0 * static_cast<double>(h->event_time_uncertainty_us) * 1e-6 : 0.0;
     records[0].b[0] = std::sqrt(
         std::max<double>(s.variance_m2, p.baro_floor_m * p.baro_floor_m) +
-        .0165 * .0165);
+        .0165 * .0165 + vertical_timing_sigma * vertical_timing_sigma);
     break;
   }
   case PRODUCT_MEASUREMENT_MAG: {
@@ -2236,7 +2263,7 @@ static Status catch_up_candidate() {
   }
   return nav.candidate_live_time == nav.state_time ? STATUS_OK : STATUS_NOT_READY;
 }
-extern "C" Status ins_model_update(uint64_t now) {
+extern "C" Status ins_model_update(uint64_t now, bool defer_aiding) {
   if (!nav_ptr || !nav.initialized)
     return STATUS_NOT_READY;
   ClockInstant clock{};
@@ -2247,6 +2274,15 @@ extern "C" Status ins_model_update(uint64_t now) {
   replay_credit_refill(now);
   if(replay_budget_us && now-replay_period_start>=replay_period_us) {
     replay_period_start=now; replay_spent_us=0;
+  }
+  /* Hold new replay work during the scheduler's short control window.
+   * Preserve pending records, credit and urgent deadlines. The live IMU
+   * state was already propagated by ins_model_push_imu. */
+  if (defer_aiding && replay_budget_us && nav.ready && !nav.lost &&
+      !nav.candidate_ready && (!nav.pending ||
+          (nav.pending_deadline > now && nav.pending_deadline - now > replay_period_us))) {
+    publish(now);
+    return nav.pending ? STATUS_NOT_READY : STATUS_OK;
   }
   /* The only live-state change here is exchanging the two fixed arenas after
    * the private correction has reached the same IMU epoch as the active core. */
@@ -2324,6 +2360,18 @@ extern "C" Status ins_model_update(uint64_t now) {
     publish_evaluations(nav.candidate,1,now);
     ++nav.fusion_revision;
     nav.history.invalidateAfter(base, nav.fusion_revision);
+#if defined(FLIGHT_M3_FULL_RATE_AIDING)
+    const unsigned written = nav.candidate.intermediate_written;
+    const unsigned retained = std::min(written, ins::kReplayIntermediateSlots);
+    for (unsigned i = written - retained; i < written; ++i) {
+      auto &checkpoint = nav.candidate.intermediate[i % ins::kReplayIntermediateSlots];
+      if (checkpoint.sample_time_us <= base ||
+          checkpoint.sample_time_us >= nav.candidate.checkpoint.sample_time_us)
+        continue;
+      checkpoint.fusion_revision = nav.fusion_revision;
+      nav.history.pushCheckpoint(checkpoint);
+    }
+#endif
     /* Publish the corrected completed boundary into the checkpoint ring so the
      * next replay can start from it instead of falling back behind the commit
      * hole (spec 05 §5.3 step 5). */
@@ -2371,6 +2419,21 @@ extern "C" Status ins_model_update(uint64_t now) {
 #endif
       publish(now);
       return STATUS_NOT_READY;
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING) || defined(FLIGHT_M3_FULL_RATE_AIDING)
+    } else if (!expired && replay_budget_us && !nav.cursor.active() &&
+               !nav.pending_target_valid && nav.pending_start == nav.pending_last_sample &&
+               now >= nav.pending_start && now - nav.pending_start < kReplayCoalesceUs &&
+               nav.pending_deadline - now > kReplayDeadlineUs - kReplayCoalesceUs) {
+      /* The journal still owns every observation. Start immediately once
+       * there are distinct pending epochs, or the short wait expires. An
+       * already delayed observation should start without this wait. */
+#if defined(FLIGHT_M3_COST_PROBE)
+      ++m3_replay_coalesce_yields;
+      m3_probe_write(STATUS_NOT_READY);
+#endif
+      publish(now);
+      return STATUS_NOT_READY;
+#endif
     } else {
       nav.probe_cursor.cancel(); /* Active navigation always owns the budget first. */
       uint32_t index = 0;
@@ -2618,7 +2681,9 @@ extern "C" Status ins_model_update(uint64_t now) {
       nav.probe_cursor.cancel();
       nav.candidate_ready = false;
       auto covered = result == STATUS_OK ? nav.candidate.checkpoint.sample_time_us :
-          (nav.pending_target_valid ? nav.pending_target_time : nav.pending_start);
+          nav.pending_start;
+      /* If replay fails, a fixed target may cover many healthy observations
+       * newer than the blocking one. Keep them for the next replay. */
       uint64_t discard_arrivals_through = UINT64_MAX;
       if (result == STATUS_DEADLINE_MISSED) {
         ClockInstant finished{};
@@ -2640,8 +2705,24 @@ extern "C" Status ins_model_update(uint64_t now) {
         const unsigned kind = static_cast<unsigned>(record.id.kind);
         if (record.pending_since_us != 0u && kind >= 1u && kind <= 4u) {
           ++pending_kind_before[kind];
-          if (result == STATUS_OK && record.sample_time_us <= covered)
+          if (result == STATUS_OK && record.sample_time_us <= covered) {
             ++m3_committed_kind[kind]; /* evaluated by the committed candidate */
+            if (record.id.kind == ins::ObservationKind::kGnssVelocity) {
+              /* Checkpoint creation can retire old slots after cursor completion.
+               * Match the stable journal ID instead of assuming index stability. */
+              auto outcome = ins::VelocityEvaluation::kNotEvaluated;
+              for (const auto &evaluation : nav.candidate.pending_velocity) {
+                if (evaluation.outcome != ins::VelocityEvaluation::kNotEvaluated &&
+                    evaluation.journal_sequence == record.journal_sequence) {
+                  outcome = evaluation.outcome;
+                  break;
+                }
+              }
+              const unsigned bucket = outcome == ins::VelocityEvaluation::kAccepted ? 0u :
+                  outcome == ins::VelocityEvaluation::kRejected ? 1u : 2u;
+              ++m3_gnss_velocity_commit[bucket];
+            }
+          }
         }
       }
 #endif

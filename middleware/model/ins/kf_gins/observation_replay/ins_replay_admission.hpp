@@ -43,7 +43,7 @@
 
 namespace ins {
 
-#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING) || defined(FLIGHT_M3_FULL_RATE_AIDING)
 constexpr std::uint64_t kMaxReplaySpanUs = 240000u;
 #else
 constexpr std::uint64_t kMaxReplaySpanUs = 80000u;

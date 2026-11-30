@@ -21,3 +21,7 @@ RT-Thread 负责设备注册和生命周期。板级总线、DMA 和引脚绑定
 现有片上外设走 BSP 驱动。DShot 和存储设备的引脚和外设时钟由板级 MSP 配置。`.device_dma` 中的缓冲位于 D2 SRAM，按 32 字节对齐。资源预算见 [spec/07](../spec/07_实时调度与板级硬件资源设计.md)。
 
 USB0_N 接 PA11（D−），USB0_P 接 PA12（D+），两脚均为 AF10。USB 使用 48 MHz PLL3Q 和 OTG_HS IRQ。RT-Thread 提供 USB Device 和 CDC，调用 [板级身份接口](board_identity.c) 取得 STM32 UID 序列号。`flight_console` 位于 [板级维护命令](diagnostics/device_diagnostics.c)。当前接法按板端供电、VDD33USB 已供电和关闭专用 VBUS 检测配置。
+
+## 控制负载测试
+
+物理资源验证使用 H723 输出禁止配置。静态四源会运行原生设备和任务调度，启用 `FLIGHT_NMPC_LOAD_TEST=1` 时另运行隔离的 50 Hz 求解负载。 [时序规范](../spec/07_实时调度与板级硬件资源设计.md)

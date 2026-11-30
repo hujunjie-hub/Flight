@@ -32,20 +32,40 @@ extern "C" void ins_model_sim_config(ProductEstimatorConfig *out) {
       p.initial_covariance_upper[k++] = i == j ? sigma * sigma : 0;
     }
   for (int i = 0; i < 3; ++i) {
-    p.gyro_noise_density_radps_per_sqrt_hz[i] = .0001;
-    p.accel_noise_density_mps2_per_sqrt_hz[i] = .002;
+    /* Bench-measured ADIS16505-2 noise (FILT_CTRL=0, 1 kHz, 2026-11-30):
+     * per-sample gyro sigma 0.15-0.26 dps (=> 8e-5..1.4e-4 rad/s/sqrt(Hz))
+     * and accel sigma 0.016 m/s^2 (=> 5e-4); the accel entry keeps 2x
+     * flight-vibration margin. Bias priors use the datasheet repeatability
+     * (gyro 1e-3 rad/s after 1 s alignment averaging, accel 19.6e-3 m/s^2). */
+    p.gyro_noise_density_radps_per_sqrt_hz[i] = (i == 2) ? 1.4e-4 : 8e-5;
+    p.accel_noise_density_mps2_per_sqrt_hz[i] = .001;
     p.gyro_bias_std_radps[i] = .001;
-    p.accel_bias_std_mps2[i] = .01;
+    p.accel_bias_std_mps2[i] = .02;
     p.gyro_scale_std[i] = p.accel_scale_std[i] = .0001;
     p.gnss_position_floor_m[i] = .1;
     p.gnss_velocity_floor_mps[i] = .05;
   }
   p.bias_correlation_time_s[0] = p.bias_correlation_time_s[1] = 3600;
   p.scale_correlation_time_s[0] = p.scale_correlation_time_s[1] = 3600;
-  p.baro_bias_rw_psd_m2ps = .001;
-  p.baro_floor_m = .5;
+  /* BMP585 noise 0.21 Pa (~0.018 m) plus vibration; measured static bias
+   * drift 1.75 Pa / 94 s (~0.15 m) fixes the bias random walk. The old
+   * 0.5 m floor dominated the vertical channel (sigma_z floor ~0.59 m). */
+  p.baro_bias_rw_psd_m2ps = 2.4e-4;
+  p.baro_floor_m = .08;
+  /* Baro bias prior 0.1 m (the loop above defaults state 21 to 1 m). A 1 m
+   * prior let the filter trade a multi-metre vertical offset against the bias
+   * state, so the baro stopped pinning absolute height and a drifting
+   * single-point GNSS vertical pulled the solution. Pinned at 0.1 m the baro
+   * keeps the absolute datum and the bias state only follows real pressure
+   * drift (see baro_bias_rw above). Upper-triangular index of state 21
+   * (diagonal, 22-state layout) is 252. */
+  p.initial_covariance_upper[252] = .1 * .1;
   p.mag_heading_floor_rad = .05;
   p.min_horizontal_field_ut = 10;
+  /* Site value for the H723 bench (22.644 N, 114.014 E, 2026-11-30,
+   * WMM2025 D ~= -2.5 deg, east-positive). Production must replace this
+   * constant with a per-site declination from config (spec 05 TBD). */
+  p.magnetic_declination_rad = -0.0436;
   p.magnetic_declination_variance_rad2 = .0001;
   p.initial_latitude_deg = 30;
   p.initial_longitude_deg = 114;

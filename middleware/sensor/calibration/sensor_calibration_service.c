@@ -261,11 +261,11 @@ static void complete_gyro_locked(uint64_t now_us)
                          mean[axis] * mean[axis];
         if (variance[axis] < 0.0f)
             variance[axis] = 0.0f;
-        if (sqrtf(variance[axis]) > 3.0f) {
+        if (!isfinite(variance[axis]) || sqrtf(variance[axis]) > 3.0f) {
             finish_locked(SENSOR_CAL_FAILED, "GYRO CAL: motion detected", now_us);
             return;
         }
-        if (fabsf(mean[axis]) > 20.0f) {
+        if (!isfinite(mean[axis]) || fabsf(mean[axis]) > 20.0f) {
             finish_locked(SENSOR_CAL_FAILED, "GYRO CAL: bias out of range", now_us);
             return;
         }
@@ -360,8 +360,8 @@ static void complete_level_locked(uint64_t now_us)
     const float ax = state.accel_sum[0] / (float)state.accel_count;
     const float ay = state.accel_sum[1] / (float)state.accel_count;
     const float az = state.accel_sum[2] / (float)state.accel_count;
-    const float roll = atan2f(ay, sqrtf(ax * ax + az * az)) * DEG_PER_RAD;
-    const float pitch = atan2f(-ax, sqrtf(ay * ay + az * az)) * DEG_PER_RAD;
+    const float roll = atan2f(ay, -az) * DEG_PER_RAD;
+    const float pitch = atan2f(-ax, hypotf(ay, az)) * DEG_PER_RAD;
     if (az > -0.8f * GRAVITY_MPS2 || fabsf(roll) > 10.0f || fabsf(pitch) > 10.0f) {
         finish_locked(SENSOR_CAL_FAILED, "LEVEL CAL: vehicle is not level", now_us);
         return;
@@ -634,31 +634,45 @@ bool sensor_calibration_capture_accel_face(uint8_t face, uint64_t now_us,
     return captured;
 }
 
-void sensor_calibration_feed_imu(const ImuSample *sample, uint64_t now_us)
+void sensor_calibration_feed_imu(const ImuSample *sample, const float gyro_sensor_dps[3],
+                                 uint64_t now_us)
 {
     if (!sample)
         return;
     lock_state();
-    if (state.state == SENSOR_CAL_RUNNING) {
-        state.last_feed_us = (uint32_t)now_us;
-        state.sample_count++;
+    if (state.state == SENSOR_CAL_RUNNING &&
+        (state.kind == SENSOR_CAL_GYRO || state.kind == SENSOR_CAL_ACCEL ||
+         state.kind == SENSOR_CAL_LEVEL)) {
         if (state.kind == SENSOR_CAL_GYRO) {
+            if (!gyro_sensor_dps || !isfinite(gyro_sensor_dps[0]) ||
+                !isfinite(gyro_sensor_dps[1]) || !isfinite(gyro_sensor_dps[2])) {
+                unlock_state();
+                return;
+            }
+            state.last_feed_us = (uint32_t)now_us;
+            state.sample_count++;
             for (unsigned axis = 0; axis < 3; ++axis) {
-                const float dps = sample->gyro_frd_radps[axis] * DEG_PER_RAD;
+                const float dps = gyro_sensor_dps[axis];
                 state.gyro_sum[axis] += dps;
                 state.gyro_square_sum[axis] += dps * dps;
             }
             state.gyro_count++;
-        } else if (state.kind == SENSOR_CAL_ACCEL || state.kind == SENSOR_CAL_LEVEL) {
+        } else {
+            const float *a = sample->accel_frd_mps2;
+            const float *w = sample->gyro_frd_radps;
+            const float accel_squared = a[0]*a[0] + a[1]*a[1] + a[2]*a[2];
+            const float gyro_squared = w[0]*w[0] + w[1]*w[1] + w[2]*w[2];
+            if (!isfinite(accel_squared) || !isfinite(gyro_squared)) {
+                unlock_state();
+                return;
+            }
+            state.last_feed_us = (uint32_t)now_us;
+            state.sample_count++;
             const unsigned face = popcount6(state.face_mask);
             static const unsigned axis_for_face[] = {2, 2, 0, 0, 1, 1};
             const unsigned axis = state.kind == SENSOR_CAL_ACCEL ? axis_for_face[face] : 2u;
             const bool negative = state.kind == SENSOR_CAL_LEVEL || face == 0 || face == 3 || face == 5;
             const float sign = negative ? -1.0f : 1.0f;
-            const float *a = sample->accel_frd_mps2;
-            const float *w = sample->gyro_frd_radps;
-            const float accel_squared = a[0]*a[0] + a[1]*a[1] + a[2]*a[2];
-            const float gyro_squared = w[0]*w[0] + w[1]*w[1] + w[2]*w[2];
             if (!(sign * a[axis] > 0.75f * GRAVITY_MPS2 &&
                   accel_squared < 1.6f * GRAVITY_MPS2 * GRAVITY_MPS2 &&
                   gyro_squared < 0.04f)) {
@@ -684,7 +698,7 @@ void sensor_calibration_feed_imu(const ImuSample *sample, uint64_t now_us)
 
 void sensor_calibration_feed_mag(const float ut[3], uint64_t now_us)
 {
-    if (!ut)
+    if (!ut || !isfinite(ut[0]) || !isfinite(ut[1]) || !isfinite(ut[2]))
         return;
     lock_state();
     if (state.state == SENSOR_CAL_RUNNING && state.kind == SENSOR_CAL_MAG) {
@@ -706,6 +720,8 @@ void sensor_calibration_feed_mag(const float ut[3], uint64_t now_us)
 
 void sensor_calibration_feed_baro(float pressure_pa, uint64_t now_us)
 {
+    if (!isfinite(pressure_pa) || pressure_pa <= 0.0f)
+        return;
     lock_state();
     if (state.state == SENSOR_CAL_RUNNING && state.kind == SENSOR_CAL_BARO) {
         state.last_feed_us = (uint32_t)now_us;

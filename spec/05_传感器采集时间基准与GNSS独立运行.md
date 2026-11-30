@@ -400,6 +400,9 @@ GNSS恢复不得自动清除FMS failsafe、自动恢复旧任务或改变Authori
 - M3主传播独立于异步观测任务；滤波观测和replay不得持有跨模块长锁；同一数值内核成本和资源接纳必须满足07。传感器 ODR、任务 poll 周期和估计器实际融合率必须分别报告，不得把100Hz ODR写成100Hz融合。
 - 22×22 double协方差单矩阵约3.8KiB；矩阵/分解/临时workspace全部静态分配，M3活动与shadow固定工作区合计目标上限30KiB（DTCM独立active/shadow arena各15,360B=14,104B workspace+1,256B per-instance固定开销，禁止并发复用同一scratch，最终按linker map核验）。
 - 固定滞后历史按07号预算：256×32B IMU增量8KiB、24×2304B checkpoint 54KiB、64×320B观测日志20KiB、索引/版本/对齐6KiB，合计88KiB AXI SRAM。IMU delta slot采用6个float增量（24B）+dt_us（4B）+sequence（4B）；ring保存base_sample_time_us并由dt_us累积重建每个采样时刻。若真实结构sizeof超出预算，必须调整07号唯一内存表，不得静默超配。
+- H723 的严格满采样配置保留 PPS 映射后的 GNSS 观测时刻和源健康门控。只有候选成功提交时，回放过程中生成的中间检查点才进入正式历史。失败重放分离有问题的最老观测时刻或已经超期的记录，其余记录留待后续处理。
+- BMP585 优先使用 EXTI 捕获。捕获缺失时，用最近一次观测低电平的 8 ms 时间窗，或上次成功清除就绪状态至本次有效转换的 16 ms 时间窗确定上下界，提交带 `EVENT_BRACKETED` 标志的中点时刻和有界不确定度。M3 按垂向运动造成的时间误差增加气压观测方差。
+- H723 实时运行的 NMPC 调度窗口可暂缓非紧急影子回放。保留已入队观测、回放进度和剩余预算。IMU 主传播、快照发布、已就绪候选提交及临期回放仍执行。窗口时限和执行顺序见 07。
 - M3主传播初始WCET预算按07号任务表；shadow replay采用分片调度，任何单次slice有明确预算；实际WCET、stack watermark和数值稳定性由目标构建/测试报告给出，不在设计文档中预先宣称通过。
 
 ### 10. 验收与实施阶段

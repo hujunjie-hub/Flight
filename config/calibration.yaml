@@ -27,7 +27,7 @@ parameters:
     value: 0.0
     minimum: -20.0
     maximum: 20.0
-    description: 静止时角速度零偏，绕机体 X 轴。由陀螺校准写入。
+    description: 静止时 ADIS16505 原生 X 轴角速度零偏，在安装旋转前扣除。
 
   - name: CAL_GYRO_Y
     title: 陀螺零偏 Y
@@ -36,7 +36,7 @@ parameters:
     value: 0.0
     minimum: -20.0
     maximum: 20.0
-    description: 静止时角速度零偏，绕机体 Y 轴。由陀螺校准写入。
+    description: 静止时 ADIS16505 原生 Y 轴角速度零偏，在安装旋转前扣除。
 
   - name: CAL_GYRO_Z
     title: 陀螺零偏 Z
@@ -45,7 +45,7 @@ parameters:
     value: 0.0
     minimum: -20.0
     maximum: 20.0
-    description: 静止时角速度零偏，绕机体 Z 轴。由陀螺校准写入。
+    description: 静止时 ADIS16505 原生 Z 轴角速度零偏，在安装旋转前扣除。
 
   - name: CAL_GYRO_OK
     title: 陀螺校准有效

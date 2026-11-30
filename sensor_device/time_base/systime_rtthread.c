@@ -10,7 +10,7 @@
 
 static struct rt_mutex g_time_mutex;
 static struct rt_thread g_time_thread;
-static uint8_t g_time_stack[1536] __attribute__((aligned(RT_ALIGN_SIZE)));
+static uint8_t g_time_stack[1024] __attribute__((aligned(RT_ALIGN_SIZE)));
 static rt_device_t g_timebase;
 
 static void raw_lock(void *ctx)

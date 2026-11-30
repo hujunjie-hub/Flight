@@ -6,7 +6,7 @@ from SCons.Subst import quote_spaces
 cwd = GetCurrentDir()
 
 sys.path.append(os.path.join(cwd, '../tools'))
-from build_support import (
+from rtt_rust_build_support import (
     detect_rust_target,
     make_rustflags,
     make_cargo_build_std_args,

@@ -1352,8 +1352,11 @@ static void fms_publish(FmsEngine *e, const FmsInputs *in, FmsOutputView *out)
     }
   }
 
-  if (fms_product_build_safety_envelope(e->policy, &e->config, 1u,
+  if (fms_product_build_safety_envelope(e->policy, &e->config, e->tracking_envelope_epoch,
                                        &out->safety_envelope) == STATUS_OK) {
+    out->safety_envelope.max_linear_speed_mps *= e->tracking_speed_scale;
+    for (unsigned axis = 0; axis < 3; ++axis)
+      out->safety_envelope.vehicle_extension.max_velocity_ned_mps[axis] *= e->tracking_speed_scale;
     /* The product hook owns the payload; identity and TTL come from M4. */
     fms_fill_header(e, &out->safety_envelope.header, MSG_SAFETY_ENVELOPE,
                    FRAME_LOCAL_NED, now, e->policy->directive_ttl_us);
@@ -1677,6 +1680,7 @@ Status fms_engine_update(FmsEngine *e, const FmsInputView *iv, FmsOutputView *ou
   fms_process_requests(e, &in, iv, out);
   fms_failsafe_update(e, &in);
   fms_mission_tick(e, &in);
+  fms_tracking_limits_update(e, &in, iv);
 #if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
   fms_route_segment_tick(e, &in);
   const uint8_t prepared_mode = e->flight.flight_mode;

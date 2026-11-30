@@ -586,7 +586,7 @@ MAVProxy路由配置必须保持有向无环：输入master不得作为自己的
 
 ### 6. PreArm Check ID 与状态绑定
 
-检查表中CONTROL_MODEL同时检查MPC保守推力盒的悬停可行性T_min/m≤g≤T_max/(sqrt(3)*m)，不满足返回CONTROL_REASON_MPC_HOVER_OUTSIDE_APPROX_DOMAIN。基于NONE障碍能力的普通任务只在明确不要求避障时允许，要求避障的任务拒绝；当前没有目标/安全证据时不宣称Flight模式已开放。
+检查表中CONTROL_MODEL同时检查NMPC 的悬停可行性 `T_min ≤ m*g ≤ T_max`，不满足返回CONTROL_REASON_MPC_HOVER_OUTSIDE_APPROX_DOMAIN。基于NONE障碍能力的普通任务只在明确不要求避障时允许，要求避障的任务拒绝；当前没有目标/安全证据时不宣称Flight模式已开放。
 
 PreArm Check ID 使用稳定注册表，不允许按位号临时重排：PLATFORM_READY、IMU_READY、ESTIMATOR_ATTITUDE、ESTIMATOR_POSITION（按模式要求）、RC_INPUT（按模式要求）、ACTUATOR_OUTPUT_READY、BATTERY_ENERGY、BARO_HEIGHT（按模式要求）、GNSS_HOME_ORIGIN（按模式要求）、COMPASS_HEADING（按模式要求）、CONTROL_MODEL、CONTROL_SOLVER、SAFETY_ENVELOPE、GEOFENCE（按模式要求）、STORAGE_EVENT_LOG（按安全策略）。每项结果包含PASS/FAIL/WARNING、reason_code、evidence timestamp、适用模式和恢复条件。Arm请求必须绑定最新check_epoch；过期PreArm结果不得用于解锁。SD卡不可用不自动阻止基础手动飞行；关键事件存储失效按产品安全策略降级。
 
@@ -668,3 +668,7 @@ PreArm ID按上述检查表次序固定0..14，禁止重排；状态0UNKNOWN、1
 五状态域枚举按本章表列顺序从0起固定，LandedState等以02显式C枚举为准。first-reference绝对100ms超时独立于25ms许可租约，FMS任务不得阻塞等待M5；ARMING期间软件保持抑制输出，BENCH_INHIBIT在所有状态均不使能物理输出。
 
 签名使用[官方Signing规范](https://mavlink.io/en/guide/message_signing.html)的48bit/10µs时间戳及(system,component,link)流防重放。当前无可信跨掉电高水位/密钥保护证据，H723默认REMOTE_MUTATION=DISABLED；只读非敏感遥测可用。重新启用必须有可信时钟/持久高水位方案的目标证据，或地面本地换新key并重建source_session。不得发明不在协议中的“自动可信握手”。
+
+## NMPC 计划反馈
+
+M4 在正常自动任务或位置保持中接收已执行求解的可行性反馈。版本和时效通过验证后，M4 可降低计划速度，更新包线版本，并让 M5 重建参考。反馈不授权飞行。应急模式按原权限及安全响应规则发布包线。速率、连续计数及恢复见 04。

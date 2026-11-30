@@ -125,6 +125,7 @@ typedef struct {
   uint16_t kind;             /* GuidanceReferenceKind */
   uint32_t authority_epoch;
   uint32_t directive_epoch;
+  uint32_t envelope_epoch;
   uint32_t state_epoch;
   uint32_t origin_id;
   uint64_t boot_id;

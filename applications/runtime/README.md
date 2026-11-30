@@ -24,7 +24,7 @@ UART1 控制台可用 `flight_status` 查看调度、对准和拒绝计数，用
 |---|---|---|
 | ins，优先级7，8 KiB栈 | IMU 发布事件或 1 ms 超时 | 消费 M2 标准 IMU 样本；M3 传播与分片 shadow；发布导航快照；调用 M6 快环 |
 | mission，12，8 KiB | 20 ms超时或首个GNSS候选事件 | 串行M4→立即发布Permit→M5；下一周期消费READY/feasibility；发布完整决策/参考bundle |
-| mpc，13，8 KiB | 20 ms | 从独立复制的完整bundle调用MPC；不占用快环，不借用变化中的Port指针 |
+| mpc，13，3 KiB | 20 ms | 同步复制规划包及最新导航和执行器状态，调用 NMPC 并发布求解反馈 |
 | actuator，6，2 KiB | 1 ms | 独立核对Permit/Demand时效及驱动故障；发布Status/Capability/Receipt快照；BENCH无物理帧 |
 | io，18，4 KiB | 4 ms | 有界UART接收、UM982原生解码、遥测TX队列、慢传感器诊断 |
 | supervisor，优先级20 | 100 ms | 检查五个owner心跳；全部正常时启用/喂IWDG；500 ms心跳超期停止喂狗并抑制输出 |
@@ -80,3 +80,7 @@ python tests/abi/abi_report.py
 用户缺少的真实数据仍明确保留：质量/惯量/几何/旋向与推力标定、传感器安装/标定/group delay、ELRS实际协议和通道、电流计型号/能源证据、实机输出失效策略。软件能够构建并进入台架调度，不表示已经具备飞行条件。没有修改MATLAB目录，也没有把旧任务台账或独立审核状态自动改为完成。
 
 协议来源：[Unicore N4 R1.13](https://en.unicore.com/uploads/file/Unicore%20Reference%20Commands%20Manual%20For%20N4%20High%20Precision%20Products_V2_EN_R1.13.pdf)，[MAVLink序列化](https://mavlink.io/en/guide/serialization.html)。
+
+## 控制反馈与停止
+
+MPC worker 和快环分属不同任务。worker 将最新求解结果以有界快照提交给 Mission/FMS，FMS 单线程消费并核对当前计划版本。结果交接经过短时非阻塞加锁。日志与 NOR 的存储重试分段检查停止标志，最长两次检查间隔 50 ms。运行时与已退出线程的共享资源在 RT-Thread cleanup 确认后回收。

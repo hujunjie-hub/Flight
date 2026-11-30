@@ -532,7 +532,7 @@ def build_example_usrapp(cwd, has_func, rtconfig, build_root=None):
         tools_dir = os.path.abspath(os.path.join(cwd, '..', '..', 'tools'))
         if tools_dir not in sys.path:
             sys.path.append(tools_dir)
-        import build_support as rust_build_support
+        import rtt_rust_build_support as rust_build_support
 
         build_root = normalize_build_root(build_root, cwd)
         enabled_apps = [

@@ -3,6 +3,7 @@
 #include "contract_checks/algorithm_checks.h"
 #include "control_backend.h"
 #include "mpc_diagnostics.h"
+#include "rate_adrc.h"
 EXTERN_C_BEGIN
 /* MpcRunStats and its getter are declared in mpc_diagnostics.h: the Host SIL
  * adapter that serializes the counters must include the producer's definition,
@@ -14,8 +15,6 @@ void mpc_note_worker(uint64_t now_us, int ready);
  * vehicle envelope (4 m/s^2 per axis in the SIM_ONLY fixture) and any
  * ground-impact transient, and far below a diverged estimator. */
 #define CONTROL_MAX_PLAUSIBLE_NAV_ACCEL_MPS2 20.0f
-#define MPC_VARIABLE_COUNT 15
-#define MPC_CONSTRAINT_COUNT 190
 typedef struct {
   float motor[4], achieved[4], residual[4];
   float roll_pitch_scale, thrust_scale, yaw_scale;
@@ -34,6 +33,7 @@ typedef struct {
   ProductControllerConfig config;
   float inverse[4][4], effectiveness[4][4];
   float integral[3], derivative[3], last_rate[3], last_desired[9], log_axis[3];
+  RateAdrc rate_adrc[3];
   float previous_accel[3], previous_motor[4];
   uint64_t last_time;
   uint32_t state_epoch, origin_id, reference_epoch, authority_epoch,
@@ -109,6 +109,6 @@ int mpc_read(MpcSnapshot *out);
 void mpc_seed(const float a[3], uint32_t sequence);
 Status mpc_solve(const ControllerInput *in,
                       const ProductControllerConfigPayload *cfg,
-                      const float previous_accel[3], MpcSnapshot *out);
+                      const float previous_accel[3], uint64_t deadline_us, MpcSnapshot *out);
 EXTERN_C_END
 #endif

@@ -1,12 +1,10 @@
 #include "attitude_rate_control/controller_internal.h"
 #include "mpc_diagnostics.h"
-#include "osqp/mpc_sparsity_pattern.h"
-#include "osqp.h"
-#include "quad_workspace.h"
+#include "nmpc.h"
 
 /* Solver storage belongs exclusively to the 50 Hz worker. Exchange only
- * complete snapshots/seed commands under a bounded try-lock. Fast loop never
- * touches OSQP, never waits, and retains its last local copy on contention. */
+ * complete snapshots/seed commands under a bounded try-lock. The fast loop
+ * never waits and retains its last local copy on contention. */
 static uint32_t exchange_lock, write_index;
 static MpcSnapshot snapshots[2];
 static float seed_accel[3];
@@ -17,20 +15,7 @@ static uint64_t last_solve_time;
  * outer loop actually reaches mpc_solve(), so a scenario that never enters the
  * trajectory path reports zero jobs instead of a fake success rate. */
 static MpcRunStats mpc_run_stats;
-static MpcSnapshot last_context;
-/* The generated OSQP 1.0.0 workspace exports mutable P/A/q value arrays.
- * Its update routines copy these arrays element-by-element, so using the same
- * arrays as update input is safe and avoids 3,048 bytes of duplicate staging
- * RAM. Keep l/u staging separate: OSQP swaps their backing vectors on update.
- */
-extern OSQPFloat quad_data_P_csc_x[45];
-extern OSQPFloat quad_data_A_csc_x[702];
-extern OSQPFloat quad_data_q_val[15];
-#define px quad_data_P_csc_x
-#define ax quad_data_A_csc_x
-#define q quad_data_q_val
-static OSQPFloat lower[190], upper[190];
-
+static NmpcFeedback last_feedback;
 /* Per-job evidence.  The buffer exists only in Host builds; the firmware keeps
  * the aggregate counters and reports zero records.  Recording happens after the
  * decision it documents, so no control path depends on it.
@@ -98,33 +83,12 @@ void mpc_note_worker(uint64_t now_us, int ready) {
 void mpc_get_run_stats(MpcRunStats *out) {
   if (out) *out = mpc_run_stats;
 }
-/* The generated workspace terminates OSQP on
- *   eps_abs + eps_rel * max(||Px||, ||A'y||, ||q||)
- * which for this QP is about 2e-3, while mpc_solve() rejects a dual residual
- * above an absolute 1e-3.  The solver was therefore free to stop inside its own
- * contract and still be rejected downstream: 468 of 488 jobs in the 26 s MIL
- * failed exactly there (median dual residual 1.75e-3).  Terminating on the
- * absolute tolerance alone (eps_abs unchanged) makes the solver honour the gate
- * that the application already applies; it does not relax that gate. */
-static Status mpc_use_absolute_termination(void) {
-  OSQPSettings settings;
-  if (!quad_solver.settings || !quad_solver.work)
-    return STATUS_NOT_READY;
-  settings = *quad_solver.settings;
-  settings.eps_rel = 0;
-  if (osqp_update_settings(&quad_solver, &settings) != 0 ||
-      quad_solver.settings->eps_rel != 0)
-    return STATUS_NUMERIC_ERROR;
-  return STATUS_OK;
-}
-
 Status mpc_reset(void) {
-  Status status;
   /* Lifecycle only; both update tasks must have stopped. */
   memset(snapshots, 0, sizeof(snapshots));
-  memset(&last_context, 0, sizeof(last_context));
   memset(seed_accel, 0, sizeof(seed_accel));
   memset(&mpc_run_stats, 0, sizeof(mpc_run_stats));
+  memset(&last_feedback, 0, sizeof(last_feedback));
   seed_sequence = 0;
   solve_sequence = 0;
   last_solve_time = 0;
@@ -135,10 +99,6 @@ Status mpc_reset(void) {
   mpc_job_record_written = 0;
 #endif
   mpc_job_total = 0;
-  status = mpc_use_absolute_termination();
-  if (status != STATUS_OK)
-    return status;
-  osqp_cold_start(&quad_solver);
   return STATUS_OK;
 }
 int mpc_read(MpcSnapshot *out) {
@@ -148,26 +108,6 @@ int mpc_read(MpcSnapshot *out) {
   unlock_exchange();
   return out->header.boot_id != 0;
 }
-static float response(int step, int move, int velocity) {
-  if (step <= move)
-    return 0;
-  if (move == 4) {
-    float t = (step - 4) * .02f;
-    return velocity ? t : .5f * t * t;
-  }
-  return velocity ? .02f : .0004f * (step - move - .5f);
-}
-static int same_context(const MpcSnapshot *a, const MpcSnapshot *b) {
-  return same_clock(&a->header, &b->header) &&
-         a->state_epoch == b->state_epoch && a->origin_id == b->origin_id &&
-         a->reference_epoch == b->reference_epoch &&
-         a->authority_epoch == b->authority_epoch &&
-         a->directive_epoch == b->directive_epoch &&
-         a->envelope_epoch == b->envelope_epoch &&
-         a->model_epoch == b->model_epoch &&
-         a->safety_envelope_id == b->safety_envelope_id;
-}
-
 /* Close one job record.  Every early return of mpc_solve() goes through here so
  * the rejecting check is named rather than inferred from the shared Status. */
 static Status mpc_stop(MpcJobRecord *record, const MpcSnapshot *out,
@@ -223,211 +163,87 @@ static void mpc_record_last_deadline(uint32_t solver_status) {
 #endif
 
 Status mpc_solve(const ControllerInput *in,
-                      const ProductControllerConfigPayload *cfg,
-                      const float prev[3], MpcSnapshot *out) {
-  const ControlModelView *model = in->control_model_view;
-  const ProductSafetyEnvelopePayload *e =
-      &in->safety_envelope->vehicle_extension;
-  float tangent = tanf(e->max_tilt_rad) * .923879532511f;
-  float box = e->max_total_thrust_n / (1.73205080757f * cfg->mass_kg);
-  ProductMotionPoint reference[20], anchor;
+                 const ProductControllerConfigPayload *cfg,
+                 const float prev[3], uint64_t deadline_us, MpcSnapshot *out)
+{
   MpcJobRecord record;
-  int col, row, i, j, k, n;
-  Status reference_status;
+  NmpcResult plan = {0};
   mpc_record_begin(&record, in, prev);
-  if (!model || !isfinite(box) || box < CONTROL_GRAVITY_MPS2 ||
-      e->min_total_thrust_n / cfg->mass_kg > CONTROL_GRAVITY_MPS2)
-    return mpc_stop(&record, out, MPC_OUTCOME_DOMAIN, STATUS_MODEL_OUT_OF_DOMAIN);
-  reference_status = control_sample_reference(
-      in->reference,
-      in->control_time_us +
-          (uint64_t)(cfg->actuation_preview_delay_s * 1e6f),
-      &anchor);
-  if (reference_status)
-    return mpc_stop(&record, out, MPC_OUTCOME_REFERENCE, reference_status);
-  for (k = 0; k < 20; ++k) {
-    uint64_t time = in->control_time_us + (uint64_t)(k + 1) * 20000u +
-                    (uint64_t)(cfg->actuation_preview_delay_s * 1e6f);
-    reference_status = control_sample_reference(in->reference, time,
-                                                &reference[k]);
-    if (reference_status)
-      return mpc_stop(&record, out, MPC_OUTCOME_REFERENCE, reference_status);
-  }
-  memset(q, 0, sizeof(q));
-  for (col = 0; col < 15; ++col) {
-    int axis = col % 3, move = col / 3;
-    for (n = qp_p_ptr[col]; n < qp_p_ptr[col + 1]; ++n) {
-      row = qp_p_row[n];
-      float h = 0;
-      int other = row / 3;
-      for (k = 1; k <= 20; ++k)
-        for (j = 0; j < 2; ++j) {
-          float weight = k == 20 ? cfg->mpc_qf_diag[axis + 3 * j]
-                                 : cfg->mpc_q_diag[axis + 3 * j];
-          h += weight * response(k, move, j) * response(k, other, j);
-        }
-      if (row == col)
-        h +=
-            cfg->mpc_r_diag[axis] + cfg->mpc_s_diag[axis] * (move == 4 ? 1 : 2);
-      else if (move == other + 1)
-        h -= cfg->mpc_s_diag[axis];
-      px[n] = 2 * h;
-    }
-    for (k = 1; k <= 20; ++k)
-      for (j = 0; j < 2; ++j) {
-        float base =
-            j ? in->navigation->core.velocity_ned_mps[axis]
-              : in->navigation->core.position_ned_m[axis] +
-                    k * .02f * in->navigation->core.velocity_ned_mps[axis];
-        float target = j ? reference[k - 1].velocity_ned_mps[axis]
-                         : reference[k - 1].position_ned_m[axis];
-        float weight = k == 20 ? cfg->mpc_qf_diag[axis + 3 * j]
-                               : cfg->mpc_q_diag[axis + 3 * j];
-        q[col] += 2 * weight * response(k, move, j) * (base - target);
-      }
-    /* Input cost is charged only for the five moves. */
-    q[col] -= 2 * cfg->mpc_r_diag[axis] *
-              (move ? reference[move - 1].acceleration_ned_mps2[axis]
-                    : anchor.acceleration_ned_mps2[axis]);
-    if (move == 0)
-      q[col] -= 2 * cfg->mpc_s_diag[axis] * prev[axis];
-    for (n = qp_a_ptr[col]; n < qp_a_ptr[col + 1]; ++n) {
-      row = qp_a_row[n];
-      if (row < 120)
-        ax[n] = response(row / 6 + 1, move, row % 6 >= 3);
-      else if (row < 135)
-        ax[n] = 1;
-      else if (row < 150)
-        ax[n] = row - 135 == col ? 1 : -1;
-      else {
-        int side = (row - 150) % 8;
-        ax[n] = axis == 0   ? cosf(side * .785398163397f)
-                : axis == 1 ? sinf(side * .785398163397f)
-                            : tangent;
-      }
-    }
-  }
-  for (k = 0; k < 20; ++k)
-    for (i = 0; i < 6; ++i) {
-      float base =
-          i < 3 ? in->navigation->core.position_ned_m[i] +
-                      (k + 1) * .02f * in->navigation->core.velocity_ned_mps[i]
-                : in->navigation->core.velocity_ned_mps[i - 3];
-      lower[k * 6 + i] = model->bounds.state_min[i] - base;
-      upper[k * 6 + i] = model->bounds.state_max[i] - base;
-      if (in->navigation->core.position_ned_m[i % 3] !=
-          in->navigation->core.position_ned_m[i % 3])
-        return mpc_stop(&record, out, MPC_OUTCOME_BOUNDS,
-                        STATUS_INVALID_ARGUMENT);
-    }
-  for (k = 0; k < 5; ++k)
-    for (i = 0; i < 3; ++i) {
-      int index = k * 3 + i;
-      lower[120 + index] =
-          fmaxf(model->bounds.input_min[i], i == 2 ? CONTROL_GRAVITY_MPS2 - box : -box);
-      upper[120 + index] =
-          fminf(model->bounds.input_max[i],
-                i == 2 ? CONTROL_GRAVITY_MPS2 - e->min_total_thrust_n / cfg->mass_kg : box);
-      lower[135 + index] =
-          -.02f * model->bounds.input_slew_max[i] + (k == 0 ? prev[i] : 0);
-      upper[135 + index] =
-          .02f * model->bounds.input_slew_max[i] + (k == 0 ? prev[i] : 0);
-    }
-  for (k = 150; k < 190; ++k) {
-    lower[k] = -OSQP_INFTY;
-    upper[k] = CONTROL_GRAVITY_MPS2 * tangent;
-  }
-  for (i = 0; i < 190; ++i)
-    if (!isfinite(lower[i]) || !isfinite(upper[i]) || lower[i] > upper[i])
-      return mpc_stop(&record, out, MPC_OUTCOME_BOUNDS, STATUS_OUT_OF_RANGE);
-  if (osqp_update_data_mat(&quad_solver, px, 0, 45, ax, 0, 702) ||
-      osqp_update_data_vec(&quad_solver, q, lower, upper) ||
-      osqp_solve(&quad_solver))
-    return mpc_stop(&record, out, MPC_OUTCOME_SOLVER_CALL, STATUS_NUMERIC_ERROR);
-  switch (quad_solver.info->status_val) {
-  case OSQP_SOLVED:
-    out->solver_status = CONTROL_SOLVER_SOLVED;
-    break;
-  case OSQP_SOLVED_INACCURATE:
+  const Status status = nmpc_plan(in, cfg, prev, deadline_us, &plan);
+  record.primal_violation = plan.constraint_violation;
+  record.prim_res = plan.constraint_violation;
+  record.dual_res = plan.step_norm;
+  if (status == STATUS_OK) {
     out->solver_status = CONTROL_SOLVER_SOLVED_INACCURATE;
-    break;
-  case OSQP_MAX_ITER_REACHED:
-    out->solver_status = CONTROL_SOLVER_MAX_ITER;
-    return mpc_stop(&record, out, MPC_OUTCOME_SOLVER_STATUS, STATUS_NOT_READY);
-  case OSQP_PRIMAL_INFEASIBLE:
-  case OSQP_PRIMAL_INFEASIBLE_INACCURATE:
+    memcpy(out->acceleration, plan.acceleration, sizeof(out->acceleration));
+    memcpy(record.accel, plan.acceleration, sizeof(record.accel));
+    return mpc_stop(&record, out, MPC_OUTCOME_OK, STATUS_OK);
+  }
+  if (status == STATUS_OUT_OF_RANGE) {
     out->solver_status = CONTROL_SOLVER_PRIMAL_INFEASIBLE;
-    return mpc_stop(&record, out, MPC_OUTCOME_SOLVER_STATUS, STATUS_OUT_OF_RANGE);
-  case OSQP_DUAL_INFEASIBLE:
-  case OSQP_DUAL_INFEASIBLE_INACCURATE:
-    out->solver_status = CONTROL_SOLVER_DUAL_INFEASIBLE;
-    return mpc_stop(&record, out, MPC_OUTCOME_SOLVER_STATUS, STATUS_OUT_OF_RANGE);
-  default:
-    out->solver_status = CONTROL_SOLVER_NUMERICAL_FAILURE;
-    return mpc_stop(&record, out, MPC_OUTCOME_SOLVER_STATUS, STATUS_NUMERIC_ERROR);
+    return mpc_stop(&record, out, MPC_OUTCOME_PRIMAL, status);
   }
-  record.prim_res = quad_solver.info->prim_res;
-  record.dual_res = quad_solver.info->dual_res;
-  {
-    uint32_t prim = (uint32_t)(quad_solver.info->prim_res * 1e6f);
-    uint32_t dual = (uint32_t)(quad_solver.info->dual_res * 1e6f);
-    if (prim > mpc_run_stats.max_prim_res_x1e6) mpc_run_stats.max_prim_res_x1e6 = prim;
-    if (dual > mpc_run_stats.max_dual_res_x1e6) mpc_run_stats.max_dual_res_x1e6 = dual;
+  if (status == STATUS_MODEL_OUT_OF_DOMAIN || status == STATUS_INVALID_ARGUMENT)
+    return mpc_stop(&record, out, MPC_OUTCOME_DOMAIN, status);
+  if (status == STATUS_NUMERIC_ERROR)
+    return mpc_stop(&record, out, MPC_OUTCOME_NON_FINITE, status);
+  if (status == STATUS_DEADLINE_MISSED) {
+    out->solver_status = CONTROL_SOLVER_DEADLINE_EXCEEDED;
+    return mpc_stop(&record, out, MPC_OUTCOME_DEADLINE, status);
   }
-  /* OSQP's solved status uses absolute + relative termination tolerances.
-     In particular, dual_res is a stationarity residual, not a safety bound,
-     and can legitimately exceed a fixed 1e-3 threshold when the problem scale
-     is larger. Safety is checked below against the original, unscaled A/l/u. */
-  if (!isfinite(quad_solver.info->prim_res) ||
-      !isfinite(quad_solver.info->dual_res)) {
-    out->solver_status = CONTROL_SOLVER_NUMERICAL_FAILURE;
-    return mpc_stop(&record, out, MPC_OUTCOME_RESIDUAL, STATUS_NUMERIC_ERROR);
-  }
-  /* Independent check against the unscaled original constraints. */
-  {
-    float y[190] = {0};
-    float violation = 0;
-    const OSQPFloat *x = quad_solver.solution->x;
-    if (!finite_array(x, 15)) {
-      out->solver_status = CONTROL_SOLVER_NUMERICAL_FAILURE;
-      return mpc_stop(&record, out, MPC_OUTCOME_NON_FINITE,
-                      STATUS_NUMERIC_ERROR);
-    }
-    for (col = 0; col < 15; ++col)
-      for (n = qp_a_ptr[col]; n < qp_a_ptr[col + 1]; ++n)
-        y[qp_a_row[n]] += ax[n] * x[col];
-    for (i = 0; i < 190; ++i) {
-      float below = lower[i] - y[i], above = y[i] - upper[i];
-      if (below > violation) violation = below;
-      if (above > violation) violation = above;
-    }
-    record.primal_violation = violation;
-    if (violation > 1e-3f) {
-      out->solver_status = CONTROL_SOLVER_NUMERICAL_FAILURE;
-      return mpc_stop(&record, out, MPC_OUTCOME_PRIMAL, STATUS_OUT_OF_RANGE);
-    }
-    for (k = 0; k < 5; ++k) {
-      float a = x[3 * k], b = x[3 * k + 1], c = CONTROL_GRAVITY_MPS2 - x[3 * k + 2];
-      float magnitude = cfg->mass_kg * sqrtf(a * a + b * b + c * c);
-      float excess = magnitude - e->max_total_thrust_n;
-      if (excess > record.thrust_excess_n) record.thrust_excess_n = excess;
-      if (magnitude > e->max_total_thrust_n + 1e-3f) {
-        out->solver_status = CONTROL_SOLVER_NUMERICAL_FAILURE;
-        return mpc_stop(&record, out, MPC_OUTCOME_THRUST, STATUS_OUT_OF_RANGE);
-      }
-    }
-    memcpy(out->acceleration, x, 3 * sizeof(float));
-    memcpy(record.accel, x, 3 * sizeof(float));
-  }
-  return mpc_stop(&record, out, MPC_OUTCOME_OK, STATUS_OK);
+  return mpc_stop(&record, out, MPC_OUTCOME_REFERENCE, status);
 }
-Status control_backend_outer_update(const ControllerInput *in) {
+static void publish_feedback(const MpcSnapshot *result, const ClockInstant *start,
+                             const ClockInstant *end, Status status, NmpcFeedback *out)
+{
+  NmpcFeedback feedback = {0};
+  feedback.boot_id = result->header.boot_id;
+  feedback.time_epoch = result->header.time_epoch;
+  feedback.state_epoch = result->state_epoch;
+  feedback.origin_id = result->origin_id;
+  feedback.authority_epoch = result->authority_epoch;
+  feedback.directive_epoch = result->directive_epoch;
+  feedback.reference_epoch = result->reference_epoch;
+  feedback.envelope_epoch = result->envelope_epoch;
+  feedback.job_sequence = result->header.sequence;
+  feedback.solver_status = result->solver_status;
+  feedback.status = status;
+  feedback.completed_us = end->boot_id == start->boot_id && end->time_epoch == start->time_epoch &&
+      end->monotonic_us >= start->monotonic_us ? end->monotonic_us : start->monotonic_us;
+  feedback.valid_until_us = feedback.completed_us + 100000u;
+  const int same = last_feedback.boot_id == feedback.boot_id &&
+      last_feedback.time_epoch == feedback.time_epoch &&
+      last_feedback.state_epoch == feedback.state_epoch &&
+      last_feedback.origin_id == feedback.origin_id &&
+      last_feedback.authority_epoch == feedback.authority_epoch &&
+      last_feedback.directive_epoch == feedback.directive_epoch &&
+      last_feedback.reference_epoch == feedback.reference_epoch &&
+      last_feedback.envelope_epoch == feedback.envelope_epoch &&
+      feedback.completed_us >= last_feedback.completed_us &&
+      feedback.completed_us - last_feedback.completed_us <= 60000u;
+  if (status == STATUS_OK) {
+    feedback.feasible_streak = same && last_feedback.feasible_streak
+        ? (last_feedback.feasible_streak < UINT16_MAX
+            ? last_feedback.feasible_streak + 1u : UINT16_MAX) : 1u;
+  } else if (result->solver_status == CONTROL_SOLVER_PRIMAL_INFEASIBLE) {
+    feedback.infeasible_streak = same && last_feedback.infeasible_streak
+        ? (last_feedback.infeasible_streak < UINT16_MAX
+            ? last_feedback.infeasible_streak + 1u : UINT16_MAX) : 1u;
+  }
+  last_feedback = feedback;
+  if (out)
+    *out = feedback;
+}
+
+Status control_backend_outer_update(const ControllerInput *in, NmpcFeedback *feedback) {
   MpcSnapshot result;
-  ClockInstant start, end;
+  ClockInstant start, end = {0};
   uint16_t mode;
   uint32_t epoch;
   float previous[3];
   Status s;
+  if (feedback)
+    memset(feedback, 0, sizeof(*feedback));
   if (!in)
     return STATUS_INVALID_ARGUMENT;
   if (!m6.initialized) {
@@ -465,7 +281,10 @@ Status control_backend_outer_update(const ControllerInput *in) {
     mpc_run_stats.blocked_stale++;
     return STATUS_STALE_DATA;
   }
-  if (last_solve_time && start.monotonic_us - last_solve_time < 20000) {
+  /* The task period is in RTOS ticks. Do not discard a full cycle over
+   * sub-tick variation in interrupt latency. */
+  if (last_solve_time && start.monotonic_us >= last_solve_time &&
+      start.monotonic_us - last_solve_time < NMPC_PERIOD_US - 1000u) {
     mpc_run_stats.blocked_throttle++;
     return STATUS_NOT_READY;
   }
@@ -488,16 +307,13 @@ Status control_backend_outer_update(const ControllerInput *in) {
   result.envelope_epoch = in->safety_envelope->envelope_epoch;
   result.model_epoch = in->control_model_view->model_epoch;
   result.safety_envelope_id = in->safety_envelope->safety_envelope_id;
-  if (!same_context(&result, &last_context))
-    osqp_cold_start(&quad_solver);
-  last_context = result;
-  s = mpc_solve(in, &m6.config.payload, previous, &result);
+  s = mpc_solve(in, &m6.config.payload, previous, start.monotonic_us + NMPC_DEADLINE_US, &result);
   /* The deadline is part of the acceptance result. Classify the job only after
    * checking it, otherwise an overrun is counted as solved/covered for 20 ms. */
   if (clock_read(&end) || end.boot_id != start.boot_id ||
       end.time_epoch != start.time_epoch ||
       end.monotonic_us < start.monotonic_us ||
-      end.monotonic_us - start.monotonic_us > 2000) {
+      end.monotonic_us - start.monotonic_us >= NMPC_DEADLINE_US) {
     s = STATUS_DEADLINE_MISSED;
     result.solver_status = CONTROL_SOLVER_DEADLINE_EXCEEDED;
     mpc_record_last_deadline(result.solver_status);
@@ -506,7 +322,7 @@ Status control_backend_outer_update(const ControllerInput *in) {
   mpc_run_stats.last_solver_status = (int32_t)result.solver_status;
   if (s == STATUS_OK) {
     mpc_run_stats.solved++;
-    mpc_run_stats.covered_us += 20000u;
+    mpc_run_stats.covered_us += NMPC_PERIOD_US;
   } else {
     mpc_run_stats.rejected++;
     switch (s) {
@@ -526,7 +342,7 @@ Status control_backend_outer_update(const ControllerInput *in) {
   default: break;
   }
   result.expires_at_us =
-      min_time(start.monotonic_us + 20000, in->control_time_us + 25000);
+      min_time(start.monotonic_us + NMPC_PERIOD_US, in->control_time_us + 25000u);
   result.expires_at_us =
       min_time(result.expires_at_us, in->reference->header.valid_until_us);
   result.expires_at_us = min_time(
@@ -549,7 +365,7 @@ Status control_backend_outer_update(const ControllerInput *in) {
       result.expires_at_us, in->authority_status->header.valid_until_us);
   /* The plan expires with the inputs it was built from plus its own horizon.
    * Actuator capability/status used to be in this chain through their 5 ms
-   * header TTL, but neither message enters the QP: the allocation limits are
+   * header TTL, but neither message enters the predictive model: the allocation limits are
    * enforced downstream by the controller and the guard, and the plan is not a
    * function of actuator telemetry.  A 5 ms telemetry TTL therefore capped every
    * plan at one quarter of the 20 ms period in which the worker can refresh it,
@@ -569,5 +385,6 @@ Status control_backend_outer_update(const ControllerInput *in) {
     snapshots[write_index] = result;
     unlock_exchange();
   }
+  publish_feedback(&result, &start, &end, s, feedback);
   return s;
 }

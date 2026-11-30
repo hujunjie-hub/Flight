@@ -33,6 +33,15 @@ config FLIGHT_SIM_LINK
       (output_policy_id 1): the uplink carries the M6 demand, never an M7
       committed frame, so no motor can spin.
 
+config FLIGHT_M3_NATIVE_FULL_RATE
+    bool "Fuse native H723 aiding sources at their configured rates"
+    default y
+    depends on FLIGHT_RUNTIME_ENABLE && SOC_STM32H723ZG && !FLIGHT_SIM_LINK
+    help
+      Uses the fixed larger replay history and a bounded replay budget to
+      admit every valid Baro and Mag conversion. Keeps the GNSS PPS-mapped
+      event time, source policy and innovation gates.
+
 config FLIGHT_BENCH_TUNING
     bool "Enable local session tuning in the bench console"
     default y

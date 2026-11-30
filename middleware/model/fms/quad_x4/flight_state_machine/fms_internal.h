@@ -285,6 +285,9 @@ typedef struct {
   uint32_t permit_revocations;
   uint32_t mission_completions;
   uint32_t epoch_failures;
+  uint32_t tracking_envelope_epoch;
+  uint32_t tracking_last_job;
+  float tracking_speed_scale;
 } FmsEngine;
 
 /* ---- shared helpers (fms.c) ---- */
@@ -295,6 +298,8 @@ void fms_fill_header(FmsEngine *e, ContractHeader *h, uint16_t message_type,
                     uint32_t frame_id, uint64_t sample_us, uint64_t ttl_us);
 void fms_clear_header(ContractHeader *h);
 void fms_zero_output(FmsOutputView *out);
+void fms_tracking_limits_update(FmsEngine *engine, const FmsInputs *input,
+                                const FmsInputView *view);
 uint8_t fms_finite(float v);
 uint8_t fms_finite3(const float v[3]);
 uint8_t fms_finite4(const float v[4]);

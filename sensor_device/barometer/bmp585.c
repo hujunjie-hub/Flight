@@ -95,6 +95,27 @@ static inline bool bmp585_resolve_capture_tick(uint64_t now_ticks, uint32_t raw,
     return true;
 }
 
+/* An observed low latch followed by a confirmed ready conversion bounds
+ * its time even when EXTI did not yield an edge. A prior successful
+ * clear-on-read status transaction also establishes a conservative lower
+ * bound. Use the midpoint and keep
+ * the whole half-interval plus the sampling margin as uncertainty. */
+static inline bool bmp585_bracket_capture_tick(uint64_t now_ticks, uint32_t lower_raw,
+                                               uint32_t tick_hz, uint32_t limit_ms,
+                                               uint64_t *capture_tick,
+                                               uint16_t *uncertainty_us)
+{
+    const uint32_t span_ticks = (uint32_t)now_ticks - lower_raw;
+    if (!tick_hz || span_ticks == 0u || span_ticks > (uint64_t)tick_hz * limit_ms / 1000u ||
+        now_ticks < span_ticks)
+        return false;
+    const uint64_t half_span_us =
+        (1000000ULL * span_ticks + 2ULL * tick_hz - 1u) / (2ULL * tick_hz);
+    *capture_tick = now_ticks - span_ticks / 2u;
+    *uncertainty_us = (uint16_t)(half_span_us + 50u);
+    return true;
+}
+
 static inline bool bmp585_retry_edge(bool was_asserted, bool still_asserted,
                                      uint32_t before, uint32_t after)
 {
@@ -1817,6 +1838,12 @@ static rt_device_t g_timebase;
 static struct barometer_stats g_baro_stats;
 static uint32_t g_baro_sequence;
 static rt_tick_t g_baro_status_tick;
+static uint32_t g_baro_last_low_raw;
+static rt_tick_t g_baro_last_low_poll;
+static bool g_baro_have_low;
+static uint32_t g_baro_last_status_start_raw;
+static rt_tick_t g_baro_last_status_poll;
+static bool g_baro_have_status_clear;
 static uint8_t g_baro_ready; /* part configured, bus and timebase held */
 static volatile uint32_t g_baro_drdy_raw; /* TIM2 counter latched on the DRDY edge */
 static volatile uint32_t g_baro_drdy_seq; /* DRDY edges observed by EXTI1 */
@@ -2040,6 +2067,12 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
     uint32_t drdy_seq = g_baro_drdy_seq;
     uint32_t drdy_raw = g_baro_drdy_raw;
     const bool drdy_asserted = rt_pin_read(BAROMETER_DATA_READY_PIN) == PIN_HIGH;
+    if (!drdy_asserted)
+    {
+        g_baro_last_low_raw = timebase_raw_ticks();
+        g_baro_last_low_poll = now;
+        g_baro_have_low = true;
+    }
     rt_hw_interrupt_enable(irq_level);
     /* The latched pin avoids idle I2C transactions. A periodic status read
      * also handles a missing or stuck-low DRDY connection. Once edges are
@@ -2052,6 +2085,7 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
         return 0;
     }
     g_baro_status_tick = now;
+    const uint32_t status_start_raw = timebase_raw_ticks();
     bool edge_matches_data = drdy_asserted;
     if (drdy_asserted)
     {
@@ -2144,8 +2178,11 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
         return -RT_EIO;
     }
     g_baro_drdy_consumed = drdy_seq;
-    if (!result && !(ready & BMP5_INT_ASSERTED_DRDY))
+    if (!(ready & BMP5_INT_ASSERTED_DRDY))
     {
+        g_baro_last_status_start_raw = status_start_raw;
+        g_baro_last_status_poll = now;
+        g_baro_have_status_clear = true;
         g_baro_stats.drdy_missed += pending_edges;
         rt_mutex_release(&g_baro_lock);
         return 0;
@@ -2181,8 +2218,28 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
                 ++bmp585_miss_probe[1];
             else ++bmp585_miss_probe[0]; /* capture older than the 8 ms window */
 #endif
+            if (!captured && drdy_seq == g_baro_drdy_seq)
+            {
+                const bool pin_bracket = drdy_asserted && g_baro_have_low &&
+                    (rt_tick_t)(now - g_baro_last_low_poll) <= rt_tick_from_millisecond(8) &&
+                    bmp585_bracket_capture_tick(now_ticks, g_baro_last_low_raw, g_baro_tick_hz, 8u,
+                                                &sample->capture_tick, &sample->capture_uncertainty_us);
+                const bool status_bracket = !pin_bracket && g_baro_have_status_clear &&
+                    (rt_tick_t)(now - g_baro_last_status_poll) <= rt_tick_from_millisecond(16) &&
+                    bmp585_bracket_capture_tick(now_ticks, g_baro_last_status_start_raw,
+                                                g_baro_tick_hz, 16u,
+                                                &sample->capture_tick, &sample->capture_uncertainty_us);
+                if (pin_bracket || status_bracket)
+                    sample->flags = BAROMETER_SAMPLE_DRDY_BRACKETED;
+            }
+            /* The successful INT_STATUS read consumed this conversion. A
+             * later bracket must start from a fresh observation of low. */
+            g_baro_have_low = false;
         }
     }
+    g_baro_last_status_start_raw = status_start_raw;
+    g_baro_last_status_poll = now;
+    g_baro_have_status_clear = true;
     g_baro_stats.drdy_missed += pending_edges -
         ((sample->flags & BAROMETER_SAMPLE_DRDY_CAPTURED) != 0u);
     sample->length = BMP585_PAYLOAD_BYTES;

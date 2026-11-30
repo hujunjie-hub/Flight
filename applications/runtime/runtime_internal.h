@@ -55,6 +55,7 @@ typedef struct {
   ActuatorCommitReceipt receipt;
   ControlCapability control_cap;
   ControlHealth control_health;
+  NmpcFeedback nmpc_feedback;
   uint32_t control_reference_id;
   RuntimeSensorHealth sensors[RUNTIME_SENSOR_COUNT];
   RuntimeSensorMetrics metrics;
@@ -114,6 +115,18 @@ void runtime_request_stop(void);
 Status runtime_shutdown(void);
 int runtime_shutdown_pending(void);
 int runtime_running(void);
+/* The single NMPC owner may reserve only a bounded interval from auxiliary M3 replay. */
+void runtime_set_mpc_replay_window(uint64_t end_us);
+bool runtime_mpc_replay_window_active(uint64_t now_us);
+/* Keep storage retry waits interruptible by the normal Runtime stop flag. */
+static inline void runtime_delay_while_running(uint32_t delay_ms)
+{
+    while (delay_ms && runtime_running()) {
+        const uint32_t slice = delay_ms > 50u ? 50u : delay_ms;
+        rt_thread_mdelay(slice);
+        delay_ms -= slice;
+    }
+}
 int task_manager_can_start(void);
 int task_manager_unexpected_exit(void);
 Status task_manager_stop(void);

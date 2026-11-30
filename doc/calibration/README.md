@@ -66,3 +66,7 @@ doc/calibration/
 - 下一步（需 A 的原始通道与台架）：先做 IMU 轴序/重力与 pipeline 延迟两项，再做 GNSS 杆臂与
   磁标定；每项完成后更新 manifest 与 `calibration_version`，并重跑 `estimator_tuning.yaml`
   的数据集辨识。
+
+## 新控制链的校准
+
+ADRC 使用机体系惯量和分配器估计力矩。NMPC 的推力与方向响应需要实物动态辨识。静置传感器校准和该两项动态辨识分别记录。 [模型与整定](../../spec/08_产品配置插件与参数管理.md)

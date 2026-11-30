@@ -7,6 +7,7 @@
 #include "sample_normalization/sensor_sample.h"
 #include "measurement_filter/sensor_filter.h"
 #include "messages/message_ids.h"
+#include <math.h>
 #include <string.h>
 
 /* Slow sensors are native RT-Thread devices. The capture tick is converted by
@@ -26,7 +27,8 @@ static struct slow_sensor_stats
 } slow;
 
 static sensor_context_t baro_context;
-static float baro_reference_pa = 101325.0f;
+static const double baro_navigation_reference_pa = 101325.0;
+static double baro_reference_ratio = 1.0;
 static float mag_offset_ut[3];
 static float mag_scale[3] = {1.0f, 1.0f, 1.0f};
 static bool mag_calibrated;
@@ -45,8 +47,11 @@ volatile int32_t slow_probe[8];
 
 void sensor_baro_set_reference(float pressure_pa)
 {
+    const double ratio = isfinite(pressure_pa) && pressure_pa > 0.0f
+        ? pow(baro_navigation_reference_pa / pressure_pa, 1.0 / 5.255)
+        : 1.0;
     rt_enter_critical();
-    baro_reference_pa = pressure_pa;
+    baro_reference_ratio = ratio;
     rt_exit_critical();
 }
 
@@ -121,6 +126,8 @@ void sensor_baro_poll(uint64_t now, SensorMeasurementSink submit_measurement)
         ClockInstant clock;
         const bool drdy_captured =
             (baro_sample.flags & BAROMETER_SAMPLE_DRDY_CAPTURED) != 0u;
+        const bool drdy_bracketed =
+            (baro_sample.flags & BAROMETER_SAMPLE_DRDY_BRACKETED) != 0u;
 
         baro_context.boot_id = board_boot_id();
         baro_context.time_epoch = 1u;
@@ -133,7 +140,7 @@ void sensor_baro_poll(uint64_t now, SensorMeasurementSink submit_measurement)
             now = clock.monotonic_us;
             baro_context.boot_id = clock.boot_id;
             baro_context.time_epoch = clock.time_epoch;
-            if (drdy_captured &&
+            if ((drdy_captured || drdy_bracketed) &&
                 clock_ticks_to_mono_us(baro_sample.capture_tick, clock.time_epoch,
                                        &capture_us) == STATUS_OK)
             {
@@ -149,15 +156,22 @@ void sensor_baro_poll(uint64_t now, SensorMeasurementSink submit_measurement)
 #endif
 
         rt_enter_critical();
-        const float reference = baro_reference_pa;
+        const double reference_ratio = baro_reference_ratio;
         rt_exit_critical();
-        const sensor_baro_config_t baro_config = {reference, .25, 1};
+        /* The estimator already latches its vertical datum during alignment.
+         * Apply the operator's new pressure zero to the relative indication
+         * without moving the live estimator's measurement datum. */
+        /* 0.08 m sigma: BMP585 white noise is ~0.018 m at 1013 hPa; the
+         * remaining margin covers vibration/airflow. The old 0.25 m^2
+         * variance (=0.5 m sigma) dominated the M3 baro R and capped the
+         * vertical accuracy floor at ~0.59 m. */
+        const sensor_baro_config_t baro_config = {baro_navigation_reference_pa, .0064, 1};
         if (bmp585_decode_payload(baro_sample.data, &reading) == SENSOR_OK &&
             sensor_baro_build_sample(&baro_config, &baro_context, &reading, capture_us, now,
                                      &measurement.payload.baro) == SENSOR_OK)
         {
             ContractHeader *h = &measurement.payload.baro.header;
-            if (capture_ok)
+            if (capture_ok && drdy_captured)
             {
                 /* The DRDY edge is latched by EXTI1 at NVIC priority 7; the
                  * bound covers the measured ISR-entry latency, not the sensor
@@ -165,25 +179,31 @@ void sensor_baro_poll(uint64_t now, SensorMeasurementSink submit_measurement)
                 h->timestamp_quality = TIMESTAMP_QUALITY_HARDWARE_CAPTURED;
                 h->event_time_uncertainty_us = 50u;
             }
+            else if (capture_ok && drdy_bracketed)
+            {
+                h->timestamp_quality = TIMESTAMP_QUALITY_RECEIVE_TIME_ESTIMATED;
+                h->event_time_uncertainty_us = baro_sample.capture_uncertainty_us;
+            }
             else
             {
-                /* No captured edge: the read completion time is never presented
-                 * as a measurement epoch, and the sample is not submitted. */
+                /* An unbounded read-completion timestamp has no aiding path. */
                 h->timestamp_quality = TIMESTAMP_QUALITY_RECEIVE_TIME_ESTIMATED;
                 h->event_time_uncertainty_us = 10000u;
             }
             h->timestamp_flags = TIMESTAMP_FLAG_UNCERTAINTY_BOUNDED;
+            if (capture_ok && drdy_bracketed)
+                h->timestamp_flags |= TIMESTAMP_FLAG_EVENT_BRACKETED;
             measurement.header = *h;
             measurement.sensor_instance_id = 3u;
             measurement.measurement_kind = PRODUCT_MEASUREMENT_BARO;
             rt_enter_critical();
             slow.baro++;
-            slow.altitude_m = measurement.payload.baro.altitude_m;
+            slow.altitude_m = (float)(44330.0 * (1.0 - reference_ratio) +
+                                      reference_ratio * measurement.payload.baro.altitude_m);
             slow.pressure_pa = (float)reading.pressure_pa;
             rt_exit_critical();
             sensor_calibration_feed_baro((float)reading.pressure_pa, now);
-            if (h->timestamp_quality == TIMESTAMP_QUALITY_RECEIVE_TIME_ESTIMATED ||
-                h->event_time_uncertainty_us > 100u)
+            if (!capture_ok)
             {
                 slow.untrusted_time++;
 #if defined(FLIGHT_M3_BENCH_ALL_AIDING)
@@ -217,6 +237,10 @@ void sensor_baro_poll(uint64_t now, SensorMeasurementSink submit_measurement)
             else
             {
                 slow.baro_submitted++;
+#if defined(FLIGHT_M3_COST_PROBE)
+                if (drdy_bracketed)
+                    ++slow_probe[0];
+#endif
             }
         }
         else

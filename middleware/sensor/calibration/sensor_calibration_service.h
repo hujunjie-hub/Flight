@@ -72,7 +72,8 @@ bool sensor_calibration_finish_rc(uint64_t now_us, char *error, unsigned error_c
 void sensor_calibration_cancel(uint64_t now_us);
 void sensor_calibration_tick(uint64_t now_us);
 
-void sensor_calibration_feed_imu(const ImuSample *sample, uint64_t now_us);
+void sensor_calibration_feed_imu(const ImuSample *sample, const float gyro_sensor_dps[3],
+                                 uint64_t now_us);
 void sensor_calibration_feed_mag(const float ut[3], uint64_t now_us);
 void sensor_calibration_feed_baro(float pressure_pa, uint64_t now_us);
 void sensor_calibration_feed_rc(const uint16_t channels[16], uint64_t now_us);

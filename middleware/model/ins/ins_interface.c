@@ -38,7 +38,12 @@ Status estimator_get_sensor_consistency(uint32_t sensor_instance_id, SensorConsi
 
 Status estimator_update(uint64_t now_us)
 {
-    return ins_model_update(now_us);
+    return ins_model_update(now_us, false);
+}
+
+Status ins_update_with_replay_deferred(uint64_t now_us, bool defer_aiding)
+{
+    return ins_model_update(now_us, defer_aiding);
 }
 
 Status estimator_get_snapshot(NavigationSnapshot *output)

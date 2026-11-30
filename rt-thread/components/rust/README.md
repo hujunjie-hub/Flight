@@ -55,7 +55,7 @@ rust/
 │   └── modules/                 # Dynamic module examples
 ├── docs/                        # Detailed documentation
 └── tools/                       # Build tools
-    ├── build_support.py        # Build support functions
+    ├── rtt_rust_build_support.py # Build support functions
     ├── build_component.py      # Component build tool
     ├── build_usrapp.py         # User app build tool
     ├── feature_config_component.py  # Component feature config

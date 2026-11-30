@@ -16,12 +16,20 @@ budget = os.environ.get("FLIGHT_M3_REPLAY_BUDGET_US")
 if budget:
     probe += " -DFLIGHT_M3_REPLAY_BUDGET_US=%su" % budget
 bench_all_aiding = os.environ.get("FLIGHT_M3_BENCH_ALL_AIDING") == "1"
+full_rate_requested = os.environ.get("FLIGHT_M3_FULL_RATE_AIDING") == "1"
+full_rate_aiding = full_rate_requested or (
+    GetDepend("FLIGHT_M3_NATIVE_FULL_RATE") and not bench_all_aiding and not GetDepend("FLIGHT_SIM_LINK")
+)
+if full_rate_aiding and (bench_all_aiding or os.environ.get("FLIGHT_MAG_AIDING_UNCALIBRATED")):
+    raise RuntimeError("Strict full-rate aiding cannot be combined with bench measurement overrides")
 if bench_all_aiding or os.environ.get("FLIGHT_MAG_AIDING_UNCALIBRATED"):
     if not GetDepend(['SOC_STM32H723ZG', 'BSP_USING_FLIGHT_DRIVERS']) or GetDepend('FLIGHT_SIM_LINK'):
         raise RuntimeError("Uncalibrated magnetic aiding requires the physical H723 bench")
     probe += " -DFLIGHT_MAG_AIDING_UNCALIBRATED"
 if bench_all_aiding:
     probe += " -DFLIGHT_M3_BENCH_ALL_AIDING"
+if full_rate_aiding:
+    probe += " -DFLIGHT_M3_FULL_RATE_AIDING"
 runtime_sources = [
     source for source in Glob('runtime/*.c')
     if source.name != 'runtime_target_validation.c'
@@ -41,6 +49,11 @@ if runtime_validation_enabled:
                      'stm32h7_cmsis_driver-latest', 'Include'),
         os.path.join(project_root, 'packages', 'CMSIS-Core-latest', 'Include'),
     ]
+if os.environ.get('FLIGHT_NMPC_LOAD_TEST') == '1':
+    if not GetDepend(['SOC_STM32H723ZG', 'BSP_USING_FLIGHT_DRIVERS']) or GetDepend('FLIGHT_SIM_LINK'):
+        raise RuntimeError('The NMPC load test requires an inhibited native H723 build')
+    tasks += Glob('../tests/control/target_nmpc_load.c')
+    probe += ' -DFLIGHT_NMPC_LOAD_TEST'
 group.extend(DefineGroup('FlightApplication', tasks + runtime_sources,
     depend=['FLIGHT_RUNTIME_ENABLE'], CPPPATH=paths + runtime_validation_paths,
     LOCAL_CFLAGS=' -std=c99 -fno-short-enums' + probe + runtime_validation_flags))

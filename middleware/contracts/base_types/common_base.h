@@ -81,6 +81,7 @@ typedef struct {
 #define TIMESTAMP_FLAG_PIPELINE_CORRECTED     (1u << 0)
 #define TIMESTAMP_FLAG_EXTERNAL_CLOCK_MAPPED  (1u << 1)
 #define TIMESTAMP_FLAG_UNCERTAINTY_BOUNDED    (1u << 2)
+#define TIMESTAMP_FLAG_EVENT_BRACKETED         (1u << 3)
 
 /* Registered frame identifiers (spec 02 section 1.4.3). */
 #define FRAME_UNSPECIFIED    0u

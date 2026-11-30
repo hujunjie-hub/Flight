@@ -7,7 +7,7 @@ cwd = GetCurrentDir()
 # Import usrapp build module and build support
 sys.path.append(os.path.join(cwd, '../../tools'))
 from build_usrapp import UserAppBuildError, build_example_usrapp
-from build_support import clean_rust_build
+from rtt_rust_build_support import clean_rust_build
 
 
 def _has(sym: str) -> bool:

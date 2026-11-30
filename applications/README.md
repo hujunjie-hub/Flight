@@ -44,3 +44,7 @@ flight_param CTL_RATE_KP_X 0.15
 W25Q64 仅使用 `0x040000–0x0FFFFF` 的 768 KiB 关键事件分区。每个 4 KiB 扇区包含一个 64 B 扇区头和 63 条 64 B 记录，保存启动与复位标志、FMS 状态变化和高严重度故障。写入经 CRC32C 校验和单独提交，重启时跳过半写槽。记录与 SD 通过 `boot_id` 和 `event_id` 关联。A/B 参数区、出厂区及其他分区保留。
 
 在 FinSH 执行 `flight_storage` 查看两种记录介质的状态、丢弃数和 I/O 错误数。
+
+## 控制任务与生命周期
+
+传感器和控制快环独占 1 kHz 路径。20 ms NMPC worker 与 Mission 分属独立任务，快环通过非阻塞快照消费。存储重试每 50 ms 检查停止标志。 [Runtime 任务](runtime/README.md)

@@ -303,6 +303,10 @@ int runtime_initialize(void)
      * variance so it only anchors yaw (removes drift) and cannot dominate the
      * attitude estimate. Production default stays calibration-gated. */
     config.estimator.payload.aiding_mask |= PRODUCT_AIDING_MAG;
+#elif defined(FLIGHT_BENCH_TUNING) && FLIGHT_OUTPUT_POLICY_ID == 1u && !defined(FLIGHT_SIM_LINK)
+    /* A physical bench can complete compass calibration after boot. The
+     * acquisition path still withholds every uncalibrated measurement. */
+    config.estimator.payload.aiding_mask |= PRODUCT_AIDING_MAG;
 #else
     if (runtime_calibration_mag_ready())
     {

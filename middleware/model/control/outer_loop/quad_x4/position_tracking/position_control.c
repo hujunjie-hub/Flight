@@ -1,4 +1,5 @@
 #include "attitude_rate_control/controller_internal.h"
+#include "../mpc_solver/nmpc.h"
 #include "mpc_diagnostics.h"
 
 static MpcSnapshot cached_mpc;
@@ -54,57 +55,6 @@ void position_control_reset(void)
 void mpc_consumer_reset(void)
 {
   memset(&consumer_stats, 0, sizeof(consumer_stats));
-}
-
-static Status control_limit_acceleration(const float req[3], const float prev[3], float dt,
-                                         const SafetyEnvelope *env, float out[3])
-{
-  const ProductSafetyEnvelopePayload *e = &env->vehicle_extension;
-  float lo[3], hi[3], tanmax, box;
-  int i, j;
-  if (!finite_array(req, 3) || !finite_array(prev, 3))
-    return STATUS_NUMERIC_ERROR;
-  box = e->max_total_thrust_n / (1.73205080757f * m6.config.payload.mass_kg);
-  tanmax = tanf(e->max_tilt_rad) * .92387953251f;
-  for (i = 0; i < 3; ++i) {
-    lo[i] = fmaxf(-e->max_acceleration_ned_mps2[i],
-                  prev[i] - e->max_jerk_ned_mps3[i] * dt);
-    hi[i] = fminf(e->max_acceleration_ned_mps2[i],
-                  prev[i] + e->max_jerk_ned_mps3[i] * dt);
-    lo[i] = fmaxf(lo[i], i == 2 ? CONTROL_GRAVITY_MPS2 - box : -box);
-    hi[i] = fminf(hi[i], i == 2 ? CONTROL_GRAVITY_MPS2 - e->min_total_thrust_n /
-                                             m6.config.payload.mass_kg
-                                : box);
-    if (lo[i] > hi[i])
-      return STATUS_OUT_OF_RANGE;
-    out[i] = clip(req[i], lo[i], hi[i]);
-  }
-  /* Bounded alternating half-space projection, followed by independent
-     feasibility validation. Failure rejects the command, never relaxes bounds.
-   */
-  for (j = 0; j < 12; ++j)
-    for (i = 0; i < 8; ++i) {
-      float nx = cosf(i * .785398163397f), ny = sinf(i * .785398163397f);
-      float d = nx * out[0] + ny * out[1] + tanmax * out[2] - tanmax * CONTROL_GRAVITY_MPS2;
-      if (d > 0) {
-        float scale = d / (1 + tanmax * tanmax);
-        out[0] -= scale * nx;
-        out[1] -= scale * ny;
-        out[2] -= scale * tanmax;
-        out[0] = clip(out[0], lo[0], hi[0]);
-        out[1] = clip(out[1], lo[1], hi[1]);
-        out[2] = clip(out[2], lo[2], hi[2]);
-      }
-    }
-  for (i = 0; i < 8; ++i)
-    if (cosf(i * .785398163397f) * out[0] + sinf(i * .785398163397f) * out[1] >
-        tanmax * (CONTROL_GRAVITY_MPS2 - out[2]) + 1e-5f)
-      return STATUS_OUT_OF_RANGE;
-  if (m6.config.payload.mass_kg * sqrtf(out[0] * out[0] + out[1] * out[1] +
-                                        (CONTROL_GRAVITY_MPS2 - out[2]) * (CONTROL_GRAVITY_MPS2 - out[2])) >
-      e->max_total_thrust_n + 1e-5f)
-    return STATUS_OUT_OF_RANGE;
-  return STATUS_OK;
 }
 
 Status position_control_track(const ControllerInput *in, uint32_t epoch,
@@ -241,7 +191,7 @@ Status position_control_track(const ControllerInput *in, uint32_t epoch,
     }
   }
 #endif
-  s = control_limit_acceleration(requested, m6.previous_accel, dt, in->safety_envelope, a);
+  s = nmpc_limit_acceleration(requested, m6.previous_accel, dt, in->safety_envelope, c->mass_kg, a);
   if (s) {
     consumer_stats.limit_rejected++;
     return s;

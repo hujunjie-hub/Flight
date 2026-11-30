@@ -69,3 +69,7 @@ python middleware/model/ins/kf_gins/tools/gen_locks.py
 | H723 目标编译/WCET/map | **NOT_RUN**（T191-A-TARGET） | 09 台账 |
 
 本包**未**获得独立审查或 Gate C 会签；任务状态仍为 `READY_FOR_ASSIGNMENT`，验证状态 `NOT_RUN`。
+
+## 组合导航与控制基准
+
+控制侧采用 M3 的导航 State Time。NMPC 和 ADRC+Rate PID 对定位和角速度的测试须记录导航龄期、参考版本及拒绝计数。 [融合与时间规范](../../../../spec/05_传感器采集时间基准与GNSS独立运行.md)

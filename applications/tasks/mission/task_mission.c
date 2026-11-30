@@ -47,6 +47,7 @@ static void task_mission_step(void) {
   OperatorInput op;
   NavigationCapability nav_cap;
   ControlCapability control;
+  NmpcFeedback nmpc_feedback;
   uint32_t count;
   uint8_t have_op;
   ContractHeader origin;
@@ -66,6 +67,7 @@ static void task_mission_step(void) {
   nav_cap = runtime_data.nav_cap;
   plan_bundle.actuator=runtime_data.actuator; plan_bundle.actuator_cap=runtime_data.actuator_cap;
   plan_bundle.receipt=runtime_data.receipt; control=runtime_data.control_cap;
+  nmpc_feedback = runtime_data.nmpc_feedback;
   origin=runtime_data.origin_candidate; next_origin=runtime_data.next_origin_id;
   count=runtime_data_take_requests(requests);
   op=runtime_data.operator_input; have_op=runtime_data.have_operator;
@@ -82,6 +84,10 @@ static void task_mission_step(void) {
   input.operator_input=have_op ? &op : 0;
   input.presence_mask=FMS_INPUT_HAS_NAV|FMS_INPUT_HAS_NAV_CAPABILITY|FMS_INPUT_HAS_ACTUATOR|
     FMS_INPUT_HAS_CONTROL|FMS_INPUT_HAS_GUIDANCE|FMS_INPUT_HAS_GUIDANCE_STATUS;
+  if (nmpc_feedback.job_sequence) {
+    input.nmpc_feedback = &nmpc_feedback;
+    input.presence_mask |= FMS_INPUT_HAS_NMPC_FEEDBACK;
+  }
 #ifdef FLIGHT_HOST_SIL
   if (have_op) {
     sim_rc.header = op.header;
@@ -234,7 +240,7 @@ static void task_mission_step(void) {
   }
 }
 
-static uint8_t task_mission_stack[8192] __attribute__((aligned(8)));
+static uint8_t task_mission_stack[4096] __attribute__((aligned(8)));
 
 static void task_mission_entry(void *parameter)
 {

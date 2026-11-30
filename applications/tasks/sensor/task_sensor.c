@@ -27,9 +27,10 @@ static uint32_t consistency_state_epoch;
 static uint32_t sensor_rejects[4], sensor_gaps[4];
 static sensor_context_t imu_context;
 static uint64_t policy_refresh;
-/* Production admits at most one Baro/Mag aiding sample per 30 ms.
- * Bench-only full-rate admission is selected explicitly at compile time. */
-#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+static uint64_t last_calibration_tick_us;
+/* The compact profile admits one Baro/Mag sample per 30 ms. Strict
+ * full-rate and instrumentation profiles admit every valid conversion. */
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING) || defined(FLIGHT_M3_FULL_RATE_AIDING)
 #define AIDING_MIN_INTERVAL_US 0u
 #else
 #define AIDING_MIN_INTERVAL_US 30000u
@@ -39,7 +40,7 @@ static uint64_t policy_refresh;
  * 3600 us. Overrides must remain within the 5 ms period and be justified by
  * measured replay cost and target scheduling evidence. */
 #ifndef FLIGHT_M3_REPLAY_BUDGET_US
-#if defined(FLIGHT_M3_BENCH_ALL_AIDING)
+#if defined(FLIGHT_M3_BENCH_ALL_AIDING) || defined(FLIGHT_M3_FULL_RATE_AIDING)
 /* Bench four-source profile: full-rate BARO+MAG+GNSS admission plus mapped
  * GNSS observations whose replay base is ~130-200 ms behind the live state.
  * 3600 us / 5 ms (72% token-bucket ceiling, burst-capped) keeps every admitted
@@ -263,6 +264,7 @@ Status task_sensor_prepare(const sensor_imu_config_t *imu,
     imu_context.sequence = 1u;
     refresh_policies(clock->monotonic_us);
     policy_refresh = 0u;
+    last_calibration_tick_us = 0u;
     Status budget_status = ins_set_replay_budget(FLIGHT_M3_REPLAY_BUDGET_US, 5000u);
     if (budget_status != STATUS_OK) {
         return budget_status;
@@ -351,7 +353,6 @@ static void task_sensor_step(void) {
     runtime_stats.imu_batches++;
     if(decoded) {
       runtime_stats.last_imu_us=sample.header.timestamp_sample_us;
-      sensor_calibration_feed_imu(&sample,runtime_now_us());
       task_sensor_metrics_imu(&sample);
       r=estimator_push_imu(&sample);
     }
@@ -366,7 +367,9 @@ static void task_sensor_step(void) {
     if(r) { runtime_stats.imu_rejected++; sensor_rejects[0]++; runtime_stats.navigation_status=r; }
     else {
       ControllerInput in;
-      runtime_stats.navigation_status=estimator_update(runtime_now_us());
+      const uint64_t update_us = runtime_now_us();
+      runtime_stats.navigation_status =
+          ins_update_with_replay_deferred(update_us, runtime_mpc_replay_window_active(update_us));
       (void)estimator_get_snapshot(&fast_bundle.nav);
       (void)estimator_get_capability(&fast_nav_cap);
       consume_consistency(runtime_now_us());
@@ -425,12 +428,16 @@ static void task_sensor_step(void) {
     }
     if(signal) (void)rt_sem_release(&runtime_data.plan_event);
   }
-  sensor_calibration_tick(runtime_now_us());
-  publish_sensor_health(runtime_now_us());
-  task_sensor_metrics_publish(&fast_bundle.nav, runtime_now_us());
+  const uint64_t publish_us = runtime_now_us();
+  if (publish_us - last_calibration_tick_us >= 20000u) {
+    last_calibration_tick_us = publish_us;
+    sensor_calibration_tick(publish_us);
+  }
+  publish_sensor_health(publish_us);
+  task_sensor_metrics_publish(&fast_bundle.nav, publish_us);
 }
 
-static uint8_t task_sensor_stack[8192] __attribute__((aligned(8)));
+static uint8_t task_sensor_stack[7168] __attribute__((aligned(8)));
 
 static void task_sensor_entry(void *parameter)
 {
