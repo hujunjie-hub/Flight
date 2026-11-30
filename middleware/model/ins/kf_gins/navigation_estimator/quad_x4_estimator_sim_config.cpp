@@ -47,10 +47,21 @@ extern "C" void ins_model_sim_config(ProductEstimatorConfig *out) {
   }
   p.bias_correlation_time_s[0] = p.bias_correlation_time_s[1] = 3600;
   p.scale_correlation_time_s[0] = p.scale_correlation_time_s[1] = 3600;
-  /* BMP585 noise 0.21 Pa (~0.018 m) plus vibration; measured static bias
-   * drift 1.75 Pa / 94 s (~0.15 m) fixes the bias random walk. The old
-   * 0.5 m floor dominated the vertical channel (sigma_z floor ~0.59 m). */
-  p.baro_bias_rw_psd_m2ps = 2.4e-4;
+  /* BMP585 noise 0.21 Pa (~0.018 m) plus vibration; the measurement floor
+   * stays 0.08 m because the sensor itself is not the limiting term. The bias
+   * random-walk PSD, however, was 2.4e-4 m^2/s, which only models sigma ~0.27 m
+   * of ambient pressure drift over 311 s. Measured bench evidence (H723,
+   * 2026-11-30, 311 s full-rate window): ambient pressure moved 15.5 Pa
+   * (~1.29 m) while the estimator ran static, so the baro innovations were
+   * rejected by the NIS gate at 13.5% (4,139/30,727; 0.77% in the 122 s
+   * production window) even though every record was still committed. A random
+   * walk with q = (1.29 m)^2 / 311 s ~= 5.3e-3 m^2/s reproduces the measured
+   * drift; 5.0e-3 m^2/s is that fit rounded to the 1e-3..5e-3 design range.
+   * The NIS gate is kept unchanged as outlier protection: only the model
+   * mismatch is removed, not the gate. Residual risk: a real climb is
+   * partially absorbed by the bias state, bounded by the baro measurement
+   * itself (floor 0.08 m) and by the bias prior (0.1 m) plus the walk. */
+  p.baro_bias_rw_psd_m2ps = 5.0e-3;
   p.baro_floor_m = .08;
   /* Baro bias prior 0.1 m (the loop above defaults state 21 to 1 m). A 1 m
    * prior let the filter trade a multi-metre vertical offset against the bias

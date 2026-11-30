@@ -75,11 +75,16 @@ void runtime_test_prepare_shutdown(void)
  * a flight build. The Host SIL harness (tests/simulation/sil_flight.c) defines
  * FLIGHT_HOST_SIL to use SIM_CONTROLLED_STOP (2), which spec 04 section M7
  * restricts to Host/Plant targets and which never exists as a motor driver
- * here: the SIL replaces the guard driver with a recording stub. */
+ * here: the SIL replaces the guard driver with a recording stub.
+ *
+ * The bench closed-loop acceptance image (FLIGHT_BENCH_CLOSED_LOOP) also uses
+ * SIM_CONTROLLED_STOP so the real M4->M5->M6->M7 chain can execute, but its
+ * actuator device adapter is a dry-run stub that never writes a DShot frame.
+ * No waveform can reach TIM1/DMA in that image. */
 #if defined(FLIGHT_HOST_SIL) && !defined(FLIGHT_HOST_TEST)
 #error "Simulation output policy requires the Host test target"
 #endif
-#ifdef FLIGHT_HOST_SIL
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_BENCH_CLOSED_LOOP)
 #define FLIGHT_OUTPUT_POLICY_ID 2u
 #define FLIGHT_VERIFIED_INPUT_MASK ((1u << PREARM_ID_COUNT) - 1u)
 #else
@@ -162,11 +167,11 @@ static void load_bench_config(RuntimeConfig *out)
     out->actuator.config_version = 1u;
     out->actuator.payload.output_policy_id = FLIGHT_OUTPUT_POLICY_ID;
     out->actuator.payload.esc_bit_rate = 300000u;
-#ifdef FLIGHT_HOST_SIL
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_BENCH_CLOSED_LOOP)
     /* SIM_CONTROLLED_STOP requires the calibration identity and a monotone
-     * thrust curve that BENCH_INHIBIT never reads. These numbers are the SIL
-     * fixture only: they are sized so a 5 N demand sits mid-curve and the
-     * guard's clamp/slew path is exercised. The flight image carries the
+     * thrust curve that BENCH_INHIBIT never reads. These numbers are the SIL /
+     * bench dry-run fixture only: they are sized so a 5 N demand sits mid-curve
+     * and the guard's clamp/slew path is exercised. The flight image carries the
      * product calibration instead and never compiles this block. */
     out->actuator.calibration_hash = 1u;
     out->actuator.calibration_set_id = 1u;
@@ -198,8 +203,10 @@ static void load_bench_config(RuntimeConfig *out)
 
 bool runtime_bench_inhibit_active(void)
 {
-#ifdef FLIGHT_HOST_SIL
-    /* Host/SIL explicitly overrides the product profile to SIM_CONTROLLED_STOP. */
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_BENCH_CLOSED_LOOP)
+    /* Host/SIL and the bench closed-loop image override the product profile to
+     * SIM_CONTROLLED_STOP. The bench image replaces the actuator device with a
+     * dry-run stub, so no waveform can reach the motors. */
     return false;
 #else
     return FLIGHT_OUTPUT_POLICY_ID == 1u && runtime_running();
@@ -209,7 +216,14 @@ bool runtime_bench_inhibit_active(void)
 #ifdef FLIGHT_NOR_LOG_ENABLE
 bool runtime_nor_writes_allowed(void)
 {
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+    /* The closed-loop bench image still has no flight authorization, so the
+     * NOR event journal remains the durable record even though the actuator
+     * policy is SIM_CONTROLLED_STOP for the dry-run loop. */
+    return runtime_running();
+#else
     return runtime_bench_inhibit_active();
+#endif
 }
 #endif
 
@@ -303,9 +317,11 @@ int runtime_initialize(void)
      * variance so it only anchors yaw (removes drift) and cannot dominate the
      * attitude estimate. Production default stays calibration-gated. */
     config.estimator.payload.aiding_mask |= PRODUCT_AIDING_MAG;
-#elif defined(FLIGHT_BENCH_TUNING) && FLIGHT_OUTPUT_POLICY_ID == 1u && !defined(FLIGHT_SIM_LINK)
+#elif defined(FLIGHT_BENCH_TUNING) && (FLIGHT_OUTPUT_POLICY_ID == 1u || defined(FLIGHT_BENCH_CLOSED_LOOP)) && !defined(FLIGHT_SIM_LINK)
     /* A physical bench can complete compass calibration after boot. The
-     * acquisition path still withholds every uncalibrated measurement. */
+     * acquisition path still withholds every uncalibrated measurement. The
+     * closed-loop bench image needs MAG aiding for a POS_HOLD heading
+     * capability even though its actuator policy is the dry-run SIM policy. */
     config.estimator.payload.aiding_mask |= PRODUCT_AIDING_MAG;
 #else
     if (runtime_calibration_mag_ready())

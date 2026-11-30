@@ -15,8 +15,17 @@
 #include <ulog.h>
 #endif
 
+#if defined(FLIGHT_BENCH_CPU_PROBE)
+void flight_bench_cpu_install(void);
+#endif
+
 int main(void)
 {
+#if defined(FLIGHT_BENCH_CPU_PROBE)
+    /* Install the bench CPU accounting hooks before any task exists so every
+     * scheduler slice and interrupt is attributed. */
+    flight_bench_cpu_install();
+#endif
 #ifdef FLIGHT_RUNTIME_ENABLE
     if (runtime_start() != RT_EOK)
         LOG_E("Flight runtime initialization failed; output inhibited.");

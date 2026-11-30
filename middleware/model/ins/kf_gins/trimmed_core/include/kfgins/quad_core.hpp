@@ -233,6 +233,22 @@ private:
     void buildPhi(const CovarianceIntervalStart &pre, const ImuIncrement &compensated);
     Status applyUpdate(int m, const double *dz, const double *h, const double *r_noise, int dof,
                        UpdateKind kind);
+    /*
+     * Split horizontal/vertical NIS gate for the 3-DOF GNSS updates. The full
+     * 3-DOF innovation covariance is formed once, the pure splitNis3() helper
+     * decides each component group, and the update is then applied with the
+     * accepted components only (full 3-DOF, horizontal 2-DOF, or a
+     * conservative whole-record rejection). Falls back to the single 3-DOF
+     * gate when the split decision is unavailable.
+     */
+    Status applyUpdateSplit(int m, const double *dz, const double *h, const double *r_noise,
+                            UpdateKind kind);
+    /* S = H P H^T + R (padded to 3x3) and its Cholesky factor in workspace_. */
+    Status formInnovationCovariance(int m, const double *h, const double *r_noise);
+    /* NIS of the first 'm' innovation components against workspace_.s. */
+    double innovationNis(int m, const double *dz) const;
+    /* Apply the accepted update: K, Joseph covariance update, feedback. */
+    Status applyAcceptedUpdate(int m, const double *dz, const double *h, UpdateKind kind);
 
     QuadConfig config_;
     QuadNominal nominal_;

@@ -228,6 +228,31 @@ void fms_permit_tick(FmsEngine *e, const FmsInputs *in)
   uint8_t control_ready;
 
   if (e->flight.arm_state == ARM_STATE_DISARMED) {
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+    /* Bench closed loop: sign the real CONTROL_ACTIVE permit for the M5
+     * reference while the airframe stays DISARMED. The terminal-failsafe
+     * revocation below is kept; only the arming state machine and the
+     * first-reference window are bypassed because this image never arms. */
+    if (e->bench_closed_loop != 0u) {
+      if (e->flight.failsafe_level == FAILSAFE_TERMINAL) {
+        fms_permit_revoke(e, 18u);
+        return;
+      }
+      control_ready = (uint8_t)(e->flight.flight_mode != FLIGHT_MODE_NONE &&
+                                fms_guidance_context(e, in, &reference_epoch,
+                                                     &reference_id, &reference_expires));
+      if (control_ready != 0u) {
+        fms_permit_sign(e, in, PERMIT_SCOPE_CONTROL_ACTIVE, reference_epoch,
+                        reference_id, reference_expires);
+        return;
+      }
+      /* Test-only: do not bump the permit epoch when the reference context is
+       * momentarily incomplete. The lease expires on its own and the guard
+       * fails closed per frame; re-signing later keeps the same epoch so an
+       * in-flight M6 demand cannot be rejected as a stale-permit fault. */
+      return;
+    }
+#endif
     fms_permit_revoke(e, 2u);
     return;
   }

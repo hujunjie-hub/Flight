@@ -265,6 +265,10 @@ QuadCore::QuadCore() : has_previous_increment_(false), initialized_(false) {
     diagnostics_.nis_rejected = 0;
     diagnostics_.nonfinite_events = 0;
     diagnostics_.spd_failures = 0;
+    diagnostics_.gnss_pos_horizontal_rejects = 0;
+    diagnostics_.gnss_pos_vertical_rejects = 0;
+    diagnostics_.gnss_vel_horizontal_rejects = 0;
+    diagnostics_.gnss_vel_vertical_rejects = 0;
     diagnostics_.last_nis = 0.0;
     gnss_position_nis_reject_streak_ = 0u;
     gnss_velocity_nis_reject_streak_ = 0u;
@@ -760,7 +764,9 @@ Status QuadCore::updateGnssPosition(const GnssPositionObs &obs) {
         r(i, i) = obs.std(i, 0) * obs.std(i, 0);
     }
 
-    return applyUpdate(3, &dz(0, 0), &h(0, 0), &r(0, 0), 3, kUpdateGnssPosition);
+    /* Split horizontal 2-DOF / vertical 1-DOF NIS gate: a single-point
+     * vertical outlier must not reject a usable horizontal position. */
+    return applyUpdateSplit(3, &dz(0, 0), &h(0, 0), &r(0, 0), kUpdateGnssPosition);
 }
 
 Status QuadCore::updateGnssVelocity(const GnssVelocityObs &obs) {
@@ -788,7 +794,8 @@ Status QuadCore::updateGnssVelocity(const GnssVelocityObs &obs) {
         r(i, i) = obs.std(i, 0) * obs.std(i, 0);
     }
 
-    return applyUpdate(3, &dz(0, 0), &h(0, 0), &r(0, 0), 3, kUpdateGnssVelocity);
+    /* Split gate as for GNSS position (see applyUpdateSplit). */
+    return applyUpdateSplit(3, &dz(0, 0), &h(0, 0), &r(0, 0), kUpdateGnssVelocity);
 }
 
 Status QuadCore::updateBaro(const BaroObs &obs) {
@@ -824,24 +831,13 @@ Status QuadCore::updateHeading(double heading, double variance) {
 }
 
 /*
- * Common EKF update: S = H P H^T + R, NIS gate, K = P H^T S^-1 through a
- * Cholesky solve, Joseph covariance update, covariance validation, error
- * feedback and reset.  'm' is 1 or 3; the system is padded to 3x3 with the
- * identity so that a single 3x3 Cholesky path is used.
+ * Innovation covariance S = H P H^T + R for the first 'm' rows of H, padded to
+ * 3x3 with the identity so a single 3x3 Cholesky path is used. 'm' is 1, 2 or
+ * 3; the padding columns of P H^T are zeroed so no stale gain leaks in.
  */
-Status QuadCore::applyUpdate(int m, const double *dz, const double *h, const double *r_noise, int dof,
-                             UpdateKind kind) {
-    M3_COST_SCOPE(9);
-    if (m != 1 && m != 3) {
-        return kErrArgument;
-    }
-    for (int i = 0; i < m; ++i) {
-        if (!std::isfinite(dz[i])) {
-            return kErrArgument;
-        }
-    }
-
-    /* S = H P H^T + R, padded to 3x3. */
+Status QuadCore::formInnovationCovariance(int m, const double *h, const double *r_noise) {
+    /* S = H P H^T + R, padded to 3x3. workspace_.gain.k first holds P H^T,
+     * which the accepted update still needs for K = P H^T S^-1. */
     for (int i = 0; i < kRank22; ++i) {
         for (int c = 0; c < m; ++c) {
             double sum = 0.0;
@@ -874,8 +870,10 @@ Status QuadCore::applyUpdate(int m, const double *dz, const double *h, const dou
         ++diagnostics_.spd_failures;
         return kErrNotPositiveDefinite;
     }
+    return kOk;
+}
 
-    /* NIS with the same Cholesky factor. */
+double QuadCore::innovationNis(int m, const double *dz) const {
     double nis = 0.0;
     if (m == 1) {
         nis = dz[0] * dz[0] / workspace_.s(0, 0);
@@ -890,6 +888,32 @@ Status QuadCore::applyUpdate(int m, const double *dz, const double *h, const dou
             nis += dz[i] * sol(i, 0);
         }
     }
+    return nis;
+}
+
+/*
+ * Common EKF update: form S, apply the 1-DOF / 3-DOF NIS gate, then run the
+ * accepted update (K = P H^T S^-1 through a Cholesky solve, Joseph covariance
+ * update, validation and error feedback). Baro and heading use this path.
+ */
+Status QuadCore::applyUpdate(int m, const double *dz, const double *h, const double *r_noise, int dof,
+                             UpdateKind kind) {
+    M3_COST_SCOPE(9);
+    if (m != 1 && m != 3) {
+        return kErrArgument;
+    }
+    for (int i = 0; i < m; ++i) {
+        if (!std::isfinite(dz[i])) {
+            return kErrArgument;
+        }
+    }
+
+    const Status formed = formInnovationCovariance(m, h, r_noise);
+    if (formed != kOk) {
+        return formed;
+    }
+
+    const double nis = innovationNis(m, dz);
     diagnostics_.last_nis = nis;
 
     const double threshold = (dof == 1) ? kNisThresholdDof1 : kNisThresholdDof3;
@@ -904,7 +928,100 @@ Status QuadCore::applyUpdate(int m, const double *dz, const double *h, const dou
         }
         return kErrNisRejected;
     }
+    return applyAcceptedUpdate(m, dz, h, kind);
+}
 
+/*
+ * Split horizontal/vertical gate for the 3-DOF GNSS updates.
+ *
+ * 99 % chi-square thresholds: horizontal 2-DOF 9.2103, vertical 1-DOF 6.6349.
+ * A vertical-only outlier no longer rejects a valid horizontal position: the
+ * 2-DOF horizontal update is applied and only the vertical innovation is
+ * dropped. A horizontal outlier still rejects the whole record because the
+ * vertical component of a horizontally inconsistent fix is not trusted.
+ * When the split decision is unavailable (non-PD horizontal block) the single
+ * 3-DOF gate is used unchanged, preserving the previous conservative
+ * behaviour for malformed covariance state.
+ */
+Status QuadCore::applyUpdateSplit(int m, const double *dz, const double *h, const double *r_noise,
+                                  UpdateKind kind) {
+    M3_COST_SCOPE(9);
+    if (m != 3) {
+        return kErrArgument;
+    }
+    for (int i = 0; i < m; ++i) {
+        if (!std::isfinite(dz[i])) {
+            return kErrArgument;
+        }
+    }
+
+    const Status formed = formInnovationCovariance(3, h, r_noise);
+    if (formed != kOk) {
+        return formed;
+    }
+    const double nis3 = innovationNis(3, dz);
+    diagnostics_.last_nis = nis3;
+    if (!config_.nis_gate_enable) {
+        return applyAcceptedUpdate(3, dz, h, kind);
+    }
+
+    double s9[9];
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            s9[r * 3 + c] = workspace_.s(r, c);
+        }
+    }
+    const SplitNisDecision decision = splitNis3(dz, s9);
+    if (!decision.valid) {
+        /* Preserve the conservative single 3-DOF gate. */
+        if (nis3 > kNisThresholdDof3) {
+            ++diagnostics_.nis_rejected;
+            if (kind == kUpdateGnssPosition &&
+                gnss_position_nis_reject_streak_ < kNisConsecutiveRejectLimit) {
+                ++gnss_position_nis_reject_streak_;
+            } else if (kind == kUpdateGnssVelocity &&
+                       gnss_velocity_nis_reject_streak_ < kNisConsecutiveRejectLimit) {
+                ++gnss_velocity_nis_reject_streak_;
+            }
+            return kErrNisRejected;
+        }
+        return applyAcceptedUpdate(3, dz, h, kind);
+    }
+    if (decision.horizontal_ok && decision.vertical_ok) {
+        return applyAcceptedUpdate(3, dz, h, kind);
+    }
+    if (decision.horizontal_ok) {
+        /* Vertical outlier only: apply the 2-DOF horizontal update. */
+        double r_horizontal[4] = {r_noise[0], r_noise[1], r_noise[3], r_noise[4]};
+        const Status horizontal = formInnovationCovariance(2, h, r_horizontal);
+        if (horizontal != kOk) {
+            return horizontal;
+        }
+        if (kind == kUpdateGnssPosition) {
+            ++diagnostics_.gnss_pos_vertical_rejects;
+        } else {
+            ++diagnostics_.gnss_vel_vertical_rejects;
+        }
+        return applyAcceptedUpdate(2, dz, h, kind);
+    }
+    /* Horizontal outlier: reject the whole fix (conservative). */
+    ++diagnostics_.nis_rejected;
+    if (kind == kUpdateGnssPosition) {
+        ++diagnostics_.gnss_pos_horizontal_rejects;
+    } else {
+        ++diagnostics_.gnss_vel_horizontal_rejects;
+    }
+    if (kind == kUpdateGnssPosition &&
+        gnss_position_nis_reject_streak_ < kNisConsecutiveRejectLimit) {
+        ++gnss_position_nis_reject_streak_;
+    } else if (kind == kUpdateGnssVelocity &&
+               gnss_velocity_nis_reject_streak_ < kNisConsecutiveRejectLimit) {
+        ++gnss_velocity_nis_reject_streak_;
+    }
+    return kErrNisRejected;
+}
+
+Status QuadCore::applyAcceptedUpdate(int m, const double *dz, const double *h, UpdateKind kind) {
     /*
      * K = P H^T S^-1.  P H^T is already in workspace_.gain.k; S^-1 is applied
      * through m Cholesky solves of the unit vectors, so no 22x22 inverse and

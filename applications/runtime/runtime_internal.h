@@ -144,4 +144,22 @@ Status runtime_calibration_init(sensor_imu_config_t *imu);
 Status runtime_parameters_init(const ProductControllerConfigPayload *defaults);
 bool runtime_calibration_mag_ready(void);
 
+#if defined(FLIGHT_BENCH_MOUNT_ALIGN)
+/* Bench-only measured mounting alignment (env FLIGHT_BENCH_MOUNT_ALIGN=1; see
+ * work/audit-closedloop/mount-align.md). The IMU fast task calls this for every
+ * decoded sample before estimator_push_imu(). It returns true for every sample
+ * that was decoded before the measured rotation was installed (the whole
+ * stationary window, including the sample that completes it); the caller then
+ * withholds that sample from the estimator, so static alignment never
+ * initialises on un-aligned (inverted) specific force. Once the rotation is
+ * installed the hook returns false forever; on rejection identity is kept
+ * (fail-closed), a warning is logged, and false is returned from then on. */
+bool runtime_calibration_bench_align_feed(const ImuSample *sample);
+/* Replace the measured bench base rotation. runtime_refresh_calibration()
+ * composes the level trim on top of it (trim * bench * base), so CAL_*
+ * parameter-store updates can never overwrite it. Finite orthonormal input,
+ * thread context only. */
+void runtime_calibration_set_bench_rotation(const float rotation[3][3]);
+#endif
+
 #endif

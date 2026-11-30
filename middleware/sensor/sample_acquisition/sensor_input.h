@@ -35,6 +35,22 @@ void sensor_baro_set_reference(float pressure_pa);
 void sensor_mag_set_calibration(const float offset_ut[3], const float scale[3]);
 void sensor_mag_set_calibrated(bool valid);
 
+#if defined(FLIGHT_BENCH_MOUNT_ALIGN)
+/* Bench-only measured mounting rotation of the magnetometer field into body
+ * FRD (env FLIGHT_BENCH_MOUNT_ALIGN=1; see work/audit-closedloop/mount-align.md).
+ * The calibrated field is rotated by this matrix in sensor_mag_poll() before
+ * sensor_mag_build_sample(), so M3 receives the magnetometer in the same FRD
+ * frame as the IMU. The calibration service and diagnostics keep native
+ * sensor axes. Thread-safe: the IMU fast task installs the matrix, the
+ * magnetometer poll task reads it under a critical section. Identity until
+ * measured. */
+void sensor_mag_set_install_rotation(const float rotation[3][3]);
+/* Copy the latest calibrated field in native sensor axes (no install
+ * rotation). Returns false when no magnetometer sample has been decoded yet.
+ * Used only for the one-shot bench mounting-alignment sanity log. */
+bool sensor_mag_latest_calibrated(float field_ut[3]);
+#endif
+
 /* One acquisition owner, with a notification after a complete native burst. */
 Status sensor_imu_start(void (*notify)(void));
 Status sensor_imu_stop(void);

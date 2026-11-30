@@ -13,8 +13,78 @@
 #include <math.h>
 #include <string.h>
 
+#if defined(FLIGHT_BENCH_MOUNT_ALIGN) && defined(FLIGHT_SIM_LINK)
+#error "FLIGHT_BENCH_MOUNT_ALIGN is a physical bench feature and requires a native image"
+#endif
+
 static sensor_imu_config_t *imu_config;
 static float base_imu_rotation[3][3];
+
+#if defined(FLIGHT_BENCH_MOUNT_ALIGN)
+/* Bench-only measured mounting alignment (env FLIGHT_BENCH_MOUNT_ALIGN=1).
+ *
+ * On the flat bench the ADIS16505-2 is mounted rotated (sensor Z points up),
+ * so M2 reports accel_frd ~ (-1.14,-0.07,+9.75) m/s^2 and M3 initialises with
+ * roll ~ -175 deg. install_rotation (sensor -> body FRD) is a compile-time
+ * identity and the true mounting rotation is not readable from a silkscreen,
+ * so it is measured from gravity instead:
+ *
+ *   a_hat = mean(accel) / |mean(accel)|          (stationary ~1 s window)
+ *   t     = (0,0,-1)                             (level specific force, FRD)
+ *   axis  = a_hat x t / |a_hat x t|
+ *   angle = atan2(|a_hat x t|, a_hat . t)        (equivalent to acos(a_hat.t))
+ *   R     = I + sin(angle)*[axis]x + (1-cos(angle))*[axis]x^2  (Rodrigues)
+ *
+ * R is the minimal rotation taking the measured gravity direction to body Z,
+ * i.e. it fixes tilt only. Absolute yaw is unobservable from static gravity
+ * (spec 05 section 4.2 item 6) and stays the bench yaw convention: the
+ * minimal rotation adds no yaw beyond the tilt correction.
+ *
+ * The estimator's static alignment must never see the un-aligned samples, so
+ * the IMU fast task withholds every sample from estimator_push_imu() while
+ * this window is being measured. R is installed as the bench *base* install
+ * rotation; runtime_refresh_calibration() composes the measured level trim on
+ * top (trim * bench * base), so a CAL_* parameter refresh can never erase it.
+ * The same R is pushed into the magnetometer submission path so M2 hands M3
+ * the field in the same FRD frame as the IMU. That assumes the BMM350 axes
+ * are aligned with the IMU axes, which is NOT verified on this board: heading
+ * and MAG NIS must confirm it once aiding is enabled.
+ *
+ * Fail-closed: if the window is not stationary, |accel| is not g or too few
+ * samples arrive, identity is kept, a warning is logged, and the run behaves
+ * exactly as before this feature existed.
+ */
+#define BENCH_ALIGN_TARGET_SAMPLES 1000u       /* 1 s at the 1 kHz IMU rate */
+#define BENCH_ALIGN_MIN_DURATION_US 900000u
+#define BENCH_ALIGN_MAX_ATTEMPTS 3u
+#define BENCH_ALIGN_MIN_GRAVITY_MPS2 9.65f
+#define BENCH_ALIGN_MAX_GRAVITY_MPS2 9.95f
+#define BENCH_ALIGN_MAX_GYRO_RMS_RADPS 0.05f   /* 2.9 deg/s */
+#define BENCH_ALIGN_MAX_GYRO_VARIANCE 1.0e-4f  /* (rad/s)^2, estimator gate */
+#define BENCH_ALIGN_MAX_ACCEL_VARIANCE 1.0e-2f /* (m/s^2)^2, estimator gate */
+#define BENCH_ALIGN_RAD2DEG 57.29577951308232f
+
+/* Expected static field in Shenzhen: |B| ~ 45 uT, inclination ~30-40 deg down
+ * (BMM350 reports FRD, so +Z is down). Used only as a one-shot sanity tag. */
+#define BENCH_ALIGN_MAG_MIN_UT 25.0f
+#define BENCH_ALIGN_MAG_MAX_UT 65.0f
+#define BENCH_ALIGN_DIP_MIN_DEG 10.0f
+#define BENCH_ALIGN_DIP_MAX_DEG 70.0f
+
+static const float bench_align_identity[3][3] = {{1.0f, 0.0f, 0.0f},
+                                                 {0.0f, 1.0f, 0.0f},
+                                                 {0.0f, 0.0f, 1.0f}};
+/* Measured sensor -> body base rotation; identity until the window is accepted. */
+static float bench_rotation[3][3] = {{1.0f, 0.0f, 0.0f},
+                                     {0.0f, 1.0f, 0.0f},
+                                     {0.0f, 0.0f, 1.0f}};
+static bool bench_align_finished;
+static unsigned bench_align_attempts;
+static uint32_t bench_align_samples;
+static uint64_t bench_align_first_us;
+static double bench_align_sum[6];    /* gyro xyz, accel xyz */
+static double bench_align_sum_sq[6];
+#endif
 
 static float calibration_value(const char *name)
 {
@@ -91,6 +161,26 @@ static void runtime_refresh_calibration(void)
     else
         memcpy(trim, identity, sizeof(trim));
     rotation_multiply(trim, base_imu_rotation, rotation);
+#if defined(FLIGHT_BENCH_MOUNT_ALIGN)
+    {
+        /* The measured bench mounting rotation is the base of the M2 install
+         * rotation: the level trim is measured on already-aligned gravity, so
+         * it must be applied last:
+         *
+         *   accel_body = trim * R_bench * base * accel_sensor
+         *
+         * A CAL_* refresh re-reads bench_rotation and therefore can never
+         * overwrite it. */
+        float bench[3][3], bench_base[3][3], composed[3][3];
+
+        rt_enter_critical();
+        memcpy(bench, bench_rotation, sizeof(bench));
+        rt_exit_critical();
+        rotation_multiply(bench, base_imu_rotation, bench_base);
+        rotation_multiply(trim, bench_base, composed);
+        memcpy(rotation, composed, sizeof(rotation));
+    }
+#endif
 
     rt_enter_critical();
     memcpy(imu_config->gyro_bias_dps, gyro_bias, sizeof(gyro_bias));
@@ -102,6 +192,284 @@ static void runtime_refresh_calibration(void)
     sensor_mag_set_calibrated(calibration_flag("CAL_MAG_OK"));
     sensor_baro_set_reference(calibration_value("CAL_BARO_P0"));
 }
+
+#if defined(FLIGHT_BENCH_MOUNT_ALIGN)
+static void bench_align_reset_window(void)
+{
+    bench_align_samples = 0u;
+    bench_align_first_us = 0u;
+    memset(bench_align_sum, 0, sizeof(bench_align_sum));
+    memset(bench_align_sum_sq, 0, sizeof(bench_align_sum_sq));
+}
+
+static void bench_align_rotate(const float rotation[3][3], const float in[3],
+                               float out[3])
+{
+    for (unsigned row = 0; row < 3; ++row) {
+        out[row] = rotation[row][0] * in[0] + rotation[row][1] * in[1] +
+                   rotation[row][2] * in[2];
+    }
+}
+
+/* Minimal (Rodrigues) rotation that takes the measured gravity direction to
+ * body (0,0,-1). Returns false when the input is not a usable direction; the
+ * caller then keeps the identity rotation (fail-closed). */
+static bool bench_align_rotation_from_gravity(const float a_hat[3], float out[3][3])
+{
+    const float target[3] = {0.0f, 0.0f, -1.0f};
+    const float dot = a_hat[0] * target[0] + a_hat[1] * target[1] +
+                      a_hat[2] * target[2];
+    float axis[3] = {a_hat[1] * target[2] - a_hat[2] * target[1],
+                     a_hat[2] * target[0] - a_hat[0] * target[2],
+                     a_hat[0] * target[1] - a_hat[1] * target[0]};
+    const float sin_angle = sqrtf(axis[0] * axis[0] + axis[1] * axis[1] +
+                                  axis[2] * axis[2]);
+    float angle;
+
+    if (!isfinite(dot) || !isfinite(sin_angle)) {
+        return false;
+    }
+    if (sin_angle < 1.0e-6f) {
+        if (dot > 0.0f) {
+            /* Already level: the bench needs no tilt correction. */
+            memcpy(out, bench_align_identity, sizeof(bench_align_identity));
+            return true;
+        }
+        /* Exactly antiparallel (sensor Z up): any perpendicular axis gives the
+         * same 180 deg correction; pick +X deterministically. */
+        axis[0] = 1.0f;
+        axis[1] = 0.0f;
+        axis[2] = 0.0f;
+        angle = (float)3.14159265358979323846;
+    } else {
+        const float inverse = 1.0f / sin_angle;
+        axis[0] *= inverse;
+        axis[1] *= inverse;
+        axis[2] *= inverse;
+        /* atan2(|a x t|, a.t) is acos(a.t) without its precision loss near 0
+         * and pi. */
+        angle = atan2f(sin_angle, dot);
+    }
+    {
+        const float c = cosf(angle), s = sinf(angle), v = 1.0f - c;
+        const float x = axis[0], y = axis[1], z = axis[2];
+        float check[3];
+        float error_sq = 0.0f;
+
+        out[0][0] = c + x * x * v;
+        out[0][1] = x * y * v - z * s;
+        out[0][2] = x * z * v + y * s;
+        out[1][0] = y * x * v + z * s;
+        out[1][1] = c + y * y * v;
+        out[1][2] = y * z * v - x * s;
+        out[2][0] = z * x * v - y * s;
+        out[2][1] = z * y * v + x * s;
+        out[2][2] = c + z * z * v;
+        /* Self-check: the constructed rotation must reproduce the target. */
+        bench_align_rotate(out, a_hat, check);
+        for (unsigned axis_index = 0; axis_index < 3; ++axis_index) {
+            const float delta = check[axis_index] - target[axis_index];
+            error_sq += delta * delta;
+        }
+        if (!(error_sq <= 1.0e-6f)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void runtime_calibration_set_bench_rotation(const float rotation[3][3])
+{
+    if (rotation == NULL) {
+        return;
+    }
+    for (unsigned row = 0; row < 3; ++row) {
+        for (unsigned column = 0; column < 3; ++column) {
+            if (!isfinite(rotation[row][column])) {
+                return; /* keep identity rather than corrupt every IMU sample */
+            }
+        }
+    }
+    rt_enter_critical();
+    memcpy(bench_rotation, rotation, sizeof(bench_rotation));
+    rt_exit_critical();
+    /* Recompose the live IMU config immediately (trim * bench * base). */
+    runtime_refresh_calibration();
+}
+
+static void bench_align_finish_identity(unsigned attempts, uint32_t samples,
+                                        float gyro_rms, const float mean_accel[3],
+                                        float accel_norm)
+{
+    bench_align_finished = true;
+    bench_align_reset_window();
+    rt_kprintf("[BENCH_ALIGN] WARN: stationary window rejected (%u/%u attempts), "
+               "keeping identity install rotation (sensor axes assumed FRD): "
+               "n=%u gyro_rms=%.3f a=(%.3f,%.3f,%.3f) |a|=%.3f\n",
+               attempts, (unsigned)BENCH_ALIGN_MAX_ATTEMPTS, (unsigned)samples,
+               (double)gyro_rms, (double)mean_accel[0], (double)mean_accel[1],
+               (double)mean_accel[2], (double)accel_norm);
+}
+
+bool runtime_calibration_bench_align_feed(const ImuSample *sample)
+{
+    uint64_t sample_us;
+    float mean_accel[3];
+    float a_hat[3];
+    float accel_norm;
+    float gyro_rms;
+    double gyro_rms_sq = 0.0, accel_norm_sq = 0.0;
+    bool stationary = true;
+
+    if (sample == NULL || bench_align_finished) {
+        return false;
+    }
+    sample_us = sample->header.timestamp_sample_us;
+    if (sample_us == 0u) {
+        sample_us = runtime_now_us();
+    }
+    if (bench_align_samples != 0u && sample_us < bench_align_first_us) {
+        bench_align_reset_window(); /* time discontinuity: restart the window */
+    }
+    if (bench_align_samples == 0u) {
+        bench_align_first_us = sample_us;
+    }
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        const double gyro = (double)sample->gyro_frd_radps[axis];
+        const double accel = (double)sample->accel_frd_mps2[axis];
+
+        bench_align_sum[axis] += gyro;
+        bench_align_sum_sq[axis] += gyro * gyro;
+        bench_align_sum[3u + axis] += accel;
+        bench_align_sum_sq[3u + axis] += accel * accel;
+    }
+    ++bench_align_samples;
+    if (bench_align_samples < BENCH_ALIGN_TARGET_SAMPLES ||
+        sample_us - bench_align_first_us < (uint64_t)BENCH_ALIGN_MIN_DURATION_US) {
+        return true; /* still measuring: withhold the sample from the estimator */
+    }
+
+    {
+        const double count = (double)bench_align_samples;
+
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            const double gyro_mean = bench_align_sum[axis] / count;
+            const double accel_mean = bench_align_sum[3u + axis] / count;
+            const double gyro_variance =
+                bench_align_sum_sq[axis] / count - gyro_mean * gyro_mean;
+            const double accel_variance =
+                bench_align_sum_sq[3u + axis] / count - accel_mean * accel_mean;
+
+            mean_accel[axis] = (float)accel_mean;
+            gyro_rms_sq += gyro_mean * gyro_mean;
+            accel_norm_sq += accel_mean * accel_mean;
+            if (!(gyro_variance <= (double)BENCH_ALIGN_MAX_GYRO_VARIANCE) ||
+                !(accel_variance <= (double)BENCH_ALIGN_MAX_ACCEL_VARIANCE)) {
+                stationary = false;
+            }
+        }
+    }
+    gyro_rms = sqrtf((float)gyro_rms_sq);
+    accel_norm = sqrtf((float)accel_norm_sq);
+    if (!stationary || !(gyro_rms <= BENCH_ALIGN_MAX_GYRO_RMS_RADPS) ||
+        !(accel_norm >= BENCH_ALIGN_MIN_GRAVITY_MPS2) ||
+        !(accel_norm <= BENCH_ALIGN_MAX_GRAVITY_MPS2)) {
+        const uint32_t rejected_samples = bench_align_samples;
+
+        ++bench_align_attempts;
+        bench_align_reset_window();
+        rt_kprintf("[BENCH_ALIGN] WARN: window %u not stationary/valid "
+                   "(n=%u gyro_rms=%.3f a=(%.3f,%.3f,%.3f) |a|=%.3f), %s\n",
+                   bench_align_attempts, (unsigned)rejected_samples,
+                   (double)gyro_rms, (double)mean_accel[0], (double)mean_accel[1],
+                   (double)mean_accel[2], (double)accel_norm,
+                   bench_align_attempts < BENCH_ALIGN_MAX_ATTEMPTS ? "retrying"
+                                                                   : "giving up");
+        if (bench_align_attempts >= BENCH_ALIGN_MAX_ATTEMPTS) {
+            bench_align_finish_identity(bench_align_attempts, rejected_samples,
+                                        gyro_rms, mean_accel, accel_norm);
+        }
+        return bench_align_attempts < BENCH_ALIGN_MAX_ATTEMPTS;
+    }
+
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        a_hat[axis] = mean_accel[axis] / accel_norm;
+    }
+    {
+        float rotation[3][3];
+        float accel_body[3];
+        float mag_sensor[3] = {0.0f, 0.0f, 0.0f};
+        float mag_body[3] = {0.0f, 0.0f, 0.0f};
+        const bool have_mag = sensor_mag_latest_calibrated(mag_sensor);
+        const char *mag_check = "MAG_NONE";
+        float mag_norm = 0.0f;
+        float dip_deg = 0.0f;
+
+        if (!bench_align_rotation_from_gravity(a_hat, rotation)) {
+            ++bench_align_attempts;
+            bench_align_reset_window();
+            rt_kprintf("[BENCH_ALIGN] WARN: degenerate gravity direction, "
+                       "attempt %u/%u\n", bench_align_attempts,
+                       (unsigned)BENCH_ALIGN_MAX_ATTEMPTS);
+            if (bench_align_attempts >= BENCH_ALIGN_MAX_ATTEMPTS) {
+                bench_align_finish_identity(bench_align_attempts,
+                                            (uint32_t)BENCH_ALIGN_TARGET_SAMPLES,
+                                            gyro_rms, mean_accel, accel_norm);
+            }
+            return bench_align_attempts < BENCH_ALIGN_MAX_ATTEMPTS;
+        }
+        bench_align_rotate(rotation, mean_accel, accel_body);
+        /* Install before logging so the very next M2 sample is aligned. */
+        runtime_calibration_set_bench_rotation(rotation);
+        sensor_mag_set_install_rotation(rotation);
+        bench_align_finished = true;
+        if (have_mag) {
+            bench_align_rotate(rotation, mag_sensor, mag_body);
+            mag_norm = sqrtf(mag_body[0] * mag_body[0] +
+                             mag_body[1] * mag_body[1] +
+                             mag_body[2] * mag_body[2]);
+            dip_deg = atan2f(mag_body[2], hypotf(mag_body[0], mag_body[1])) *
+                      BENCH_ALIGN_RAD2DEG;
+            if (mag_norm >= BENCH_ALIGN_MAG_MIN_UT &&
+                mag_norm <= BENCH_ALIGN_MAG_MAX_UT &&
+                dip_deg >= BENCH_ALIGN_DIP_MIN_DEG &&
+                dip_deg <= BENCH_ALIGN_DIP_MAX_DEG) {
+                mag_check = "MAG_OK";
+            } else {
+                mag_check = "MAG_SUSPECT";
+            }
+        }
+        /* One-shot manual sanity line (must fit RT_CONSOLEBUF_SIZE-1 = 255
+         * bytes): raw mean accel, |a|, the 9 chosen R floats, the resulting
+         * body accel (expect ~(0,0,-9.8)), and the calibrated field in sensor
+         * axes and after the same R. */
+        rt_kprintf("[BENCH_ALIGN] a=(%.2f,%.2f,%.2f) |a|=%.2f n=%u "
+                   "R=[%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f] "
+                   "ab=(%.2f,%.2f,%.2f) "
+                   "mag=(%.1f,%.1f,%.1f)->(%.1f,%.1f,%.1f)uT |B|=%.1f dip=%.1f %s\n",
+                   (double)mean_accel[0], (double)mean_accel[1],
+                   (double)mean_accel[2], (double)accel_norm,
+                   (unsigned)bench_align_samples,
+                   (double)rotation[0][0], (double)rotation[0][1],
+                   (double)rotation[0][2], (double)rotation[1][0],
+                   (double)rotation[1][1], (double)rotation[1][2],
+                   (double)rotation[2][0], (double)rotation[2][1],
+                   (double)rotation[2][2],
+                   (double)accel_body[0], (double)accel_body[1],
+                   (double)accel_body[2], (double)mag_sensor[0],
+                   (double)mag_sensor[1], (double)mag_sensor[2],
+                   (double)mag_body[0], (double)mag_body[1], (double)mag_body[2],
+                   (double)mag_norm, (double)dip_deg, mag_check);
+        bench_align_reset_window();
+    }
+    /* The sample that completes the window was already decoded with the old
+     * (identity) install rotation, so it must still be withheld; every later
+     * sample is read with the measured rotation and is handed to the estimator
+     * normally. */
+    return true;
+}
+#endif /* FLIGHT_BENCH_MOUNT_ALIGN */
+
 
 static void calibration_complete(const SensorCalibrationStatus *status)
 {
@@ -181,6 +549,16 @@ Status runtime_calibration_init(sensor_imu_config_t *imu)
 
     imu_config = imu;
     memcpy(base_imu_rotation, imu->install_rotation, sizeof(base_imu_rotation));
+#if defined(FLIGHT_BENCH_MOUNT_ALIGN)
+    /* Every runtime start measures the mount rotation again: a previous run
+     * (or a stop/start cycle) must never leave a stale rotation installed. */
+    rt_enter_critical();
+    memcpy(bench_rotation, bench_align_identity, sizeof(bench_rotation));
+    rt_exit_critical();
+    bench_align_finished = false;
+    bench_align_attempts = 0u;
+    bench_align_reset_window();
+#endif
     parameter_store_set_value_hook(calibration_parameter_changed);
     sensor_calibration_service_init();
     sensor_calibration_service_set_complete(calibration_complete);

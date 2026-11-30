@@ -100,7 +100,15 @@ static void task_actuator_step(void)
     }
 }
 
+/* The bench closed-loop image runs the real guard receipt state machine at the
+ * frame cadence; its measured high-water mark passed the 70% headroom rule, so
+ * the acceptance image gets a larger stack. Product builds keep 2048 B. */
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+static uint8_t task_actuator_stack[2560] __attribute__((aligned(8)));
+#else
 static uint8_t task_actuator_stack[2048] __attribute__((aligned(8)));
+#endif
+
 
 static void task_actuator_entry(void *parameter)
 {

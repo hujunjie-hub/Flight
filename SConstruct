@@ -39,6 +39,25 @@ env = Environment(tools = ['mingw'],
     LINK = rtconfig.LINK, LINKFLAGS = rtconfig.LFLAGS)
 env.PrependENVPath('PATH', rtconfig.EXEC_PATH)
 
+# Bench acceptance image opt-ins. Each env var is independent and only the
+# explicit FLIGHT_BENCH_* variable defines its macro; a plain product build
+# defines none of them, so the compiled behaviour is unchanged. The defines
+# are appended to the global environment before PrepareBuilding() so every
+# SConscript group (FlightApplication, FlightManagement, Control, Guidance,
+# ActuatorOutput, FlightSensors, ...) sees them, matching how board/SConscript
+# adds STM32H723xx.
+if os.environ.get('FLIGHT_BENCH_CLOSED_LOOP') == '1':
+    # Real M4->M5->M6->M7 closed loop while DISARMED on the bench; the actuator
+    # device adapter is compiled as a dry-run stub that never drives DShot.
+    env.AppendUnique(CPPDEFINES=['FLIGHT_BENCH_CLOSED_LOOP',
+                                 'FLIGHT_BENCH_ACTUATOR_DRYRUN'])
+if os.environ.get('FLIGHT_BENCH_CPU_PROBE') == '1':
+    # Per-thread/per-ISR cycle accounting installed from main().
+    env.AppendUnique(CPPDEFINES=['FLIGHT_BENCH_CPU_PROBE'])
+if os.environ.get('FLIGHT_BENCH_MOUNT_ALIGN') == '1':
+    # Measured bench IMU/mag mounting rotation; identity when undefined.
+    env.AppendUnique(CPPDEFINES=['FLIGHT_BENCH_MOUNT_ALIGN'])
+
 if rtconfig.PLATFORM in ['iccarm']:
     env.Replace(CCCOM = ['$CC $CFLAGS $CPPFLAGS $_CPPDEFFLAGS $_CPPINCFLAGS -o $TARGET $SOURCES'])
     env.Replace(ARFLAGS = [''])

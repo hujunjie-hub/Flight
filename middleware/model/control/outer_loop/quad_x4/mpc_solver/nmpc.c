@@ -1,4 +1,26 @@
-/* Fixed-size nonlinear shooting for the cascaded QUAD_X4 controller. */
+/* Fixed-size nonlinear shooting for the cascaded QUAD_X4 controller.
+ *
+ * Deadline policy (2 ms wall budget measured from nmpc_plan() entry):
+ *  - The hard deadline is checked between horizon stages of every rollout,
+ *    between moves of every constraint pass, and before every sweep and
+ *    backtrack. A failed clock read or now >= deadline stops the solver and
+ *    returns STATUS_DEADLINE_MISSED, so a partial refinement can never be
+ *    mistaken for a certified plan.
+ *  - Once a feasible plan exists, refinement also stops when less than
+ *    refinement_reserve_us remains and the best feasible plan found so far is
+ *    returned (STATUS_OK) while still before the hard deadline. This bounds the
+ *    tail: the returned plan is certified, and the work after the last check is
+ *    one bounded burst - one rollout stage, one move constraint or one full
+ *    backward-gradient pass. The measured bound is reported by
+ *    flight_nmpc_deadline_stats.max_check_gap_us (the prologue before the first
+ *    check - validation, 20 reference samples, seed constraints - is included
+ *    in that measurement because it is fixed-size work).
+ *  - Refinement is deterministic: the clock only truncates the fixed
+ *    gradient/backtrack sequence, so identical inputs and identical clock
+ *    readings produce bit-identical plans. There is no allocation, no
+ *    randomness and no state carried between solves; the counters are evidence
+ *    only and never feed the plan.
+ */
 #include "nmpc.h"
 #include "attitude_rate_control/controller_internal.h"
 
@@ -39,6 +61,87 @@ static const float thrust_alpha = 0.020f / (0.020f + 0.040f);
 static const float direction_alpha = 0.020f / (0.020f + 0.060f);
 
 static NmpcWorkspace work;
+
+NmpcDeadlineStats flight_nmpc_deadline_stats;
+
+/* Per-solve deadline bookkeeping. Only the single NMPC owner touches it. */
+typedef struct {
+    uint64_t deadline_us;   /* absolute hard deadline; 0 = unbounded */
+    uint64_t start_us;      /* entry clock, valid when timing is set */
+    uint64_t last_check_us; /* previous fine-grained check, 0 = none yet */
+    int timing;             /* entry clock captured; time counters are live */
+    int stopped;            /* refinement truncated by the soft reserve */
+} DeadlineBudget;
+
+static DeadlineBudget budget;
+
+static void budget_begin(uint64_t deadline_us)
+{
+    memset(&budget, 0, sizeof(budget));
+    budget.deadline_us = deadline_us;
+    budget.timing = deadline_us != 0u && clock_now_us(&budget.start_us) == STATUS_OK;
+    if (budget.timing)
+        budget.last_check_us = budget.start_us;
+}
+
+/* Returns non-zero when the solver must stop: the hard deadline was reached, a
+ * clock read failed, or the soft reserve (when reserve_us is non-zero) is all
+ * that remains. Gaps between consecutive checks are the uninterruptible burst
+ * and are accumulated for the target-visible bound. */
+static int budget_expired(uint32_t reserve_us)
+{
+    uint64_t now;
+    if (!budget.deadline_us)
+        return 0;
+    ++flight_nmpc_deadline_stats.deadline_checks;
+    if (clock_now_us(&now) != STATUS_OK)
+        return 1;
+    if (budget.last_check_us && now >= budget.last_check_us) {
+        const uint64_t gap = now - budget.last_check_us;
+        if (gap > flight_nmpc_deadline_stats.max_check_gap_us)
+            flight_nmpc_deadline_stats.max_check_gap_us =
+                (uint32_t)(gap > UINT32_MAX ? UINT32_MAX : gap);
+    }
+    budget.last_check_us = now;
+    if (now >= budget.deadline_us)
+        return 1;
+    if (budget.deadline_us - now <= reserve_us) {
+        budget.stopped = 1;
+        return 1;
+    }
+    return 0;
+}
+
+/* Close one solve: wall time, histogram, deadline-stop and miss-streak
+ * accounting. Called from every return path after budget_begin(). */
+static Status finish_solve(Status status)
+{
+    NmpcDeadlineStats *stats = &flight_nmpc_deadline_stats;
+    if (budget.timing) {
+        uint64_t now;
+        if (clock_now_us(&now) == STATUS_OK && now >= budget.start_us) {
+            const uint64_t elapsed = now - budget.start_us;
+            const uint64_t bucket = elapsed / NMPC_TIME_BUCKET_US;
+            ++stats->solve_count;
+            stats->total_solve_us += elapsed;
+            if (elapsed > stats->max_solve_us)
+                stats->max_solve_us = (uint32_t)(elapsed > UINT32_MAX ? UINT32_MAX : elapsed);
+            ++stats->time_hist[bucket < NMPC_TIME_BUCKETS ? bucket : NMPC_TIME_BUCKETS - 1u];
+        }
+    }
+    if (budget.stopped)
+        ++stats->deadline_stops;
+    if (status == STATUS_DEADLINE_MISSED) {
+        ++stats->miss_count;
+        if (stats->miss_streak_current < UINT32_MAX)
+            ++stats->miss_streak_current;
+        if (stats->miss_streak_current > stats->miss_streak_max)
+            stats->miss_streak_max = stats->miss_streak_current;
+    } else {
+        stats->miss_streak_current = 0u;
+    }
+    return status;
+}
 
 static float norm_sq(const float v[3])
 {
@@ -106,11 +209,20 @@ static int constrain_move(const SolverLimits *limits, const float previous[3],
     return 1;
 }
 
+/* Constrain all moves. Each move is one uninterruptible burst; the deadline is
+ * re-checked between moves so a truncation can never be mistaken for a
+ * feasibility failure. */
 static int constrain_moves(const SolverLimits *limits, const float seed[3],
-                           float moves[MOVES][3])
+                           float moves[MOVES][3], uint32_t reserve_us, int *aborted)
 {
     const float *previous = seed;
+    *aborted = 0;
     for (unsigned k = 0; k < MOVES; ++k) {
+        if (budget_expired(reserve_us)) {
+            ++flight_nmpc_deadline_stats.constrain_aborts;
+            *aborted = 1;
+            return 0;
+        }
         if (!constrain_move(limits, previous, moves[k], step_s, moves[k]))
             return 0;
         previous = moves[k];
@@ -148,9 +260,11 @@ static float dot(const float a[3], const float b[3])
 
 static float rollout(const SolverLimits *limits, PredictedState state,
                      const float seed[3], const float moves[MOVES][3],
-                     float *max_violation, int record_gradient)
+                     float *max_violation, int record_gradient,
+                     uint32_t reserve_us, int *aborted)
 {
     float cost = 0.0f, violation = 0.0f;
+    *aborted = 0;
     for (unsigned k = 0; k < MOVES; ++k) {
         const float *previous = k ? moves[k - 1u] : seed;
         if (!thrust_direction(moves[k], work.command_direction[k], &work.command_thrust[k]))
@@ -163,6 +277,11 @@ static float rollout(const SolverLimits *limits, PredictedState state,
         }
     }
     for (unsigned k = 0; k < HORIZON; ++k) {
+        if (budget_expired(reserve_us)) {
+            ++flight_nmpc_deadline_stats.rollout_aborts;
+            *aborted = 1;
+            return INFINITY;
+        }
         const unsigned move = k < MOVES ? k : MOVES - 1u;
         const ProductMotionPoint *target = &work.points[k];
         const float *weights = k + 1u == HORIZON
@@ -209,7 +328,9 @@ static float rollout(const SolverLimits *limits, PredictedState state,
 }
 
 /* Pull the objective gradient back through the discrete prediction. For a
- * normalized vector the Jacobian is (I - n*n^T) divided by its prior norm. */
+ * normalized vector the Jacobian is (I - n*n^T) divided by its prior norm.
+ * This pass is a short fixed-size burst; the sweep loop checks the deadline
+ * immediately before it and a later rollout checks it again step by step. */
 static float backward_gradient(const SolverLimits *limits, const float seed[3])
 {
     float position_adj[3] = {0}, velocity_adj[3] = {0}, direction_adj[3] = {0};
@@ -287,13 +408,6 @@ static int limits_valid(const SolverLimits *limits)
     return 1;
 }
 
-static int deadline_approaching(uint64_t deadline_us, uint64_t reserve_us)
-{
-    uint64_t now;
-    return deadline_us && (clock_now_us(&now) != STATUS_OK ||
-                           now >= deadline_us || deadline_us - now <= reserve_us);
-}
-
 Status nmpc_plan(const ControllerInput *input, const ProductControllerConfigPayload *config,
                  const float seed[3], uint64_t deadline_us, NmpcResult *out)
 {
@@ -316,17 +430,21 @@ Status nmpc_plan(const ControllerInput *input, const ProductControllerConfigPayl
         envelope->max_total_thrust_n / config->mass_kg, tangent * tangent};
     if (!limits_valid(&limits))
         return STATUS_MODEL_OUT_OF_DOMAIN;
+    /* The wall budget covers the reference preload as well: the first check
+     * after it measures the fixed prologue as the initial uninterruptible
+     * burst. Deadline 0 keeps the unbounded (host regression) behaviour. */
+    budget_begin(deadline_us);
     const uint64_t time = input->control_time_us +
         (uint64_t)(config->actuation_preview_delay_s * 1000000.0f);
     ProductMotionPoint point;
     Status status = control_sample_reference(input->reference, time, &point);
     if (status != STATUS_OK)
-        return status;
+        return finish_solve(status);
     memcpy(work.feedforward[0], point.acceleration_ned_mps2, sizeof(work.feedforward[0]));
     for (unsigned i = 0; i < HORIZON; ++i) {
         status = control_sample_reference(input->reference, time + (i + 1u) * NMPC_PERIOD_US, &work.points[i]);
         if (status != STATUS_OK)
-            return status;
+            return finish_solve(status);
         if (i + 1u < MOVES)
             memcpy(work.feedforward[i + 1u], work.points[i].acceleration_ned_mps2,
                    sizeof(work.feedforward[0]));
@@ -336,7 +454,7 @@ Status nmpc_plan(const ControllerInput *input, const ProductControllerConfigPayl
                     bounds->state_min[axis], bounds->state_max[axis]) > constraint_tolerance ||
                 interval_violation(work.points[i].velocity_ned_mps[axis],
                     bounds->state_min[3u + axis], bounds->state_max[3u + axis]) > constraint_tolerance)
-                return STATUS_OUT_OF_RANGE;
+                return finish_solve(STATUS_OUT_OF_RANGE);
         }
     }
     PredictedState initial;
@@ -345,38 +463,51 @@ Status nmpc_plan(const ControllerInput *input, const ProductControllerConfigPayl
     const float *measured = (navigation->valid_mask & NAV_VALID_ACCELERATION)
         ? navigation->acceleration_ned_mps2 : seed;
     if (!thrust_direction(measured, initial.direction, &initial.thrust))
-        return STATUS_MODEL_OUT_OF_DOMAIN;
+        return finish_solve(STATUS_MODEL_OUT_OF_DOMAIN);
     memcpy(work.best, work.feedforward, sizeof(work.best));
-    if (!constrain_moves(&limits, seed, work.best))
-        return STATUS_OUT_OF_RANGE;
+    /* Seed the search unconditionally (reserve 0 = hard deadline only). The
+     * first certified rollout is what lets a later soft stop return a plan. */
+    int aborted = 0;
+    if (!constrain_moves(&limits, seed, work.best, 0u, &aborted))
+        return finish_solve(aborted ? STATUS_DEADLINE_MISSED : STATUS_OUT_OF_RANGE);
     float best_violation = 0.0f;
-    float best_cost = rollout(&limits, initial, seed, work.best, &best_violation, 1);
+    float best_cost = rollout(&limits, initial, seed, work.best, &best_violation, 1, 0u, &aborted);
+    if (aborted)
+        return finish_solve(STATUS_DEADLINE_MISSED);
     if (!isfinite(best_cost))
-        return STATUS_NUMERIC_ERROR;
+        return finish_solve(STATUS_NUMERIC_ERROR);
 
     out->step_norm = 0.0f;
     for (unsigned sweep = 0; sweep < SWEEPS; ++sweep) {
-        if (deadline_approaching(deadline_us,
-                best_violation <= constraint_tolerance ? refinement_reserve_us : 0u))
+        const uint32_t reserve = best_violation <= constraint_tolerance
+            ? (uint32_t)refinement_reserve_us : 0u;
+        if (budget_expired(reserve))
             break;
         const float max_gradient = backward_gradient(&limits, seed);
         if (!isfinite(max_gradient))
-            return STATUS_NUMERIC_ERROR;
+            return finish_solve(STATUS_NUMERIC_ERROR);
         if (max_gradient < 0.0001f)
             break;
         float scale = 0.45f / fmaxf(1.0f, max_gradient);
         int improved = 0;
         for (unsigned attempt = 0; attempt < BACKTRACKS; ++attempt, scale *= 0.5f) {
-            if (deadline_approaching(deadline_us,
-                    best_violation <= constraint_tolerance ? refinement_reserve_us : 0u))
+            if (budget_expired(reserve))
                 break;
             for (unsigned k = 0; k < MOVES; ++k)
                 for (unsigned axis = 0; axis < 3; ++axis)
                     work.trial[k][axis] = work.best[k][axis] - scale * work.gradient[k][axis];
-            if (!constrain_moves(&limits, seed, work.trial))
+            int constrain_aborted = 0;
+            if (!constrain_moves(&limits, seed, work.trial, reserve, &constrain_aborted)) {
+                if (constrain_aborted)
+                    break;
                 continue;
+            }
             float trial_violation = 0.0f;
-            const float cost = rollout(&limits, initial, seed, work.trial, &trial_violation, 0);
+            int rollout_aborted = 0;
+            const float cost = rollout(&limits, initial, seed, work.trial, &trial_violation, 0,
+                                       reserve, &rollout_aborted);
+            if (rollout_aborted)
+                break;
             const int trial_feasible = trial_violation <= constraint_tolerance;
             const int best_feasible = best_violation <= constraint_tolerance;
             if (isfinite(cost) && (trial_feasible == best_feasible ? cost < best_cost : trial_feasible)) {
@@ -388,18 +519,23 @@ Status nmpc_plan(const ControllerInput *input, const ProductControllerConfigPayl
                 break;
             }
         }
-        if (!improved || deadline_approaching(deadline_us,
-                best_violation <= constraint_tolerance ? refinement_reserve_us : 0u))
+        if (!improved || budget_expired(reserve))
             break;
-        if (sweep + 1u < SWEEPS)
-            best_cost = rollout(&limits, initial, seed, work.best, &best_violation, 1);
+        if (sweep + 1u < SWEEPS) {
+            int record_aborted = 0;
+            const float recorded = rollout(&limits, initial, seed, work.best, &best_violation, 1,
+                                           reserve, &record_aborted);
+            if (record_aborted)
+                break;
+            best_cost = recorded;
+        }
     }
-    if (deadline_approaching(deadline_us, 0u))
-        return STATUS_DEADLINE_MISSED;
+    if (budget_expired(0u))
+        return finish_solve(STATUS_DEADLINE_MISSED);
     out->constraint_violation = best_violation;
     out->cost = best_cost;
     if (best_violation > constraint_tolerance)
-        return STATUS_OUT_OF_RANGE;
+        return finish_solve(STATUS_OUT_OF_RANGE);
     memcpy(out->acceleration, work.best[0], sizeof(out->acceleration));
-    return STATUS_OK;
+    return finish_solve(STATUS_OK);
 }

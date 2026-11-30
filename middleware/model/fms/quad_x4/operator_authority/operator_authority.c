@@ -54,6 +54,14 @@ static uint8_t fms_mode_legal(const FmsEngine *e, uint8_t mode, uint8_t internal
     return 0u;
   }
   if (e->flight.arm_state == ARM_STATE_DISARMED) {
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+    /* Bench closed loop: the real M4->M5->M6->M7 chain must execute while the
+     * airframe stays DISARMED, so pilot modes are legal in this test image.
+     * Automatic modes still require the armed lifecycle. */
+    if (e->bench_closed_loop != 0u && fms_mode_is_pilot(mode)) {
+      return 1u;
+    }
+#endif
     return (uint8_t)(mode == FLIGHT_MODE_NONE);
   }
   if (mode == FLIGHT_MODE_NONE) {
@@ -115,6 +123,38 @@ void fms_authority_update(FmsEngine *e, const FmsInputs *in)
   }
 
   if (e->flight.arm_state != ARM_STATE_ARMED) {
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+    /* Bench closed loop: a fresh authenticated operator input may latch pilot
+     * authority while the airframe stays DISARMED so M5 receives the real
+     * authorized stick/mode input. The same takeover gates as the armed path
+     * apply (fresh RC, no terminal/critical-energy latch, capability-ready
+     * pilot mode). Disabling the bench flag restores the product early return. */
+    if (e->bench_closed_loop != 0u) {
+      uint8_t latched = 0u;
+      if (edge != 0u && !e->flight.critical_energy_latched &&
+          !e->flight.terminal_latched && in->rc_fresh != 0u && in->op_ok != 0u &&
+          fms_mode_is_pilot(pilot_mode) &&
+          fms_capable_for_mode(e, in, pilot_mode, 1u)) {
+        e->authority.latched = 1u;
+        e->authority.pilot_since_us = in->now_us;
+        fms_authority_set(e, AUTHORITY_PILOT, 1u, 0u);
+        fms_mission_on_pilot_takeover(e);
+        fms_permit_revoke(e, 11u);
+        (void)fms_mode_transition(e, pilot_mode, in, 1u);
+        latched = 1u;
+      }
+      if (in->rc_fresh == 0u && e->authority.owner == AUTHORITY_PILOT) {
+        /* Pilot input is not authoritative without a fresh authenticated link. */
+        fms_authority_set(e, AUTHORITY_NONE, 0u, 0u);
+      }
+      if (latched == 0u && e->authority.owner != AUTHORITY_PILOT) {
+        /* Keep the explicit takeover edge pending while the navigation
+         * capability gate is still converging: consuming it now would lose the
+         * only takeover request before nav_ready_mask admits POS_HOLD. */
+        bits &= ~PRODUCT_MODE_TAKEOVER_EDGE;
+      }
+    }
+#endif
     e->authority.last_mode_bits = bits;
     e->authority.mapped_mode_pending = 0u;
     return;

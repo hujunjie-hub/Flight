@@ -2,6 +2,11 @@
 #include "contract_checks/algorithm_checks.h"
 #include <string.h>
 
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+/* Acceptance probe: guard state and permit/demand evidence, read over SWD. */
+volatile int32_t flight_bench_guard_probe[8];
+#endif
+
 static struct {
   ProductActuatorConfig config;
   ActuationPermit permit;
@@ -180,9 +185,12 @@ Status actuator_init(const ProductActuatorConfig *c) {
   inhibit(); memset(&a,0,sizeof(a)); memset(&gs,0,sizeof(gs));
   if (clock_read(&a.clock)) return STATUS_NOT_READY;
   /* Registry: H723 supports only BENCH_INHIBIT. SIM_CONTROLLED_STOP is built
-   * solely into tests, never selectable by a runtime command on the board. */
+   * solely into tests, never selectable by a runtime command on the board.
+   * The bench acceptance image (FLIGHT_BENCH_CLOSED_LOOP) is the one exception:
+   * its actuator device adapter is a dry-run stub that never drives DShot, so
+   * policy 2 is admitted there to run the real guard/receipt state machine. */
   if (c->payload.output_policy_id!=1u
-#ifdef FLIGHT_HOST_TEST
+#if defined(FLIGHT_HOST_TEST) || defined(FLIGHT_BENCH_CLOSED_LOOP)
       && c->payload.output_policy_id!=2u
 #endif
      ) return STATUS_UNSUPPORTED;
@@ -521,6 +529,16 @@ Status actuator_poll(uint64_t now,ActuatorStatus *s) {
     if(!bound(&p,now) || (a.has_demand && !demand_valid(&a.latest,&p,now)))
       (void)safe(STATUS_STALE_DATA,ACTUATOR_GUARD_SAFE_ACTION);
   }
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+  flight_bench_guard_probe[0]=(int32_t)a.state;
+  flight_bench_guard_probe[1]=(int32_t)gs.latched;
+  flight_bench_guard_probe[2]=(int32_t)a.permit.permit_epoch;
+  flight_bench_guard_probe[3]=(int32_t)a.permit.permit_flags;
+  flight_bench_guard_probe[4]=(int32_t)a.has_demand;
+  flight_bench_guard_probe[5]=(int32_t)a.receipt.applied_control_sequence;
+  flight_bench_guard_probe[6]=(int32_t)a.health.last_error_code;
+  flight_bench_guard_probe[7]=(int32_t)a.faults;
+#endif
   /* ESC_FEEDBACK_CAPABILITY=NONE: both feedback validity masks stay zero. */
   return STATUS_OK;
 }

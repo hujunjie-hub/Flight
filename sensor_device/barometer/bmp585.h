@@ -43,6 +43,12 @@ struct barometer_stats
     uint32_t errors;
     uint32_t drdy_captures; /* samples stamped with a captured DRDY edge */
     uint32_t drdy_missed;   /* additional DRDY edges not consumed by a read */
+    /* Always-compiled attribution accounting (production-visible through
+     * BAROMETER_CTRL_GET_STATS): bracketed = DRDY edge bounded but not latched;
+     * no_capture = neither captured nor bracketed, refused by the sensor layer
+     * in production because the read-completion time is unbounded. */
+    uint32_t drdy_bracketed;
+    uint32_t no_capture;
 };
 #endif
 

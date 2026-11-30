@@ -13,6 +13,7 @@
 
 #include <finsh.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,6 +24,25 @@
 #endif
 #endif
 
+/* Always-compiled M3 loss counters (defined in kf_gins_ins.cpp, task-11).
+ * They are plain globals so the same values are readable over SWD in a
+ * product image; this console prints them with stable labels. Per-kind closure:
+ * admitted = committed + discarded + pending. */
+extern volatile uint32_t g_m3_admitted;
+extern volatile uint32_t g_m3_committed;
+extern volatile uint32_t g_m3_discard_gnss_pos;
+extern volatile uint32_t g_m3_discard_gnss_vel;
+extern volatile uint32_t g_m3_discard_baro;
+extern volatile uint32_t g_m3_discard_mag;
+extern volatile uint32_t g_m3_retry_exhausted;
+extern volatile uint32_t g_m3_replay_deadline;
+extern volatile uint32_t g_m3_replay_numeric;
+extern volatile uint32_t g_m3_commit_stale;
+extern volatile uint32_t g_m3_span_rejects;
+/* Always-compiled NIS diagnostics (defined in kf_gins_ins.cpp): total
+ * rejections, split horizontal/vertical rejections and accepted updates. */
+extern void ins_model_get_nis_counts(unsigned out[8]);
+
 static void flight_status(void) {
   RuntimeStats s; runtime_get_stats(&s);
   rt_kprintf("runtime=%u provisional=%u imu=%u reject=%u nav=%u ctl=%u reject=%u plan=%u mpc=%u\n",
@@ -30,6 +50,21 @@ static void flight_status(void) {
       s.control_updates,s.control_rejected,s.planning_updates,s.mpc_updates);
   rt_kprintf("status nav=%d ctl=%d plan=%d queue_overrun=%u M7=%u (output inhibited)\n",
       s.navigation_status,s.control_status,s.planning_status,s.queue_overruns,(unsigned)actuator_guard_state());
+  /* M3 admitted-record loss accounting (always compiled, not probe-gated). */
+  rt_kprintf("loss m3 admitted=%u committed=%u discarded pos=%u vel=%u baro=%u mag=%u\n",
+      (unsigned)g_m3_admitted, (unsigned)g_m3_committed,
+      (unsigned)g_m3_discard_gnss_pos, (unsigned)g_m3_discard_gnss_vel,
+      (unsigned)g_m3_discard_baro, (unsigned)g_m3_discard_mag);
+  rt_kprintf("loss m3 retry_exhausted=%u deadline=%u numeric=%u stale=%u span=%u\n",
+      (unsigned)g_m3_retry_exhausted, (unsigned)g_m3_replay_deadline,
+      (unsigned)g_m3_replay_numeric, (unsigned)g_m3_commit_stale,
+      (unsigned)g_m3_span_rejects);
+  {
+    unsigned nis[8];
+    ins_model_get_nis_counts(nis);
+    rt_kprintf("nis reject=%u pos_h=%u pos_v=%u vel_h=%u vel_v=%u pos_ok=%u vel_ok=%u baro_ok=%u\n",
+        nis[0], nis[1], nis[2], nis[3], nis[4], nis[5], nis[6], nis[7]);
+  }
 }
 MSH_CMD_EXPORT(flight_status, Flight pipeline diagnostics);
 

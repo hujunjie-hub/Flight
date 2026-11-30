@@ -12,19 +12,31 @@
 
 /* Slow sensors are native RT-Thread devices. The capture tick is converted by
  * the Time Service; polling time is never presented as a measurement epoch. */
-static struct slow_sensor_stats
+/* Slow-sensor production counters. Deliberately non-static: the symbol is
+ * readable over SWD in a product image (no FLIGHT_M3_COST_PROBE build needed)
+ * and the `sensors` MSH command prints the same values with stable labels. */
+struct slow_sensor_stats
 {
     uint32_t baro;
     uint32_t mag;
     uint32_t baro_rejected;
     uint32_t mag_rejected;
-    uint32_t untrusted_time;
+    uint32_t untrusted_time;   /* baro conversions refused: no bounded capture */
     uint32_t baro_submitted;
     uint32_t mag_submitted;
+    uint32_t baro_bracketed;   /* baro admitted with a bracketed (not latched) edge */
+    uint32_t mag_withheld;     /* mag conversions withheld: calibration invalid */
     float pressure_pa;
     float altitude_m;
     float mag_ut[3];
 } slow;
+
+/* Always-compiled M3 push counters (defined in kf_gins_ins.cpp): the
+ * difference between the M2 submission counters and these is the M2 aiding
+ * decimation skip count, so the production image can show the rate limit
+ * without the probe-gated task_sensor counters. */
+extern volatile uint32_t g_m3_push_baro;
+extern volatile uint32_t g_m3_push_mag;
 
 static sensor_context_t baro_context;
 static const double baro_navigation_reference_pa = 101325.0;
@@ -73,6 +85,40 @@ void sensor_mag_set_calibration(const float offset_ut[3], const float scale[3])
     }
     rt_exit_critical();
 }
+
+#if defined(FLIGHT_BENCH_MOUNT_ALIGN)
+/* Bench-only measured sensor->body mounting rotation (env
+ * FLIGHT_BENCH_MOUNT_ALIGN=1; see work/audit-closedloop/mount-align.md).
+ * Identity until the IMU fast task has measured it from gravity; applied to
+ * the calibrated field just before it becomes a MAG observation so M3 sees the
+ * same FRD frame as the IMU. The hard/soft-iron calibration feed and the
+ * `sensors` diagnostics deliberately stay in native sensor axes.
+ * RISK: this assumes the BMM350 chip axes agree with the IMU axes; that is not
+ * verified on this board and must be checked through heading/MAG NIS. */
+static float mag_install_rotation[3][3] = {{1.0f, 0.0f, 0.0f},
+                                           {0.0f, 1.0f, 0.0f},
+                                           {0.0f, 0.0f, 1.0f}};
+
+void sensor_mag_set_install_rotation(const float rotation[3][3])
+{
+    if (!rotation)
+        return;
+    rt_enter_critical();
+    memcpy(mag_install_rotation, rotation, sizeof(mag_install_rotation));
+    rt_exit_critical();
+}
+
+bool sensor_mag_latest_calibrated(float field_ut[3])
+{
+    if (!field_ut)
+        return false;
+    rt_enter_critical();
+    const bool have_field = slow.mag != 0u;
+    memcpy(field_ut, slow.mag_ut, sizeof(slow.mag_ut));
+    rt_exit_critical();
+    return have_field;
+}
+#endif
 
 static rt_device_t open_slow_sensor(const char *name, uint64_t now, uint64_t *retry_at)
 {
@@ -237,6 +283,8 @@ void sensor_baro_poll(uint64_t now, SensorMeasurementSink submit_measurement)
             else
             {
                 slow.baro_submitted++;
+                if (drdy_bracketed)
+                    slow.baro_bracketed++;
 #if defined(FLIGHT_M3_COST_PROBE)
                 if (drdy_bracketed)
                     ++slow_probe[0];
@@ -285,6 +333,29 @@ void sensor_mag_poll(uint64_t now, SensorMeasurementSink submit_measurement)
             rt_exit_critical();
             (void)clock_now_us(&now);
             sensor_calibration_feed_mag(calibrated, now);
+            /* Submission frame: the bench image applies the measured
+             * sensor->body mounting rotation so M3 receives the magnetometer in
+             * the same FRD frame as the IMU (see work/audit-closedloop/
+             * mount-align.md). The calibration feed above and the `sensors`
+             * diagnostics stay in native sensor axes. */
+            float field_ut[3];
+#if defined(FLIGHT_BENCH_MOUNT_ALIGN)
+            {
+                float rotation[3][3];
+
+                rt_enter_critical();
+                memcpy(rotation, mag_install_rotation, sizeof(rotation));
+                rt_exit_critical();
+                for (unsigned row = 0; row < 3; ++row)
+                {
+                    field_ut[row] = rotation[row][0] * calibrated[0] +
+                                    rotation[row][1] * calibrated[1] +
+                                    rotation[row][2] * calibrated[2];
+                }
+            }
+#else
+            memcpy(field_ut, calibrated, sizeof(field_ut));
+#endif
             /* Submit the calibrated field as a standard MAG observation so M3
              * can derive a tilt-compensated heading.  Only when the stored
              * calibration is valid: an uncalibrated field would bias heading. */
@@ -338,8 +409,7 @@ void sensor_mag_poll(uint64_t now, SensorMeasurementSink submit_measurement)
                 }
 #endif
                 if (have_time) {
-                    mag_context.boot_id = clock.boot_id;
-                    mag_context.time_epoch = clock.time_epoch;
+                    mag_context.boot_id = clock.boot_id;                    mag_context.time_epoch = clock.time_epoch;
                     mag_context.profile_id = PRODUCT_PROFILE_ID;
                     mag_context.sensor_instance_id = 2u;
                     memset(&mag_measurement, 0, sizeof(mag_measurement));
@@ -350,7 +420,7 @@ void sensor_mag_poll(uint64_t now, SensorMeasurementSink submit_measurement)
                     const float variance_ut2[3] = {sigma_ut * sigma_ut,
                                                    sigma_ut * sigma_ut,
                                                    sigma_ut * sigma_ut};
-                    if (sensor_mag_build_sample(&mag_context, calibrated, variance_ut2,
+                    if (sensor_mag_build_sample(&mag_context, field_ut, variance_ut2,
                                                 1u, mag_calibrated, sample_time_us, clock.monotonic_us,
                                                 &mag_measurement.payload.mag) == SENSOR_OK) {
                         mag_measurement.payload.mag.header.timestamp_quality = timestamp_quality;
@@ -372,13 +442,34 @@ void sensor_mag_poll(uint64_t now, SensorMeasurementSink submit_measurement)
                         }
                     }
                 }
+                else
+                {
+                    /* Every mag refusal path increments the production-visible
+                     * rejected counter (the probe histogram stays a detail
+                     * breakdown): missing/unmappable capture time here, build
+                     * or submission failures below. */
+                    rt_enter_critical();
+                    ++slow.mag_rejected;
+                    rt_exit_critical();
+                }
+            }
+            else if (!mag_calibrated)
+            {
+                /* The uncalibrated field is withheld from M3 on purpose (a
+                 * heading built from it would bias the filter); count it so a
+                 * production image can prove the samples were not lost
+                 * silently. */
+                rt_enter_critical();
+                ++slow.mag_withheld;
+                rt_exit_critical();
             }
         }
         else
         {
             slow.mag_rejected++;
         }
-        /* No verified installation rotation yet: diagnostics stay in sensor axes. */
+        /* Diagnostics stay in sensor axes; the bench-only install rotation is
+         * applied only to the submitted observation (see above). */
     }
 }
 
@@ -386,13 +477,51 @@ static void sensors(void)
 {
     rt_enter_critical();
     const struct slow_sensor_stats snapshot = slow;
+#if defined(FLIGHT_BENCH_MOUNT_ALIGN)
+    float rotation[3][3];
+    memcpy(rotation, mag_install_rotation, sizeof(rotation));
+#endif
     rt_exit_critical();
     rt_kprintf("baro=%u mag=%u rejected=%u untrusted_sample_time=%u submitted=%u\n",
                snapshot.baro, snapshot.mag, snapshot.baro_rejected + snapshot.mag_rejected,
                snapshot.untrusted_time, snapshot.baro_submitted);
+    /* Production-visible slow-sensor loss accounting (always compiled). The
+     * aiding decimation skips are the conversions the M2 admission rate limit
+     * (30 ms) kept out of M3: submitted - M3 pushes. */
+    rt_kprintf("m2 baro_submitted=%u baro_bracketed=%u baro_no_capture=%u mag_submitted=%u mag_withheld=%u\n",
+               snapshot.baro_submitted, snapshot.baro_bracketed, snapshot.untrusted_time,
+               snapshot.mag_submitted, snapshot.mag_withheld);
+    {
+        rt_device_t baro_dev = rt_device_find(BAROMETER_DEVICE_NAME);
+        struct barometer_stats baro_stats;
+        if (baro_dev &&
+            rt_device_control(baro_dev, BAROMETER_CTRL_GET_STATS, &baro_stats) == RT_EOK)
+        {
+            rt_kprintf("bmp585 samples=%u errors=%u captured=%u bracketed=%u no_capture=%u drdy_missed=%u\n",
+                       baro_stats.samples, baro_stats.errors, baro_stats.drdy_captures,
+                       baro_stats.drdy_bracketed, baro_stats.no_capture, baro_stats.drdy_missed);
+        }
+        else
+        {
+            rt_kprintf("bmp585 stats unavailable\n");
+        }
+    }
+    rt_kprintf("m2 aiding_skips baro=%u mag=%u (submitted - m3 pushes)\n",
+               snapshot.baro_submitted > g_m3_push_baro ?
+                   snapshot.baro_submitted - g_m3_push_baro : 0u,
+               snapshot.mag_submitted > g_m3_push_mag ?
+                   snapshot.mag_submitted - g_m3_push_mag : 0u);
     rt_kprintf("pressure=%d Pa altitude=%d cm mag_sensor=(%d,%d,%d) nT\n",
                (int)snapshot.pressure_pa, (int)(snapshot.altitude_m * 100),
                (int)(snapshot.mag_ut[0] * 1000), (int)(snapshot.mag_ut[1] * 1000),
                (int)(snapshot.mag_ut[2] * 1000));
+#if defined(FLIGHT_BENCH_MOUNT_ALIGN)
+    /* The submitted field is R * mag_sensor; print R so the board log can be
+     * sanity-checked against the one-shot [BENCH_ALIGN] line. */
+    rt_kprintf("mag_install_R=(%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f)\n",
+               (double)rotation[0][0], (double)rotation[0][1], (double)rotation[0][2],
+               (double)rotation[1][0], (double)rotation[1][1], (double)rotation[1][2],
+               (double)rotation[2][0], (double)rotation[2][1], (double)rotation[2][2]);
+#endif
 }
 MSH_CMD_EXPORT(sensors, Flight slow sensor diagnostics and timing rejections);

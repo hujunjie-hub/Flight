@@ -345,3 +345,14 @@ Status fms_model_stop(void)
   g_geo_configured = 0u;
   return STATUS_OK;
 }
+
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+/* Bench acceptance only: arm the disarmed control-loop test path. The flag is
+ * re-asserted by the fixture every mission cycle because a boot/clock-epoch
+ * re-initialisation clears the engine; disabling it restores the product
+ * behaviour (DISARMED never receives authority or a permit). */
+void fms_model_bench_closed_loop(uint8_t enable)
+{
+  g_fms.bench_closed_loop = (enable != 0u) ? 1u : 0u;
+}
+#endif

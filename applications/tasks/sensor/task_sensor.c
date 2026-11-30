@@ -354,7 +354,20 @@ static void task_sensor_step(void) {
     if(decoded) {
       runtime_stats.last_imu_us=sample.header.timestamp_sample_us;
       task_sensor_metrics_imu(&sample);
+#if defined(FLIGHT_BENCH_MOUNT_ALIGN)
+      /* Bench-only measured mounting alignment: while the ~1 s stationary
+       * gravity window is still being collected the estimator must not see the
+       * un-aligned samples, otherwise its static alignment initialises with
+       * the inverted attitude (roll ~ -175 deg) before the rotation exists.
+       * The hook installs the measured base rotation and returns false forever
+       * after the window is accepted or fail-closed rejected. */
+      if(runtime_calibration_bench_align_feed(&sample))
+        r=STATUS_NOT_READY;
+      else
+        r=estimator_push_imu(&sample);
+#else
       r=estimator_push_imu(&sample);
+#endif
     }
     /* Physical transport evidence never promotes a quarantined source. */
     if(si_state(&integrity,1)==SI_SOURCE_OK || si_state(&integrity,1)==SI_SOURCE_SUSPECT)

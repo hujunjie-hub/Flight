@@ -34,7 +34,58 @@ extern volatile uint32_t SystemCoreClock;
 }
 #endif
 
+/* ------------------------------------------------------------------------- */
+/* Production loss observability (always compiled, NOT probe-gated)          */
+/* ------------------------------------------------------------------------- */
+/*
+ * Lightweight counters for the avoidable-loss paths of the M3 journal/replay
+ * pipeline. They are plain volatile globals so that
+ *   (a) a debugger can read them over SWD without pausing the estimator, and
+ *   (b) the MSH `flight_status` command can print them with stable labels.
+ *
+ * 11 x u32 = 44 B loss counters, plus 2 x u32 = 8 B push counters (52 B).
+ * Per-kind closure: admitted = committed + discarded +
+ * pending; the pending count is derivable from the journal, the counters make
+ * a discrepancy visible in a production image. 'discarded' counts records a
+ * failed replay job removed before the filter could use them (the only true
+ * admitted-data loss path left). NIS-gated innovations are NOT data loss and
+ * are counted separately by QuadDiagnostics.
+ */
+extern "C" {
+volatile std::uint32_t g_m3_admitted;         /* observation records admitted to the journal */
+volatile std::uint32_t g_m3_committed;        /* records retired by a successful commit */
+volatile std::uint32_t g_m3_discard_gnss_pos; /* admitted GNSS position records dropped */
+volatile std::uint32_t g_m3_discard_gnss_vel; /* admitted GNSS velocity records dropped */
+volatile std::uint32_t g_m3_discard_baro;     /* admitted baro records dropped */
+volatile std::uint32_t g_m3_discard_mag;      /* admitted mag records dropped */
+volatile std::uint32_t g_m3_retry_exhausted;  /* bounded replay retries used up before a drop */
+volatile std::uint32_t g_m3_replay_deadline;  /* replay job missed its deadline */
+volatile std::uint32_t g_m3_replay_numeric;   /* replay aborted on a numeric failure */
+volatile std::uint32_t g_m3_commit_stale;     /* candidate could not be committed (stale) */
+volatile std::uint32_t g_m3_span_rejects;     /* admission refused: replay span bound */
+/* Pushes that reached M3 from M2 (post-decimation); with the M2 submission
+ * counters in sensor_baro_mag.c this exposes the M2 decimation skips without
+ * touching the sensor task. */
+volatile std::uint32_t g_m3_push_baro;
+volatile std::uint32_t g_m3_push_mag;
+}
+
 namespace {
+/* Per-kind production discard counter (ObservationKind 1..4 = GNSS position,
+ * GNSS velocity, baro, mag). */
+volatile std::uint32_t &discard_counter(unsigned kind) {
+  switch (kind) {
+  case 1u:
+    return g_m3_discard_gnss_pos;
+  case 2u:
+    return g_m3_discard_gnss_vel;
+  case 3u:
+    return g_m3_discard_baro;
+  default:
+    return g_m3_discard_mag;
+  }
+}
+
 bool finite_nav_state(const NavStateCore &state) {
   return finite_array(state.position_ned_m, 3) &&
          finite_array(state.velocity_ned_mps, 3) &&
@@ -1492,6 +1543,14 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
 #endif
     return STATUS_INVALID_ARGUMENT;
   }
+  /* Always-on push accounting (post-decimation): M2 submits every slow-sensor
+   * conversion, the sensor task decimates; the difference between these counts
+   * and the M2 submission counters is the decimation skip count. */
+  if (measurement->measurement_kind == PRODUCT_MEASUREMENT_BARO) {
+    ++g_m3_push_baro;
+  } else if (measurement->measurement_kind == PRODUCT_MEASUREMENT_MAG) {
+    ++g_m3_push_mag;
+  }
   const ContractHeader *h = nullptr;
   uint32_t calibration = 0;
   Source *source = nullptr;
@@ -2044,6 +2103,7 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
     if (span > m3_probe_max_span_us) m3_probe_max_span_us = span;
 #endif
     if (span > kMaxReplaySpanUs) {
+      ++g_m3_span_rejects;
 #if defined(FLIGHT_M3_COST_PROBE)
       ++m3_probe_span_rejects;
       if (measurement->measurement_kind == PRODUCT_MEASUREMENT_BARO)
@@ -2097,6 +2157,7 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
   else if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS)
     ++m3_push_accept_gnss;
 #endif
+  g_m3_admitted += count;
   nav.pending = true;
   nav.pending_start = std::min(nav.pending_start, h->timestamp_sample_us);
   if (nav.candidate_ready && h->timestamp_sample_us <= nav.pending_target_time)
@@ -2311,6 +2372,7 @@ extern "C" Status ins_model_update(uint64_t now, bool defer_aiding) {
         nav.candidate.checkpoint.state_epoch != nav.state_epoch ||
         nav.candidate_live_time != nav.state_time ||
         nav.candidate_live_sequence != nav.last_imu.sample_sequence) {
+      ++g_m3_commit_stale;
 #if defined(FLIGHT_M3_COST_PROBE)
       ++m3_probe_commit_stale;
 #endif
@@ -2440,6 +2502,7 @@ extern "C" Status ins_model_update(uint64_t now, bool defer_aiding) {
       const uint64_t start =
           nav.pending_start > 550 ? nav.pending_start - 550 : 0;
       if (expired) {
+        ++g_m3_replay_deadline;
 #if defined(FLIGHT_M3_COST_PROBE)
         ++m3_probe_replay_deadline;
 #endif
@@ -2599,6 +2662,7 @@ extern "C" Status ins_model_update(uint64_t now, bool defer_aiding) {
           nav.cursor.cancel();
           result = STATUS_NOT_READY;
         } else if (status != kfg::kOk) {
+          ++g_m3_replay_numeric;
 #if defined(FLIGHT_M3_COST_PROBE)
           ++m3_probe_replay_numeric;
 #endif
@@ -2670,6 +2734,7 @@ extern "C" Status ins_model_update(uint64_t now, bool defer_aiding) {
     }
 #endif
     if(result!=STATUS_NOT_READY) {
+      if (!retry_attempted && result != STATUS_OK) ++g_m3_retry_exhausted;
 #if defined(FLIGHT_M3_COST_PROBE)
       if (!retry_attempted && result != STATUS_OK) ++m3_probe_retry_exhausted;
 #endif
@@ -2698,14 +2763,24 @@ extern "C" Status ins_model_update(uint64_t now, bool defer_aiding) {
           covered = nav.pending_start;
         }
       }
-#if defined(FLIGHT_M3_COST_PROBE)
-      long long pending_kind_before[5] = {0, 0, 0, 0, 0};
-      for (unsigned i = 0; i < nav.history.journalCount(); ++i) {
+      /* Always-on per-kind journal snapshot: the pending-count difference
+       * across finishReplayThrough() is exactly the number of records this job
+       * committed or discarded, so the production counters close per kind
+       * without a probe build. */
+      unsigned pending_kind_before[5] = {0u, 0u, 0u, 0u, 0u};
+      for (std::uint32_t i = 0; i < nav.history.journalCount(); ++i) {
         const auto &record = nav.history.journal(i);
         const unsigned kind = static_cast<unsigned>(record.id.kind);
-        if (record.pending_since_us != 0u && kind >= 1u && kind <= 4u) {
+        if (record.pending_since_us != 0u && kind >= 1u && kind <= 4u)
           ++pending_kind_before[kind];
-          if (result == STATUS_OK && record.sample_time_us <= covered) {
+      }
+#if defined(FLIGHT_M3_COST_PROBE)
+      if (result == STATUS_OK) {
+        for (std::uint32_t i = 0; i < nav.history.journalCount(); ++i) {
+          const auto &record = nav.history.journal(i);
+          const unsigned kind = static_cast<unsigned>(record.id.kind);
+          if (record.pending_since_us != 0u && kind >= 1u && kind <= 4u &&
+              record.sample_time_us <= covered) {
             ++m3_committed_kind[kind]; /* evaluated by the committed candidate */
             if (record.id.kind == ins::ObservationKind::kGnssVelocity) {
               /* Checkpoint creation can retire old slots after cursor completion.
@@ -2729,6 +2804,28 @@ extern "C" Status ins_model_update(uint64_t now, bool defer_aiding) {
       const auto pending = nav.history.finishReplayThrough(
           covered, result == STATUS_OK, discard_arrivals_through);
       nav.history.retireJournal(earliest_replay_checkpoint());
+      {
+        unsigned pending_kind_after[5] = {0u, 0u, 0u, 0u, 0u};
+        for (std::uint32_t i = 0; i < nav.history.journalCount(); ++i) {
+          const auto &record = nav.history.journal(i);
+          const unsigned kind = static_cast<unsigned>(record.id.kind);
+          if (record.pending_since_us != 0u && kind >= 1u && kind <= 4u)
+            ++pending_kind_after[kind];
+        }
+        for (unsigned kind = 1u; kind <= 4u; ++kind) {
+          const unsigned removed = pending_kind_before[kind] > pending_kind_after[kind]
+              ? pending_kind_before[kind] - pending_kind_after[kind] : 0u;
+          if (removed == 0u) continue;
+          if (result == STATUS_OK) {
+            g_m3_committed += removed;
+          } else {
+            discard_counter(kind) += removed;
+#if defined(FLIGHT_M3_COST_PROBE)
+            m3_discard_kind[kind] += removed;
+#endif
+          }
+        }
+      }
 #if defined(FLIGHT_M3_COST_PROBE)
       if (result != STATUS_OK) {
         if (nav.pending && now > nav.pending_start) {
@@ -2746,19 +2843,6 @@ extern "C" Status ins_model_update(uint64_t now, bool defer_aiding) {
           else if (result == STATUS_STALE_DATA) m3_gnss_discard_stale += lost;
           else if (result == STATUS_NUMERIC_ERROR) m3_gnss_discard_numeric += lost;
           else m3_gnss_discard_commit += lost;
-        }
-        /* Same accounting for every admitted observation kind, not only GNSS:
-         * a failed job that removes pending records is data lost before it
-         * could reach the filter. */
-        for (unsigned i = 0; i < nav.history.journalCount(); ++i) {
-          const auto &record = nav.history.journal(i);
-          const unsigned kind = static_cast<unsigned>(record.id.kind);
-          if (record.pending_since_us != 0u && kind >= 1u && kind <= 4u)
-            --pending_kind_before[kind];
-        }
-        for (unsigned kind = 1u; kind <= 4u; ++kind) {
-          if (pending_kind_before[kind] > 0)
-            m3_discard_kind[kind] += pending_kind_before[kind];
         }
       }
 #endif
@@ -3084,6 +3168,31 @@ extern "C" Status ins_model_take_reset_event(StateResetEvent *out) {
   *out = nav.reset_event;
   nav.event_pending = false;
   return STATUS_OK;
+}
+/* Always-compiled NIS diagnostics accessor for the production console and SWD.
+ * The estimator keeps its diagnostics inside the fixed arena; this copies the
+ * values an acceptance run needs without exposing the core type:
+ *   [0] total NIS rejections, [1] GNSS position horizontal rejects,
+ *   [2] GNSS position vertical rejects (horizontal fix kept),
+ *   [3] GNSS velocity horizontal rejects, [4] GNSS velocity vertical rejects,
+ *   [5] GNSS position accepted updates, [6] GNSS velocity accepted updates,
+ *   [7] baro accepted updates. */
+extern "C" void ins_model_get_nis_counts(unsigned out[8]) {
+  if (!out)
+    return;
+  for (unsigned i = 0; i < 8u; ++i)
+    out[i] = 0u;
+  if (!nav_ptr || !nav.initialized)
+    return;
+  const auto &d = nav.active().diagnostics();
+  out[0] = d.nis_rejected;
+  out[1] = d.gnss_pos_horizontal_rejects;
+  out[2] = d.gnss_pos_vertical_rejects;
+  out[3] = d.gnss_vel_horizontal_rejects;
+  out[4] = d.gnss_vel_vertical_rejects;
+  out[5] = d.gnss_pos_updates;
+  out[6] = d.gnss_vel_updates;
+  out[7] = d.baro_updates;
 }
 extern "C" Status ins_model_stop(void) {
   /* Stop is idempotent: a failed init that never acquired the estimator

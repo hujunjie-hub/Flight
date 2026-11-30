@@ -254,6 +254,11 @@ typedef struct {
 
 typedef struct {
   uint8_t initialized;
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+  /* Test-only bench flag: permits pilot authority and a CONTROL_ACTIVE permit
+   * while DISARMED so the real M4->M5->M6->M7 chain runs without arming. */
+  uint8_t bench_closed_loop;
+#endif
   const FmsPolicy *policy;
   ProductFmsConfig config;
   FmsClock clock;

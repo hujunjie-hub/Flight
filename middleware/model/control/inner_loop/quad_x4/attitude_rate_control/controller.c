@@ -2,6 +2,10 @@
 #define ALLOCATION_BASE_MAX_AGE_US 25000u
 
 ControllerState m6;
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+/* Acceptance probe: why the 1 kHz fast loop rejected or accepted the input. */
+volatile int32_t flight_bench_ctrl_probe[6];
+#endif
 static int positive(const float *x, unsigned n, int zero) {
   unsigned i;
   for (i = 0; i < n; ++i)
@@ -139,6 +143,13 @@ Status controller_validate_input(const ControllerInput *in, uint32_t *epoch,
   h = &n->header;
   p = in->actuation_permit;
   g = in->guidance_status;
+  /* An empty permit (no permit_epoch, no permit header) means M4 has not
+   * authorized control at all; it is a policy denial, not a late sample.
+   * Report NOT_PERMITTED so callers do not retry it as if the chain were
+   * merely late. A filled permit whose header is genuinely stale (or whose
+   * epochs no longer match) still falls through to STALE_DATA below. */
+  if (p->permit_epoch == 0u && p->header.message_type == 0u)
+    return STATUS_NOT_PERMITTED;
   if (!header_valid(h, in->evaluation_time_us) ||
       h->frame_id != FRAME_LOCAL_NED || h->source_id != SOURCE_M3 ||
       in->control_time_us != h->timestamp_sample_us ||
@@ -349,6 +360,9 @@ static Status fail_output(ControllerOutput *out, Status s, uint16_t reason) {
   return s;
 }
 Status control_backend_update(const ControllerInput *in, ControllerOutput *out) {
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+  extern volatile int32_t flight_bench_ctrl_probe[6];
+#endif
   const ProductControllerConfigPayload *c = &m6.config.payload;
   const ProductSafetyEnvelopePayload *e;
   uint32_t epoch;
@@ -368,6 +382,14 @@ Status control_backend_update(const ControllerInput *in, ControllerOutput *out) 
     return STATUS_NOT_READY;
   }
   s = controller_validate_input(in, &epoch, &mode);
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+  flight_bench_ctrl_probe[0] = (int32_t)s;
+  flight_bench_ctrl_probe[1] = (int32_t)in->actuation_permit->permit_epoch;
+  flight_bench_ctrl_probe[2] = (int32_t)in->actuation_permit->permit_flags;
+  flight_bench_ctrl_probe[3] = (int32_t)in->actuation_permit->permit_expires_at_us;
+  flight_bench_ctrl_probe[4] = (int32_t)in->guidance_status->guidance_state;
+  flight_bench_ctrl_probe[5] = (int32_t)in->actuation_permit->header.message_type;
+#endif
   if (s == STATUS_NOT_PERMITTED && m6.has_motor &&
       in->actuation_permit->permit_flags == PERMIT_SCOPE_IDLE_ONLY &&
       in->actuation_permit->header.source_id == SOURCE_M4 &&

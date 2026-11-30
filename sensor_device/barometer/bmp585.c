@@ -2220,9 +2220,20 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
 #endif
             if (!captured && drdy_seq == g_baro_drdy_seq)
             {
+                /* Bounded bracketing is the fallback when the EXTI edge could
+                 * not be attributed. Both windows are sized to the contract's
+                 * declared baro bracket budget BARO_BRACKET_MAX_UNCERTAINTY_US
+                 * (8050 us): a 16 ms span gives half_span 8000 us + the 50 us
+                 * sampling margin, which is exactly the largest uncertainty the
+                 * production admission gate accepts (EVENT_BRACKETED). The
+                 * previous 8 ms pin window dropped samples whose DRDY edge was
+                 * attributed late (> 8 ms poll delay); the declared uncertainty
+                 * still bounds the timestamp, so widening the window trades
+                 * nothing in timestamp quality for the 3/151 s "no DRDY capture
+                 * attribution" rejects measured on the H723 bench. */
                 const bool pin_bracket = drdy_asserted && g_baro_have_low &&
-                    (rt_tick_t)(now - g_baro_last_low_poll) <= rt_tick_from_millisecond(8) &&
-                    bmp585_bracket_capture_tick(now_ticks, g_baro_last_low_raw, g_baro_tick_hz, 8u,
+                    (rt_tick_t)(now - g_baro_last_low_poll) <= rt_tick_from_millisecond(16) &&
+                    bmp585_bracket_capture_tick(now_ticks, g_baro_last_low_raw, g_baro_tick_hz, 16u,
                                                 &sample->capture_tick, &sample->capture_uncertainty_us);
                 const bool status_bracket = !pin_bracket && g_baro_have_status_clear &&
                     (rt_tick_t)(now - g_baro_last_status_poll) <= rt_tick_from_millisecond(16) &&
@@ -2230,7 +2241,19 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
                                                 g_baro_tick_hz, 16u,
                                                 &sample->capture_tick, &sample->capture_uncertainty_us);
                 if (pin_bracket || status_bracket)
+                {
                     sample->flags = BAROMETER_SAMPLE_DRDY_BRACKETED;
+                    g_baro_stats.drdy_bracketed++;
+                }
+            }
+            if ((sample->flags & (BAROMETER_SAMPLE_DRDY_CAPTURED |
+                                  BAROMETER_SAMPLE_DRDY_BRACKETED)) == 0u)
+            {
+                /* Production-visible attribution loss: the sensor layer still
+                 * refuses such a sample (receive time is not bounded by a DRDY
+                 * observation). Counted here so every refusal path is
+                 * reportable through BAROMETER_CTRL_GET_STATS. */
+                g_baro_stats.no_capture++;
             }
             /* The successful INT_STATUS read consumed this conversion. A
              * later bracket must start from a fresh observation of low. */

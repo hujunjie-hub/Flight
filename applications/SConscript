@@ -54,6 +54,11 @@ if os.environ.get('FLIGHT_NMPC_LOAD_TEST') == '1':
         raise RuntimeError('The NMPC load test requires an inhibited native H723 build')
     tasks += Glob('../tests/control/target_nmpc_load.c')
     probe += ' -DFLIGHT_NMPC_LOAD_TEST'
+# Bench closed-loop acceptance fixture (FLIGHT_BENCH_CLOSED_LOOP=1): injects
+# the synthetic operator input and enables the M4 disarmed test path. The
+# macro itself is defined globally in SConstruct; this only adds the source.
+if os.environ.get('FLIGHT_BENCH_CLOSED_LOOP') == '1':
+    tasks += Glob('../tests/control/target_closed_loop.c')
 group.extend(DefineGroup('FlightApplication', tasks + runtime_sources,
     depend=['FLIGHT_RUNTIME_ENABLE'], CPPPATH=paths + runtime_validation_paths,
     LOCAL_CFLAGS=' -std=c99 -fno-short-enums' + probe + runtime_validation_flags))

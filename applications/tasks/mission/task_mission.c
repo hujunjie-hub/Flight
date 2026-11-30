@@ -12,6 +12,13 @@ static FmsOutputView fms_output;
 #ifdef FLIGHT_HOST_SIL
 extern uint8_t flight_sil_ground_contact(void);
 #endif
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+/* Bench acceptance fixture (tests/control/target_closed_loop.c): injects the
+ * synthetic operator input and enables the M4 disarmed test path. */
+extern void flight_bench_closed_loop_tick(void);
+/* Acceptance probe: last FMS/guidance output state, read over SWD. */
+volatile int32_t flight_bench_fms_probe[12];
+#endif
 
 static Status task_mission_update_ground_stop_certificate(const FmsOutputView *output,
                                                     uint64_t now, int output_current)
@@ -56,9 +63,17 @@ static void task_mission_step(void) {
 #ifdef FLIGHT_HOST_SIL
   CommunicationLinkStatus sim_rc = {0};
 #endif
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+  CommunicationLinkStatus bench_rc = {0};
+#endif
   /* Wake promptly for the first validated GNSS fix: a 20 ms periodic
    * phase can otherwise consistently miss its 20 ms measurement TTL. */
 
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+  /* Runs before the operator input is copied below so FMS sees this cycle's
+   * frame. It submits only through the public runtime mailbox. */
+  flight_bench_closed_loop_tick();
+#endif
   now=runtime_now_us();
   runtime_data_mark_heartbeat(RUNTIME_OWNER_MISSION,now);
   memset(&input,0,sizeof(input));
@@ -124,6 +139,23 @@ static void task_mission_step(void) {
   input.product_extension.battery_remaining_fraction=0.9f;
   input.presence_mask|=FMS_INPUT_HAS_PRODUCT_EXTENSION;
 #endif
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+  /* Bench closed loop: build the same synthetic healthy RC link the SIL branch
+   * builds, so M4 sees a fresh authenticated link (in->rc_fresh) and can
+   * publish the AuthorizedOperatorInput that M5 requires for the pilot
+   * trajectory. The last valid frame is the fixture's operator frame. */
+  if (have_op) {
+    bench_rc.header = op.header;
+    bench_rc.header.message_type = MSG_COMMUNICATION_LINK_STATUS;
+    bench_rc.link_kind = LINK_KIND_RC;
+    bench_rc.link_state = LINK_STATE_HEALTHY;
+    bench_rc.last_valid_frame_us = op.header.timestamp_sample_us;
+    bench_rc.last_rx_us = op.header.timestamp_publish_us;
+    input.link_statuses = &bench_rc;
+    input.link_status_count = 1;
+    input.presence_mask |= FMS_INPUT_HAS_LINKS;
+  }
+#endif
   if(count) input.presence_mask|=FMS_INPUT_HAS_REQUEST;
   if(have_op) input.presence_mask|=FMS_INPUT_HAS_OPERATOR;
   if(input.mission_candidate) input.presence_mask|=FMS_INPUT_HAS_MISSION_CANDIDATE;
@@ -155,9 +187,14 @@ static void task_mission_step(void) {
   }
   /* Translate only a validated M4 ground-disarm decision plus its matching
    * revoked permit. Keep the short-lived certificate in the bundle long enough
-   * for the 1 ms actuator owner to consume it; never synthesize it while airborne. */
+   * for the 1 ms actuator owner to consume it; never synthesize it while airborne.
+   * The bench closed-loop image executes the dry-run actuator with no motor:
+   * a ground-stop latch would only terminate the acceptance run, and no physical
+   * output exists to stop. The executor path is otherwise identical. */
+#ifndef FLIGHT_BENCH_CLOSED_LOOP
   task_mission_update_ground_stop_certificate(
       &fms_output, runtime_now_us(), runtime_stats.planning_status == STATUS_OK);
+#endif
   if(!runtime_stats.planning_status && next_origin) {
     EstimatorResetRequest reset;
     if (!fms_authorize_origin_reset(&origin,next_origin,&reset)) {
@@ -203,6 +240,20 @@ static void task_mission_step(void) {
   plan_bundle.directive = fms_output.directive;
   plan_bundle.envelope=fms_output.safety_envelope; plan_bundle.authority=fms_output.authority_status;
   plan_bundle.permit=fms_output.actuation_permit;
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+  flight_bench_fms_probe[0] = fms_output.state_snapshot.arm_state;
+  flight_bench_fms_probe[1] = fms_output.state_snapshot.flight_mode;
+  flight_bench_fms_probe[2] = fms_output.state_snapshot.failsafe_level;
+  flight_bench_fms_probe[3] = (int32_t)fms_output.actuation_permit.permit_flags;
+  flight_bench_fms_probe[4] = (int32_t)fms_output.actuation_permit.permit_epoch;
+  flight_bench_fms_probe[5] = fms_output.directive.operation_code;
+  flight_bench_fms_probe[6] = fms_output.directive.guidance_mode_code;
+  flight_bench_fms_probe[7] = plan_bundle.guidance.guidance_status.guidance_state;
+  flight_bench_fms_probe[8] = (int32_t)plan_bundle.guidance.feasibility.feasible;
+  flight_bench_fms_probe[9] = fms_output.state_snapshot.authority;
+  flight_bench_fms_probe[10] = (int32_t)runtime_stats.planning_status;
+  flight_bench_fms_probe[11] = (int32_t)runtime_stats.last_error;
+#endif
   {
     OperatingPoint point; memset(&point,0,sizeof(point));
     memcpy(point.state.state,plan_bundle.nav.core.position_ned_m,3*sizeof(float));
@@ -240,7 +291,16 @@ static void task_mission_step(void) {
   }
 }
 
+/* The bench closed-loop image adds the operator/link fixture and the full FMS
+ * output view to this task; its measured high-water mark reached 92.5% of the
+ * product stack, so the acceptance image gets a larger stack. Product builds
+ * keep the budgeted 4096 B. */
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+static uint8_t task_mission_stack[6144] __attribute__((aligned(8)));
+#else
 static uint8_t task_mission_stack[4096] __attribute__((aligned(8)));
+#endif
+
 
 static void task_mission_entry(void *parameter)
 {

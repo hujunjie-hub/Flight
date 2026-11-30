@@ -24,6 +24,7 @@
 #ifndef KFGINS_QUAD_TYPES_HPP
 #define KFGINS_QUAD_TYPES_HPP
 
+#include <cmath>
 #include <cstdint>
 
 #include "quad_earth.hpp"
@@ -56,8 +57,62 @@ enum NoiseIndex {
 
 /* NIS chi-square thresholds, 99 % confidence (spec 05 §5.3). */
 constexpr double kNisThresholdDof1 = 6.6348966;
+constexpr double kNisThresholdDof2 = 9.2103404;
 constexpr double kNisThresholdDof3 = 11.3448667;
 constexpr double kNisThresholdDof6 = 16.8118938;
+
+/*
+ * Split 3-DOF NIS gate decision for the GNSS position/velocity updates.
+ *
+ * A single 3-DOF gate rejects the whole fix when any one component is an
+ * outlier, so one bad vertical sample (the dominant GNSS error mode; the bench
+ * audit measured single-point vertical outliers up to 30 m) threw away an
+ * otherwise valid horizontal position. The split gate evaluates the marginal
+ * 2-DOF horizontal statistic and the 1-DOF vertical statistic separately at
+ * their own 99 % chi-square thresholds (9.2103 / 6.6349), so the caller can
+ * keep the horizontal fix and drop only the vertical component.
+ *
+ * 'dz' is the innovation (N, E, D) and 's' the row-major 3x3 innovation
+ * covariance S = H P H^T + R. 'valid' is false when the horizontal block is
+ * not finite/positive definite; the caller must then fall back to the
+ * conservative single 3-DOF gate instead of guessing a split decision.
+ *
+ * Pure function (no state, no I/O) so the Host test can pin the decision
+ * boundary independently of the filter.
+ */
+struct SplitNisDecision {
+    bool horizontal_ok;
+    bool vertical_ok;
+    bool valid;
+};
+
+inline SplitNisDecision splitNis3(const double dz[3], const double s[9]) {
+    SplitNisDecision decision{false, false, false};
+    if (!dz || !s) {
+        return decision;
+    }
+    const double s00 = s[0];
+    const double s01 = 0.5 * (s[1] + s[3]);
+    const double s11 = s[4];
+    const double s22 = s[8];
+    const double det = s00 * s11 - s01 * s01;
+    if (!(std::isfinite(s00) && std::isfinite(s01) && std::isfinite(s11) &&
+          std::isfinite(s22) && std::isfinite(det)) ||
+        !(s00 > 0.0) || !(s11 > 0.0) || !(s22 > 0.0) || !(det > 0.0) ||
+        !(std::isfinite(dz[0]) && std::isfinite(dz[1]) && std::isfinite(dz[2]))) {
+        return decision;
+    }
+    const double nis_horizontal =
+        (s11 * dz[0] * dz[0] - 2.0 * s01 * dz[0] * dz[1] + s00 * dz[1] * dz[1]) / det;
+    const double nis_vertical = dz[2] * dz[2] / s22;
+    if (!std::isfinite(nis_horizontal) || !std::isfinite(nis_vertical)) {
+        return decision;
+    }
+    decision.horizontal_ok = nis_horizontal <= kNisThresholdDof2;
+    decision.vertical_ok = nis_vertical <= kNisThresholdDof1;
+    decision.valid = true;
+    return decision;
+}
 
 /* M3 revokes only the affected aiding capability after this many consecutive
  * GNSS NIS rejections of the same observation kind. The NIS gate is unchanged. */
@@ -181,6 +236,16 @@ struct QuadDiagnostics {
     std::uint32_t nis_rejected;
     std::uint32_t nonfinite_events;
     std::uint32_t spd_failures;
+    /*
+     * Split-gate accounting (always compiled). A vertical reject is counted
+     * separately because the horizontal fix is still applied: the record is
+     * not data loss, only the vertical component was ignored. A horizontal
+     * reject is the conservative whole-record rejection.
+     */
+    std::uint32_t gnss_pos_horizontal_rejects;
+    std::uint32_t gnss_pos_vertical_rejects;
+    std::uint32_t gnss_vel_horizontal_rejects;
+    std::uint32_t gnss_vel_vertical_rejects;
     double last_nis;
 };
 
