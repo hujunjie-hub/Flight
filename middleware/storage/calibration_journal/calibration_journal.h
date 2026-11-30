@@ -7,11 +7,8 @@
 
 /* A/B journal for the persisted sensor/RC calibration parameters.
  *
- * The two 4 KiB W25Q64 sectors reserved by spec/07 §7.1 (0x010000 and
- * 0x020000) carry the NONSAFETY_SETTINGS record in their first 64 B.  The
- * calibration record lives at offset 0x100 of each sector so both records
- * share the same A/B transaction: a save rewrites the whole sector with the
- * existing bytes preserved.
+ * Calibration owns two dedicated 4 KiB sectors inside the parameter
+ * partition. Settings and factory data do not share these erase units.
  *
  * Record layout (little-endian), 512 B:
  *   0   magic u32        'FCAL' (0x4C414346)
@@ -33,6 +30,8 @@
  */
 enum {
     CAL_JOURNAL_SLOT_COUNT = 2,
+    CAL_JOURNAL_SLOT_A = 0x011000,
+    CAL_JOURNAL_SLOT_B = 0x021000,
     CAL_JOURNAL_SECTOR_BYTES = 4096,
     CAL_JOURNAL_RECORD_OFFSET = 0x100,
     CAL_JOURNAL_RECORD_BYTES = 512,

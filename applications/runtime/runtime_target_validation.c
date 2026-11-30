@@ -10,6 +10,42 @@
 #include "runtime.h"
 #include "runtime_internal.h"
 
+#if defined(FLIGHT_NOR_LOG_ENABLE) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_BENCH_CLOSED_LOOP)
+#include "calibration/sensor_calibration_service.h"
+#include "fms_interface.h"
+
+/* Test-only SWD entry for measuring and saving the actual connected gyro
+ * when UART1 is not routed to the host. Outputs must remain inhibited. */
+static volatile struct {
+    uint32_t request;
+    uint32_t started;
+    uint32_t state;
+    uint32_t samples;
+} flight_calibration_debug;
+
+void flight_calibration_debug_service(void)
+{
+    if (flight_calibration_debug.request == 0x4759524fu) {
+        flight_calibration_debug.request = 0u;
+        FmsStateSnapshot fms;
+        PreArmCheckResult prearm;
+        char error[64];
+        const uint64_t now = runtime_now_us();
+        flight_calibration_debug.started = runtime_bench_inhibit_active() &&
+            runtime_get_fms(&fms, &prearm) == STATUS_OK &&
+            runtime_data_header_is_current(&fms.header, now) &&
+            fms.arm_state == ARM_STATE_DISARMED &&
+            sensor_calibration_start(SENSOR_CAL_GYRO, now, error, sizeof(error)) ? 1u : 0u;
+    }
+    if (flight_calibration_debug.started) {
+        SensorCalibrationStatus status;
+        sensor_calibration_get_status(&status);
+        flight_calibration_debug.state = status.state;
+        flight_calibration_debug.samples = status.sample_count;
+    }
+}
+#endif
+
 #define TARGET_TEST_DEFAULT_CYCLES 8u
 #define TARGET_TEST_MAX_CYCLES 32u
 #define TARGET_TEST_SERVICE_RETRIES 500u

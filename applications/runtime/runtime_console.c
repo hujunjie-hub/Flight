@@ -199,6 +199,9 @@ static int flight_storage(int argc, char **argv)
                stats.sd_recording, stats.log_event_drops, stats.sd_write_errors);
     rt_kprintf("NOR recording=%u critical_drops=%u io_errors=%u\n",
                stats.nor_recording, stats.critical_event_drops, stats.nor_io_errors);
+#if defined(FLIGHT_NOR_LOG_ENABLE) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+    runtime_calibration_storage_print();
+#endif
     return RT_EOK;
 }
 MSH_CMD_EXPORT(flight_storage, Show SD and NOR recording status);

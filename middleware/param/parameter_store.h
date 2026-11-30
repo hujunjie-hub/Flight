@@ -1,6 +1,7 @@
 #ifndef PARAMETER_STORE_H
 #define PARAMETER_STORE_H
 
+#include <stddef.h>
 #include "product_contract/product_contract.h"
 
 EXTERN_C_BEGIN
@@ -42,6 +43,11 @@ int parameter_store_store(unsigned index, float value);
 
 /* Copy the current store into a controller payload (used by diagnostics). */
 void parameter_store_read_payload(ProductControllerConfigPayload *payload);
+
+/* Versioned, board-bound calibration bytes. Restore validates the entire
+ * record before changing any catalog value. */
+size_t parameter_store_encode_calibration(const uint32_t uid[3], uint8_t *bytes, size_t capacity);
+int parameter_store_restore_calibration(const uint32_t uid[3], const uint8_t *bytes, size_t length);
 
 EXTERN_C_END
 

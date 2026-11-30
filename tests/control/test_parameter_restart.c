@@ -25,6 +25,27 @@ int main(void)
     assert(parameter_store_value((unsigned)mag_bias) == -9.25f);
     assert(parameter_store_value((unsigned)rc_trim) == 1000.0f);
     assert(parameter_store_value((unsigned)mass) == 2.0f);
+    const uint32_t uid[] = {123u, 456u, 789u};
+    const uint32_t other_uid[] = {123u, 456u, 790u};
+    uint8_t stored[256];
+    const size_t length = parameter_store_encode_calibration(uid, stored, sizeof(stored));
+    assert(length > 0 && length <= sizeof(stored));
+    assert(parameter_store_store((unsigned)mag_ok, 0.0f));
+    assert(parameter_store_store((unsigned)mag_bias, 4.0f));
+    assert(!parameter_store_restore_calibration(other_uid, stored, length));
+    assert(!parameter_store_restore_calibration(uid, stored, length - 4u));
+    assert(parameter_store_value((unsigned)mag_bias) == 4.0f);
+    assert(parameter_store_restore_calibration(uid, stored, length));
+    assert(parameter_store_value((unsigned)mag_ok) == 1.0f);
+    assert(parameter_store_value((unsigned)mag_bias) == -9.25f);
+    /* Corrupt the final value with NaN. Earlier fields must stay untouched. */
+    stored[length - 4u] = 0u;
+    stored[length - 3u] = 0u;
+    stored[length - 2u] = 0xc0u;
+    stored[length - 1u] = 0x7fu;
+    assert(parameter_store_store((unsigned)mag_bias, 8.0f));
+    assert(!parameter_store_restore_calibration(uid, stored, length));
+    assert(parameter_store_value((unsigned)mag_bias) == 8.0f);
     puts("Runtime restart preserves board calibration and reinstalls the controller profile: PASS");
     return 0;
 }

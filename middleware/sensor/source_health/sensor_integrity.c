@@ -80,10 +80,21 @@ si_status_t si_register(si_manager_t *manager, uint32_t source_id, bool critical
     si_source_t *source = &manager->sources[manager->count++];
     memset(source, 0, sizeof(*source));
     source->source_id = source_id;
+    source->timeout_us = manager->config.timeout_us;
     source->registered = true;
     source->critical = critical;
     source->state = SI_SOURCE_OK;
     source->soft_isolation_allowed = true;
+    return SI_OK;
+}
+
+si_status_t si_set_source_timeout(si_manager_t *manager, uint32_t source_id, uint64_t timeout_us) {
+    if (manager == NULL || timeout_us == 0u)
+        return SI_ERR_ARGUMENT;
+    si_source_t *source = find_source(manager, source_id);
+    if (source == NULL)
+        return SI_ERR_UNKNOWN_SOURCE;
+    source->timeout_us = timeout_us;
     return SI_OK;
 }
 
@@ -244,7 +255,7 @@ si_status_t si_report_shadow(si_manager_t *manager,uint32_t id,bool consistent,
     if((source->last_shadow_sequence && (sequence==source->last_shadow_sequence ||
           (uint32_t)(sequence-source->last_shadow_sequence)>=0x80000000u)) ||
        now_us<source->last_shadow_time_us) return SI_ERR_ARGUMENT;
-    if(source->last_shadow_time_us && now_us-source->last_shadow_time_us>manager->config.timeout_us &&
+    if(source->last_shadow_time_us && now_us-source->last_shadow_time_us>source->timeout_us &&
        source->state==SI_SOURCE_PROBATION) {
 #if defined(FLIGHT_M3_COST_PROBE)
         ++si_iso_reason[4];
@@ -289,7 +300,7 @@ si_status_t si_tick(si_manager_t *manager, uint64_t now_us) {
         if(source->state==SI_SOURCE_PROBATION && source->state_since_us>reference)
             reference=source->state_since_us;
         if ((reference != 0u) && (now_us > reference) &&
-            ((now_us - reference) > manager->config.timeout_us)) {
+            ((now_us - reference) > source->timeout_us)) {
             if (source->state != SI_SOURCE_ISOLATED) {
                 ++source->isolation_count;
             }
@@ -302,7 +313,7 @@ si_status_t si_tick(si_manager_t *manager, uint64_t now_us) {
         /* A probation that produces nothing for the timeout window falls back
          * to isolation: recovery needs continuous evidence. */
         if ((source->state == SI_SOURCE_PROBATION) && (now_us > source->state_since_us) &&
-            ((now_us - source->state_since_us) > manager->config.timeout_us) &&
+            ((now_us - source->state_since_us) > source->timeout_us) &&
             (source->accept_streak == 0u)) {
             enter_state(source, SI_SOURCE_ISOLATED, now_us);
         }

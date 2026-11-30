@@ -32,12 +32,14 @@ static void task_actuator_step(void)
         return;
     }
 
-    ActuatorDemand demand;
+    /* This task owns these copies. The presence flags below are set only
+     * after copying the current Runtime input. */
+    static ActuatorDemand demand;
+    static ActuationPermit permit;
+    static GroundStopCertificate ground_stop;
     ActuatorStatus status = {0};
     ActuatorCapability capability = {0};
     ActuatorCommitReceipt receipt = {0};
-    ActuationPermit permit;
-    GroundStopCertificate ground_stop;
     int have_demand = 0;
     int have_ground_stop = 0;
     const uint64_t now_us = runtime_now_us();

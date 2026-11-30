@@ -531,6 +531,9 @@ static void calibration_complete(const SensorCalibrationStatus *status)
         break;
     }
     runtime_refresh_calibration();
+#if defined(FLIGHT_NOR_LOG_ENABLE) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+    runtime_calibration_storage_queue();
+#endif
 }
 
 static void calibration_parameter_changed(unsigned index)
@@ -548,6 +551,9 @@ Status runtime_calibration_init(sensor_imu_config_t *imu)
     }
 
     imu_config = imu;
+#if defined(FLIGHT_NOR_LOG_ENABLE) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+    runtime_calibration_storage_load();
+#endif
     memcpy(base_imu_rotation, imu->install_rotation, sizeof(base_imu_rotation));
 #if defined(FLIGHT_BENCH_MOUNT_ALIGN)
     /* Every runtime start measures the mount rotation again: a previous run

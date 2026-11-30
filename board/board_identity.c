@@ -17,14 +17,22 @@ uint32_t board_reset_flags(void)
     return g_reset_flags;
 }
 
+void board_hardware_uid(uint32_t words[3])
+{
+    words[0] = HAL_GetUIDw0();
+    words[1] = HAL_GetUIDw1();
+    words[2] = HAL_GetUIDw2();
+}
+
 #if defined(BSP_USING_USBD) && defined(RT_USB_DEVICE_CDC)
 /* RT-Thread CDC uses the factory UID as the stable USB serial number. */
 rt_err_t vcom_get_stored_serno(char *serial, int size)
 {
     static const char hex[] = "0123456789ABCDEF";
-    const uint32_t uid[] = {HAL_GetUIDw0(), HAL_GetUIDw1(), HAL_GetUIDw2()};
+    uint32_t uid[3];
     if (size < 24)
         return -RT_EINVAL;
+    board_hardware_uid(uid);
     for (unsigned word = 0; word < 3; ++word)
         for (unsigned digit = 0; digit < 8; ++digit)
             serial[8u * word + digit] = hex[(uid[word] >> (28u - 4u * digit)) & 0xfu];

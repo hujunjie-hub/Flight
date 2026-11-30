@@ -5,6 +5,7 @@
 #include "task_config.h"
 #include "runtime_internal.h"
 #include "calibration/sensor_calibration_service.h"
+#include "contract_checks/algorithm_checks.h"
 #include "sample_acquisition/sensor_input.h"
 #include "source_health/sensor_integrity.h"
 #include "ins_interface.h"
@@ -131,7 +132,7 @@ static void publish_sensor_health(uint64_t now) {
     h.health_state=s->state==SI_SOURCE_ISOLATED ? 5 : s->state==SI_SOURCE_PROBATION ? 7 :
       s->state==SI_SOURCE_SUSPECT ? (s->recovery_degraded ? 4 : 3) : s->last_valid_us ? 2 : 1;
     h.reason_code=h.health_state==1 ? 2 : h.health_state==2 ? 0 :
-      s->last_valid_us && now>=s->last_valid_us && now-s->last_valid_us>integrity.config.timeout_us ? 17 : 11;
+      s->last_valid_us && now>=s->last_valid_us && now-s->last_valid_us>s->timeout_us ? 17 : 11;
     if(i==1 && !(estimator_config->aiding_mask&PRODUCT_AIDING_MAG)) {
       h.health_state=4;h.reason_code=19;h.use_state=SENSOR_USE_REJECT;
     }
@@ -224,6 +225,9 @@ Status task_sensor_prepare(const sensor_imu_config_t *imu,
                            const ClockInstant *clock)
 {
     static const si_config_t integrity_config = {3, 10, 20, 2000000, 200000, 2000000};
+    /* A missing 10 Hz epoch spans two periods. The next valid PVT can still
+     * arrive within its 50 ms transport budget without a receiver outage. */
+    const uint64_t gnss_timeout_us = 2u * 100000u + GNSS_EVENT_VALIDITY_US;
 
     if (!imu || !estimator || !clock) {
         return STATUS_INVALID_ARGUMENT;
@@ -258,7 +262,8 @@ Status task_sensor_prepare(const sensor_imu_config_t *imu,
          * consistency evidence must degrade it, not exclude it. Device faults
          * and real no-data timeouts retain their isolation behavior. */
         if (source_id == 4u &&
-            si_set_soft_isolation_allowed(&integrity, source_id, false) != SI_OK) {
+            (si_set_soft_isolation_allowed(&integrity, source_id, false) != SI_OK ||
+             si_set_source_timeout(&integrity, source_id, gnss_timeout_us) != SI_OK)) {
             return STATUS_NOT_READY;
         }
         policies[i].sensor_instance_id = source_id;

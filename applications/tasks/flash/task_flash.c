@@ -40,6 +40,9 @@ static void task_flash_entry(void *parameter)
     bool pending_boot = true;
     while (runtime_nor_writes_allowed())
     {
+#if !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+        runtime_calibration_storage_step();
+#endif
         bool ready = event_journal_open(&journal);
         if (ready && pending_boot)
         {
@@ -55,6 +58,9 @@ static void task_flash_entry(void *parameter)
         runtime_stats.nor_recording = ready;
         while (ready && runtime_nor_writes_allowed())
         {
+#if !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+            runtime_calibration_storage_step();
+#endif
             RuntimeEvent event;
             if (runtime_data_take_critical_event(&event) && !store_event(&journal, &event, false))
             {
@@ -73,7 +79,7 @@ static void task_flash_entry(void *parameter)
     }
 }
 
-static uint8_t task_flash_stack[1536] __attribute__((section(".flash_work"), aligned(8)));
+static uint8_t task_flash_stack[2304] __attribute__((section(".flash_work"), aligned(8)));
 const TaskDescriptor task_flash = {
     "flash", task_flash_entry, task_flash_stack, sizeof(task_flash_stack), TASK_FLASH_PRIORITY
 };

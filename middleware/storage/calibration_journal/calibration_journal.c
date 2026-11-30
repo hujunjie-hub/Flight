@@ -145,56 +145,54 @@ CalibrationJournalResult calibration_journal_save(CalibrationJournal *journal,
         return CAL_JOURNAL_IO_ERROR;
     if (maintenance_epoch == 0u || !journal->ops.lease_valid(journal->context, maintenance_epoch))
         return CAL_JOURNAL_NOT_PERMITTED;
+    if (journal->generation && journal->payload.length == payload->length &&
+        memcmp(journal->payload.data, payload->data, payload->length) == 0)
+        return CAL_JOURNAL_OK;
     const uint32_t generation = journal->generation + 1u;
     if (generation == 0u)
         return CAL_JOURNAL_NOT_PERMITTED; /* generation space exhausted */
 
     const unsigned target = journal->active_slot == 0u ? 1u : 0u;
-    uint8_t sector[CAL_JOURNAL_SECTOR_BYTES];
-    if (!journal->ops.read(journal->context, target, 0, sector, sizeof(sector)))
-        return CAL_JOURNAL_IO_ERROR;
     uint8_t record[CAL_JOURNAL_RECORD_BYTES];
     encode_record(record, payload, journal->profile_id, generation);
-    memcpy(sector + CAL_JOURNAL_RECORD_OFFSET, record, sizeof(record));
-    if (!journal->ops.erase(journal->context, target) ||
-        !journal->ops.program(journal->context, target, 0, sector, sizeof(sector)))
-        return CAL_JOURNAL_IO_ERROR;
+    if (!journal->ops.erase(journal->context, target))
+        goto io_error;
+    if (!journal->ops.lease_valid(journal->context, maintenance_epoch))
+        return CAL_JOURNAL_NOT_PERMITTED;
+    (void)journal->ops.program(journal->context, target, CAL_JOURNAL_RECORD_OFFSET,
+                               record, PAYLOAD_OFFSET + payload->length);
 
     /* Body + payload CRC must read back before the commit marker is written. */
     uint8_t check[CAL_JOURNAL_RECORD_BYTES];
     if (!journal->ops.read(journal->context, target, CAL_JOURNAL_RECORD_OFFSET, check,
                            sizeof(check)) ||
-        memcmp(check, record, COMMIT_OFFSET) != 0)
-        return CAL_JOURNAL_IO_ERROR;
-    const uint8_t commit[4] = {0x4d, 0x4d, 0x4f, 0x43}; /* little-endian "COMM" */
-    const uint8_t confirmed[4] = {0x4c, 0x41, 0x45, 0x48};
-    if (!journal->ops.program(journal->context, target, CAL_JOURNAL_RECORD_OFFSET + COMMIT_OFFSET,
-                              commit, sizeof(commit))) {
-        /* The device may have finished; treat a clean readback as success. */
-        if (!journal->ops.read(journal->context, target, CAL_JOURNAL_RECORD_OFFSET, check,
-                               sizeof(check)) ||
-            memcmp(check + COMMIT_OFFSET, commit, sizeof(commit)) != 0)
-            return CAL_JOURNAL_ACTIVATION_FAILED;
-    }
-    if (!journal->ops.program(journal->context, target, CAL_JOURNAL_RECORD_OFFSET + CONFIRMED_OFFSET,
-                              confirmed, sizeof(confirmed))) {
-        if (!journal->ops.read(journal->context, target, CAL_JOURNAL_RECORD_OFFSET, check,
-                               sizeof(check)) ||
-            memcmp(check + CONFIRMED_OFFSET, confirmed, sizeof(confirmed)) != 0)
-            return CAL_JOURNAL_ACTIVATION_FAILED;
-    }
+        memcmp(check, record, sizeof(check)) != 0)
+        goto io_error;
+    if (!journal->ops.lease_valid(journal->context, maintenance_epoch))
+        return CAL_JOURNAL_NOT_PERMITTED;
+    write_le32(record + COMMIT_OFFSET, commit_word);
+    (void)journal->ops.program(journal->context, target, CAL_JOURNAL_RECORD_OFFSET + COMMIT_OFFSET,
+                               record + COMMIT_OFFSET, 4u);
     if (!journal->ops.read(journal->context, target, CAL_JOURNAL_RECORD_OFFSET, check,
-                           sizeof(check)))
-        return CAL_JOURNAL_IO_ERROR;
-    CalibrationPayload readback = {0};
-    uint32_t readback_generation = 0;
-    if (!decode_record(check, journal->profile_id, &readback, &readback_generation) ||
-        readback_generation != generation || readback.length != payload->length ||
-        memcmp(readback.data, payload->data, payload->length) != 0)
-        return CAL_JOURNAL_ACTIVATION_FAILED;
+                           sizeof(check)) || memcmp(check, record, sizeof(check)) != 0)
+        goto io_error;
+    if (!journal->ops.lease_valid(journal->context, maintenance_epoch))
+        return CAL_JOURNAL_NOT_PERMITTED;
+    write_le32(record + CONFIRMED_OFFSET, confirmed_word);
+    (void)journal->ops.program(journal->context, target, CAL_JOURNAL_RECORD_OFFSET + CONFIRMED_OFFSET,
+                               record + CONFIRMED_OFFSET, 4u);
+    if (!journal->ops.read(journal->context, target, CAL_JOURNAL_RECORD_OFFSET, check,
+                           sizeof(check)) || memcmp(check, record, sizeof(check)) != 0)
+        goto io_error;
 
     journal->payload = *payload;
     journal->generation = generation;
     journal->active_slot = target;
     return CAL_JOURNAL_OK;
+
+io_error:
+    /* An ambiguous final write can already be durable. Scan both slots before
+     * ever erasing another sector. */
+    journal->writable = false;
+    return CAL_JOURNAL_IO_ERROR;
 }

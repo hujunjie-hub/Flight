@@ -72,6 +72,7 @@ typedef struct {
     uint64_t first_reject_us;
     uint64_t last_valid_us;
     uint64_t state_since_us;
+    uint64_t timeout_us;
     uint32_t isolation_count;
     bool device_fault;
     bool recovery_degraded;
@@ -107,6 +108,7 @@ typedef enum {
 
 si_status_t si_init(si_manager_t *manager, const si_config_t *config);
 si_status_t si_register(si_manager_t *manager, uint32_t source_id, bool critical);
+si_status_t si_set_source_timeout(si_manager_t *manager, uint32_t source_id, uint64_t timeout_us);
 /* A continuously received aiding source can be configured so soft consistency
  * evidence only degrades it instead of isolating it (excluding the only aiding
  * source would lose valid observations). Device faults and no-data timeouts

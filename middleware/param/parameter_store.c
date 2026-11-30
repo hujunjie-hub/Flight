@@ -180,3 +180,82 @@ int parameter_store_set(unsigned index, float value)
         value_hook(index);
     return 1;
 }
+
+/* Wire version 1. Keep order fixed; version a layout change. */
+static const char calibration_names[][16] = {
+    "CAL_GYRO_X", "CAL_GYRO_Y", "CAL_GYRO_Z", "CAL_GYRO_OK",
+    "CAL_ACC_X", "CAL_ACC_Y", "CAL_ACC_Z", "CAL_ACC_SX", "CAL_ACC_SY", "CAL_ACC_SZ", "CAL_ACC_OK",
+    "CAL_MAG_X", "CAL_MAG_Y", "CAL_MAG_Z", "CAL_MAG_SX", "CAL_MAG_SY", "CAL_MAG_SZ", "CAL_MAG_OK",
+    "CAL_LVL_ROLL", "CAL_LVL_PITCH", "CAL_LVL_OK", "CAL_BARO_P0",
+    "RC_MIN_1", "RC_MAX_1", "RC_TRIM_1", "RC_MIN_2", "RC_MAX_2", "RC_TRIM_2",
+    "RC_MIN_3", "RC_MAX_3", "RC_TRIM_3", "RC_MIN_4", "RC_MAX_4", "RC_TRIM_4", "RC_CAL_OK",
+};
+enum {
+    CALIBRATION_COUNT = sizeof(calibration_names) / sizeof(calibration_names[0]),
+    CALIBRATION_HEADER = 16,
+    CALIBRATION_BYTES = CALIBRATION_HEADER + 4 * CALIBRATION_COUNT
+};
+CONTRACT_STATIC_ASSERT(sizeof(float) == 4u, "calibration storage requires binary32");
+
+static uint32_t calibration_word(const uint8_t *bytes)
+{
+    return (uint32_t)bytes[0] | (uint32_t)bytes[1] << 8 |
+           (uint32_t)bytes[2] << 16 | (uint32_t)bytes[3] << 24;
+}
+
+static void write_calibration_word(uint8_t *bytes, uint32_t word)
+{
+    for (unsigned i = 0; i < 4; ++i)
+        bytes[i] = (uint8_t)(word >> (8u * i));
+}
+
+size_t parameter_store_encode_calibration(const uint32_t uid[3], uint8_t *bytes, size_t capacity)
+{
+    if (!catalog_initialized || !uid || !bytes || capacity < CALIBRATION_BYTES)
+        return 0u;
+    write_calibration_word(bytes, 1u);
+    for (unsigned i = 0; i < 3; ++i)
+        write_calibration_word(bytes + 4u * (i + 1u), uid[i]);
+    for (unsigned i = 0; i < CALIBRATION_COUNT; ++i) {
+        const int index = parameter_store_find(calibration_names[i]);
+        if (index < 0)
+            return 0u;
+        uint32_t word;
+        memcpy(&word, &values[index], sizeof(word));
+        write_calibration_word(bytes + CALIBRATION_HEADER + 4u * i, word);
+    }
+    return CALIBRATION_BYTES;
+}
+
+int parameter_store_restore_calibration(const uint32_t uid[3], const uint8_t *bytes, size_t length)
+{
+    if (!catalog_initialized || !uid || !bytes || length != CALIBRATION_BYTES ||
+        calibration_word(bytes) != 1u)
+        return 0;
+    for (unsigned i = 0; i < 3; ++i)
+        if (calibration_word(bytes + 4u * (i + 1u)) != uid[i])
+            return 0;
+
+    unsigned indices[CALIBRATION_COUNT];
+    float restored[CALIBRATION_COUNT];
+    for (unsigned i = 0; i < CALIBRATION_COUNT; ++i) {
+        const int index = parameter_store_find(calibration_names[i]);
+        const uint32_t word = calibration_word(bytes + CALIBRATION_HEADER + 4u * i);
+        memcpy(&restored[i], &word, sizeof(word));
+        const float value = restored[i];
+        if (index < 0 || !parameter_store_writable((unsigned)index) || !isfinite(value) ||
+            value < ground_parameters[index].minimum || value > ground_parameters[index].maximum)
+            return 0;
+        if (strstr(calibration_names[i], "_OK") && value != 0.0f && value != 1.0f)
+            return 0;
+        indices[i] = (unsigned)index;
+    }
+    /* Throttle legitimately uses a trim at the minimum endpoint. */
+    for (unsigned i = CALIBRATION_COUNT - 13u; i < CALIBRATION_COUNT - 1u; i += 3u)
+        if (restored[i] >= restored[i + 1u] ||
+            restored[i + 2u] < restored[i] || restored[i + 2u] > restored[i + 1u])
+            return 0;
+    for (unsigned i = 0; i < CALIBRATION_COUNT; ++i)
+        values[indices[i]] = restored[i];
+    return 1;
+}

@@ -91,6 +91,10 @@ void runtime_data_set_event_epochs(const FmsStateSnapshot *snapshot);
 bool runtime_data_take_log_event(RuntimeEvent *event);
 #endif
 #ifdef FLIGHT_NOR_LOG_ENABLE
+void runtime_calibration_storage_load(void);
+void runtime_calibration_storage_queue(void);
+void runtime_calibration_storage_step(void);
+void runtime_calibration_storage_print(void);
 bool runtime_data_take_critical_event(RuntimeEvent *event);
 bool runtime_nor_writes_allowed(void);
 #endif

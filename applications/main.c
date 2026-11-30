@@ -21,6 +21,10 @@ void flight_bench_cpu_install(void);
 #if defined(FLIGHT_RUNTIME_TARGET_VALIDATION) && defined(FLIGHT_BENCH_CLOSED_LOOP)
 void flight_lifecycle_debug_service(void);
 #endif
+#if defined(FLIGHT_RUNTIME_TARGET_VALIDATION) && defined(FLIGHT_NOR_LOG_ENABLE) && \
+    !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_BENCH_CLOSED_LOOP)
+void flight_calibration_debug_service(void);
+#endif
 
 int main(void)
 {
@@ -44,6 +48,10 @@ int main(void)
 #endif
 #if defined(FLIGHT_RUNTIME_TARGET_VALIDATION) && defined(FLIGHT_BENCH_CLOSED_LOOP)
         flight_lifecycle_debug_service();
+#endif
+#if defined(FLIGHT_RUNTIME_TARGET_VALIDATION) && defined(FLIGHT_NOR_LOG_ENABLE) && \
+    !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_BENCH_CLOSED_LOOP)
+        flight_calibration_debug_service();
 #endif
         rt_thread_mdelay(1000);
     }

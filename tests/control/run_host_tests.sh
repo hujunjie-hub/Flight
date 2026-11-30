@@ -35,3 +35,9 @@ fms=middleware/model/fms/quad_x4
     tests/control/test_parameter_restart.c middleware/param/parameter_store.c \
     -lm -o "$binary"
 "$binary"
+
+calibration_journal=middleware/storage/calibration_journal
+"${CC:-cc}" -std=c99 -O2 -Wall -Wextra -Werror -I "$calibration_journal" \
+    tests/control/test_calibration_journal.c "$calibration_journal/calibration_journal.c" \
+    -o "$binary"
+"$binary"

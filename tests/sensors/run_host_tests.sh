@@ -55,3 +55,10 @@ $CXX $CXXFLAGS -DFLIGHT_M3_FULL_RATE_AIDING \
 "$OUT/test_calibration_service" | tee -a "$OUT/test.log"
 "$OUT/test_bmp585_timing" | tee -a "$OUT/test.log"
 "$OUT/test_replay_checkpoint_boundary" | tee -a "$OUT/test.log"
+
+# shellcheck disable=SC2086
+$CC $CFLAGS -I"$ROOT/middleware/sensor" \
+    "$ROOT/middleware/sensor/source_health/sensor_integrity.c" \
+    "$ROOT/tests/sensors/test_sensor_integrity_cadence.c" \
+    -o "$OUT/test_sensor_integrity_cadence"
+"$OUT/test_sensor_integrity_cadence" | tee -a "$OUT/test.log"
