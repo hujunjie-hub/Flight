@@ -25,9 +25,9 @@
 #include "attitude_rate_control/controller_internal.h"
 
 enum { HORIZON = 20, MOVES = 5, SWEEPS = 3, BACKTRACKS = 3 };
-/* Reserve wall time for preemptions and result publication once a feasible
- * rollout exists. The hard deadline still applies to every returned plan. */
-static const uint64_t refinement_reserve_us = 600u;
+/* Leave one fast-loop period, less the publication margin, for preemption.
+ * This ends optional refinement only after checking a feasible rollout. */
+static const uint32_t refinement_reserve_us = 950u;
 static const float step_s = 0.020f;
 static const float constraint_tolerance = 0.001f;
 
@@ -436,13 +436,18 @@ Status nmpc_plan(const ControllerInput *input, const ProductControllerConfigPayl
     budget_begin(deadline_us);
     const uint64_t time = input->control_time_us +
         (uint64_t)(config->actuation_preview_delay_s * 1000000.0f);
+    uint32_t reference_step;
+    Status status = control_reference_grid(input->reference, &reference_step);
+    if (status != STATUS_OK)
+        return finish_solve(status);
     ProductMotionPoint point;
-    Status status = control_sample_reference(input->reference, time, &point);
+    status = control_sample_reference_on_grid(input->reference, time, reference_step, &point);
     if (status != STATUS_OK)
         return finish_solve(status);
     memcpy(work.feedforward[0], point.acceleration_ned_mps2, sizeof(work.feedforward[0]));
     for (unsigned i = 0; i < HORIZON; ++i) {
-        status = control_sample_reference(input->reference, time + (i + 1u) * NMPC_PERIOD_US, &work.points[i]);
+        status = control_sample_reference_on_grid(input->reference,
+            time + (i + 1u) * NMPC_PERIOD_US, reference_step, &work.points[i]);
         if (status != STATUS_OK)
             return finish_solve(status);
         if (i + 1u < MOVES)
@@ -480,7 +485,7 @@ Status nmpc_plan(const ControllerInput *input, const ProductControllerConfigPayl
     out->step_norm = 0.0f;
     for (unsigned sweep = 0; sweep < SWEEPS; ++sweep) {
         const uint32_t reserve = best_violation <= constraint_tolerance
-            ? (uint32_t)refinement_reserve_us : 0u;
+            ? refinement_reserve_us : 0u;
         if (budget_expired(reserve))
             break;
         const float max_gradient = backward_gradient(&limits, seed);
@@ -504,8 +509,10 @@ Status nmpc_plan(const ControllerInput *input, const ProductControllerConfigPayl
             }
             float trial_violation = 0.0f;
             int rollout_aborted = 0;
-            const float cost = rollout(&limits, initial, seed, work.trial, &trial_violation, 0,
-                                       reserve, &rollout_aborted);
+            /* The gradient pass only resumes after an accepted trial. Keep
+             * its stages during evaluation so it needs no second rollout. */
+            const float cost = rollout(&limits, initial, seed, work.trial, &trial_violation,
+                                       sweep + 1u < SWEEPS, reserve, &rollout_aborted);
             if (rollout_aborted)
                 break;
             const int trial_feasible = trial_violation <= constraint_tolerance;
@@ -521,14 +528,6 @@ Status nmpc_plan(const ControllerInput *input, const ProductControllerConfigPayl
         }
         if (!improved || budget_expired(reserve))
             break;
-        if (sweep + 1u < SWEEPS) {
-            int record_aborted = 0;
-            const float recorded = rollout(&limits, initial, seed, work.best, &best_violation, 1,
-                                           reserve, &record_aborted);
-            if (record_aborted)
-                break;
-            best_cost = recorded;
-        }
     }
     if (budget_expired(0u))
         return finish_solve(STATUS_DEADLINE_MISSED);

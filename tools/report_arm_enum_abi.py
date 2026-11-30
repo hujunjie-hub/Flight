@@ -18,8 +18,20 @@ def enum_attribute(readelf, path):
     return match.group(1).strip() if match else "unspecified"
 
 
-def build_report(build_root, elf, readelf):
-    objects = sorted(Path(build_root).rglob("*.o"))
+ENUM_NEUTRAL_ASSEMBLY = {
+    "h723_reset_enum_neutral.o", "cortex_m7_context_enum_neutral.o",
+}
+
+
+def build_report(build_root, elf, readelf, expected, link_map):
+    if link_map:
+        loaded = re.findall(r"^LOAD (.+\.o)\s*$",
+                            Path(link_map).read_text(encoding="utf-8"), re.MULTILINE)
+        base = Path(build_root).resolve()
+        objects = sorted({Path(name) for name in loaded
+                          if Path(name).resolve().is_relative_to(base)})
+    else:
+        objects = sorted(Path(build_root).rglob("*.o"))
     counts = collections.Counter()
     by_attribute = collections.defaultdict(list)
     for obj in objects:
@@ -47,38 +59,45 @@ def build_report(build_root, elf, readelf):
             lines.append("%s objects:" % attribute)
             lines.extend("  " + path for path in paths)
 
-    if elf_attribute.lower() not in ("int", "forced"):
+    compatible = {expected, "forced"} if expected == "int" else {expected}
+    mismatches = [
+        (attribute, path) for attribute, paths in by_attribute.items()
+        for path in paths if attribute.lower() not in compatible and
+        not (attribute == "unspecified" and Path(path).name in ENUM_NEUTRAL_ASSEMBLY)
+    ]
+    passed = bool(objects) and elf_attribute.lower() in compatible and not mismatches
+    lines.append("Expected matching build convention: %s" % expected)
+    if not passed:
         lines.append(
-            "WARNING: final ELF does not advertise 32-bit enum size. "
-            "Do not treat the ABI enum-width check as passed."
+            "ERROR: final ELF and build objects must match the expected enum convention."
         )
-    return "\n".join(lines) + "\n"
+        lines.extend("  %s: %s" % item for item in mismatches)
+    else:
+        lines.append("Enum convention: PASS")
+    return "\n".join(lines) + "\n", passed
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--build-root", default="build")
     parser.add_argument("--elf", default="Flight.elf")
+    parser.add_argument("--map", dest="link_map")
     parser.add_argument("--readelf", default=shutil.which("arm-none-eabi-readelf") or "readelf")
     parser.add_argument("--output", default="")
-    parser.add_argument("--require-int", action="store_true")
+    gates = parser.add_mutually_exclusive_group()
+    gates.add_argument("--require-int", action="store_true")
+    gates.add_argument("--require-uniform", choices=("small", "int"))
     args = parser.parse_args()
 
-    report = build_report(args.build_root, args.elf, args.readelf)
+    report, passed = build_report(args.build_root, args.elf, args.readelf,
+                                  args.require_uniform or "int", args.link_map)
     print(report, end="")
     if args.output:
         output = Path(args.output)
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(report, encoding="utf-8")
-    if args.require_int:
-        elf_attribute = enum_attribute(args.readelf, args.elf).lower()
-        object_attributes = [
-            enum_attribute(args.readelf, obj).lower()
-            for obj in Path(args.build_root).rglob("*.o")
-        ]
-        return 0 if elf_attribute in ("int", "forced") and all(
-            attribute in ("int", "forced") for attribute in object_attributes
-        ) else 1
+    if args.require_int or args.require_uniform:
+        return 0 if passed else 1
     return 0
 
 

@@ -18,6 +18,9 @@
 #if defined(FLIGHT_BENCH_CPU_PROBE)
 void flight_bench_cpu_install(void);
 #endif
+#if defined(FLIGHT_RUNTIME_TARGET_VALIDATION) && defined(FLIGHT_BENCH_CLOSED_LOOP)
+void flight_lifecycle_debug_service(void);
+#endif
 
 int main(void)
 {
@@ -38,6 +41,9 @@ int main(void)
     {
 #ifdef FLIGHT_RUNTIME_ENABLE
         (void)runtime_service();
+#endif
+#if defined(FLIGHT_RUNTIME_TARGET_VALIDATION) && defined(FLIGHT_BENCH_CLOSED_LOOP)
+        flight_lifecycle_debug_service();
 #endif
         rt_thread_mdelay(1000);
     }

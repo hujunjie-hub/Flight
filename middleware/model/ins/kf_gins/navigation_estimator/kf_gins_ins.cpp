@@ -1194,6 +1194,13 @@ void publish(uint64_t now) {
 constexpr double kAlignmentGyroVarianceMax = 1e-4;   /* (rad/s)^2 */
 constexpr double kAlignmentAccelVarianceMax = 1e-2;  /* (m/s^2)^2 */
 
+#if defined(FLIGHT_M3_COST_PROBE)
+/* Immediate motion, gyro variance, accel variance, successful alignment,
+ * last rejected acceleration norm (mm/s²), angular rate norm (µrad/s),
+ * last failing axis and variance (scaled by 1e9). */
+volatile uint32_t m3_alignment_probe[8];
+#endif
+
 __attribute__((noinline)) Status align_sample(const kfg::ImuSample &in,
                                               const ClockInstant &now) {
   kfg::ImuIncrement increment{};
@@ -1206,6 +1213,11 @@ __attribute__((noinline)) Status align_sample(const kfg::ImuSample &in,
     gn += in.gyro_radps(i, 0) * in.gyro_radps(i, 0);
   }
   if (std::fabs(std::sqrt(an) - g) > .3 || std::sqrt(gn) > .05) {
+#if defined(FLIGHT_M3_COST_PROBE)
+    ++m3_alignment_probe[0];
+    m3_alignment_probe[4] = static_cast<uint32_t>(std::sqrt(an) * 1000.0);
+    m3_alignment_probe[5] = static_cast<uint32_t>(std::sqrt(gn) * 1000000.0);
+#endif
     reset_alignment();
     return STATUS_NOT_READY;
   }
@@ -1227,6 +1239,11 @@ __attribute__((noinline)) Status align_sample(const kfg::ImuSample &in,
     const double variance = nav.sum_sq[i] / nav.alignment_count - mean * mean;
     if (variance > (i < 3 ? kAlignmentGyroVarianceMax
                           : kAlignmentAccelVarianceMax)) {
+#if defined(FLIGHT_M3_COST_PROBE)
+      ++m3_alignment_probe[i < 3 ? 1 : 2];
+      m3_alignment_probe[6] = static_cast<uint32_t>(i);
+      m3_alignment_probe[7] = static_cast<uint32_t>(variance * 1e9);
+#endif
       reset_alignment();
       return STATUS_NOT_READY;
     }
@@ -1291,6 +1308,9 @@ __attribute__((noinline)) Status align_sample(const kfg::ImuSample &in,
   const Status status = initialize_core(initial, false);
   if (status)
     return status;
+#if defined(FLIGHT_M3_COST_PROBE)
+  ++m3_alignment_probe[3];
+#endif
   /* Seed the next increment at this exact alignment boundary. */
   nav.builder.push(in, increment);
   checkpoint();
@@ -1453,6 +1473,12 @@ extern "C" Status ins_model_set_sensor_policy(const SensorUsePolicy *policy,
   }
   return STATUS_OK;
 }
+#if defined(FLIGHT_BENCH_CLOSED_LOOP)
+/* First fault of the navigation epoch. Retain the original cause when
+ * following valid frames return NOT_READY because the estimator is lost. */
+volatile uint32_t flight_bench_imu_loss[6];
+#endif
+
 extern "C" Status ins_model_push_imu(const ImuSample *sample) {
   if (!nav_ptr || !nav.initialized)
     return STATUS_NOT_READY;
@@ -1481,9 +1507,18 @@ extern "C" Status ins_model_push_imu(const ImuSample *sample) {
   kfg::ImuIncrement increment{};
   const auto result = nav.builder.push(in, increment);
   if (result != kfg::kAdapterSeed && result != kfg::kAdapterIncrement) {
-    if (nav.ready)
+    if (nav.ready) {
+#if defined(FLIGHT_BENCH_CLOSED_LOOP)
+      flight_bench_imu_loss[0] = 1u; /* increment builder */
+      flight_bench_imu_loss[1] = static_cast<uint32_t>(result);
+      flight_bench_imu_loss[2] = in.sequence - nav.last_imu.sample_sequence;
+      flight_bench_imu_loss[3] =
+          static_cast<uint32_t>(in.sample_time_us - nav.last_imu.header.timestamp_sample_us);
+      flight_bench_imu_loss[4] = static_cast<uint32_t>(now.monotonic_us - in.sample_time_us);
+      flight_bench_imu_loss[5] = nav.state_epoch;
+#endif
       nav.lost = true;
-    else {
+    } else {
       reset_alignment();
       nav.builder.reset();
     }
@@ -1512,7 +1547,16 @@ extern "C" Status ins_model_push_imu(const ImuSample *sample) {
   if (!nav.ready)
     return align_sample(in, now);
   if (result == kfg::kAdapterIncrement) {
-    if (nav.active().propagate(increment) != kfg::kOk) {
+    const auto propagation = nav.active().propagate(increment);
+    if (propagation != kfg::kOk) {
+#if defined(FLIGHT_BENCH_CLOSED_LOOP)
+      flight_bench_imu_loss[0] = 2u; /* numerical propagation */
+      flight_bench_imu_loss[1] = static_cast<uint32_t>(propagation);
+      flight_bench_imu_loss[2] = in.sequence;
+      flight_bench_imu_loss[3] = static_cast<uint32_t>(increment.dt * 1000000.0);
+      flight_bench_imu_loss[4] = static_cast<uint32_t>(now.monotonic_us - in.sample_time_us);
+      flight_bench_imu_loss[5] = nav.state_epoch;
+#endif
       ++nav.health.covariance_fault_count;
       nav.lost = true;
       publish(now.monotonic_us);
@@ -2336,11 +2380,10 @@ extern "C" Status ins_model_update(uint64_t now, bool defer_aiding) {
   if(replay_budget_us && now-replay_period_start>=replay_period_us) {
     replay_period_start=now; replay_spent_us=0;
   }
-  /* Hold new replay work during the scheduler's short control window.
-   * Preserve pending records, credit and urgent deadlines. The live IMU
-   * state was already propagated by ins_model_push_imu. */
+  /* Hold replay and candidate catch-up during the short control window while
+   * the batch has headroom. The live IMU state still propagates normally. */
   if (defer_aiding && replay_budget_us && nav.ready && !nav.lost &&
-      !nav.candidate_ready && (!nav.pending ||
+      (!nav.pending ||
           (nav.pending_deadline > now && nav.pending_deadline - now > replay_period_us))) {
     publish(now);
     return nav.pending ? STATUS_NOT_READY : STATUS_OK;

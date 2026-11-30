@@ -1,8 +1,8 @@
 /*
  * H723-only Runtime lifecycle validation.
  *
- * Enabled only by FLIGHT_RUNTIME_TARGET_VALIDATION. The command is guarded by
- * BENCH_INHIBIT and must only be used with propellers disconnected.
+ * Enabled only by FLIGHT_RUNTIME_TARGET_VALIDATION. The test requires inhibited
+ * outputs and must only be used with propellers disconnected.
  */
 #include <stdlib.h>
 #include <rtthread.h>
@@ -14,6 +14,18 @@
 #define TARGET_TEST_MAX_CYCLES 32u
 #define TARGET_TEST_SERVICE_RETRIES 500u
 
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+/* SWD access when the target has no console connection. The main thread
+ * runs the test so every managed task can be stopped and joined. */
+#define TARGET_TEST_SWD_REQUEST 0x4c494645u
+static volatile struct {
+    uint32_t request;
+    int32_t result;
+    uint32_t isr_passes;
+    uint32_t cleanup_passes;
+} flight_lifecycle_debug;
+#endif
+
 static volatile rt_uint8_t g_isr_test_done;
 static volatile int g_isr_running_before;
 static volatile int g_isr_running_after;
@@ -21,6 +33,17 @@ static volatile int g_isr_stop_status;
 static volatile int g_isr_shutdown_status;
 static volatile int g_isr_task_stop_status;
 static volatile int g_isr_service_status;
+
+static bool test_outputs_inhibited(void)
+{
+#if defined(FLIGHT_BENCH_CLOSED_LOOP) && defined(FLIGHT_BENCH_ACTUATOR_DRYRUN)
+    /* This build substitutes the device adapter itself. The M7 simulation
+     * policy exercises the guard without initializing a physical DShot path. */
+    return runtime_running();
+#else
+    return runtime_bench_inhibit_active();
+#endif
+}
 
 /*
  * The BSP uses IWDG for watchdog servicing and does not install a WWDG IRQ
@@ -154,9 +177,9 @@ static int flight_lifecycle_test(int argc, char **argv)
         cycles = (unsigned)parsed;
     }
 
-    if (!runtime_bench_inhibit_active())
+    if (!test_outputs_inhibited())
     {
-        rt_kprintf("[flight-test] REFUSED: Runtime must be running with BENCH_INHIBIT active.\n");
+        rt_kprintf("[flight-test] REFUSED: Runtime must be running with inhibited outputs.\n");
         return -RT_ERROR;
     }
 
@@ -172,9 +195,9 @@ static int flight_lifecycle_test(int argc, char **argv)
                 rt_kprintf("[flight-test] cycle %u Start failed\n", cycle + 1u);
                 return -RT_ERROR;
             }
-            if (!runtime_bench_inhibit_active())
+            if (!test_outputs_inhibited())
             {
-                rt_kprintf("[flight-test] cycle %u lost BENCH_INHIBIT\n", cycle + 1u);
+                rt_kprintf("[flight-test] cycle %u lost output inhibition\n", cycle + 1u);
                 (void)runtime_stop();
                 return -RT_ERROR;
             }
@@ -195,14 +218,20 @@ static int flight_lifecycle_test(int argc, char **argv)
             (void)stop_and_verify_idle_cleanup(cycle + 1u);
             return -RT_ERROR;
         }
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+        ++flight_lifecycle_debug.isr_passes;
+#endif
 
         if (stop_and_verify_idle_cleanup(cycle + 1u) != RT_EOK)
         {
             return -RT_ERROR;
         }
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+        ++flight_lifecycle_debug.cleanup_passes;
+#endif
     }
 
-    if (runtime_start() != RT_EOK || !runtime_bench_inhibit_active())
+    if (runtime_start() != RT_EOK || !test_outputs_inhibited())
     {
         rt_kprintf("[flight-test] Runtime restore failed after validation\n");
         return -RT_ERROR;
@@ -213,4 +242,18 @@ static int flight_lifecycle_test(int argc, char **argv)
     return RT_EOK;
 }
 MSH_CMD_EXPORT_ALIAS(flight_lifecycle_test, flight_lifecycle_test,
-                     "Test Runtime lifecycle, ISR boundary and idle cleanup (BENCH_INHIBIT only)");
+                     "Test Runtime lifecycle, ISR boundary and idle cleanup with inhibited outputs");
+
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+void flight_lifecycle_debug_service(void)
+{
+    if (flight_lifecycle_debug.request != TARGET_TEST_SWD_REQUEST)
+        return;
+
+    flight_lifecycle_debug.request = 0u;
+    flight_lifecycle_debug.result = 1; /* Running; the test returns zero or a negative code. */
+    flight_lifecycle_debug.isr_passes = 0u;
+    flight_lifecycle_debug.cleanup_passes = 0u;
+    flight_lifecycle_debug.result = flight_lifecycle_test(1, RT_NULL);
+}
+#endif

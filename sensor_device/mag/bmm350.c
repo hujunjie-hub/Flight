@@ -2114,6 +2114,8 @@ static rt_tick_t g_mag_status_tick;
 static uint8_t g_mag_ready;  /* part configured, bus and timebase held */
 static uint8_t g_mag_opened; /* single owner currently holds the device open */
 static volatile uint32_t g_mag_drdy_tick, g_mag_drdy_sequence;
+static struct rt_event g_mag_data_ready;
+static bool g_mag_edge_enabled;
 static uint32_t g_mag_drdy_consumed, g_mag_tick_hz, g_mag_drdy_min_ticks;
 #if defined(FLIGHT_M3_COST_PROBE)
 volatile uint32_t bmm350_capture_probe[8]; /* early edge, ambiguous latch, stale/missing, captured,
@@ -2135,6 +2137,17 @@ static void mag_drdy_isr(void *parameter)
     }
     g_mag_drdy_tick = raw;
     ++g_mag_drdy_sequence;
+    (void)rt_event_send(&g_mag_data_ready, 1u);
+}
+
+void bmm350_wait_data_ready(rt_int32_t timeout)
+{
+    rt_uint32_t received;
+    if (g_mag_edge_enabled)
+        (void)rt_event_recv(&g_mag_data_ready, 1u, RT_EVENT_FLAG_OR |
+                            RT_EVENT_FLAG_CLEAR, timeout, &received);
+    else
+        (void)rt_thread_delay(timeout);
 }
 
 static int timebase_now(uint64_t *ticks)
@@ -2226,10 +2239,19 @@ static rt_err_t mag_init(rt_device_t dev)
     rt_pin_mode(MAG_DATA_READY_PIN, PIN_MODE_INPUT);
     if (rt_device_control(g_timebase, TIMEBASE_CTRL_GET_TICK_HZ, &g_mag_tick_hz) == RT_EOK &&
         g_mag_tick_hz != 0u &&
-        rt_pin_attach_irq(MAG_DATA_READY_PIN, PIN_IRQ_MODE_RISING, mag_drdy_isr, RT_NULL) == RT_EOK)
+        rt_event_init(&g_mag_data_ready, "mag_dr", RT_IPC_FLAG_PRIO) == RT_EOK)
     {
         g_mag_drdy_min_ticks = g_mag_tick_hz / 200u;
-        (void)rt_pin_irq_enable(MAG_DATA_READY_PIN, PIN_IRQ_ENABLE);
+        if (rt_pin_attach_irq(MAG_DATA_READY_PIN, PIN_IRQ_MODE_RISING,
+                              mag_drdy_isr, RT_NULL) == RT_EOK)
+        {
+            g_mag_edge_enabled =
+                rt_pin_irq_enable(MAG_DATA_READY_PIN, PIN_IRQ_ENABLE) == RT_EOK;
+            if (!g_mag_edge_enabled)
+                (void)rt_pin_detach_irq(MAG_DATA_READY_PIN);
+        }
+        if (!g_mag_edge_enabled)
+            (void)rt_event_detach(&g_mag_data_ready);
     }
     g_mag_ready = 1u;
     return RT_EOK;

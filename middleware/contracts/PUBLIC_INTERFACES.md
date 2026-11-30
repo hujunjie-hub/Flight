@@ -33,8 +33,8 @@ Developers bind implementations in the corresponding module build configuration.
 | Item | Value |
 |---|---|
 | `CONTRACT_SCHEMA_MAJOR` / `MINOR` | 6 / 0 |
-| `PORT_API_REVISION` | `0x00010906` |
-| `PRODUCT_CONTRACT_REVISION` | `0x00010906` |
+| `PORT_API_REVISION` | `0x00010907` |
+| `PRODUCT_CONTRACT_REVISION` | `0x00010907` |
 | `PRODUCT_PROFILE_ID` | `0x00010001` |
 | `ContractHeader` size | 88 bytes |
 

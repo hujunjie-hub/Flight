@@ -162,11 +162,13 @@ static void publish_fcu_sensor_metrics(uint64_t now, uint64_t boot) {
   telemetry_link_send(FCU_SENSOR_METRICS_ID, FCU_SENSOR_METRICS_CRC, p, FCU_SENSOR_METRICS_LEN);
 }
 
+/* Both publications run only in the communication owner. */
+static PreArmCheckResult telemetry_prearm;
+
 void comm_gcs_publish_flight_status(uint64_t now) {
   NavigationSnapshot nav = {0};
   NavigationCapability cap = {0};
   FmsStateSnapshot fms = {0};
-  PreArmCheckResult prearm = {0};
   TimeServiceStatus time = {0};
   LocalTimebaseDisciplineStatus discipline = {0};
   RuntimeStats stats = {0};
@@ -183,7 +185,7 @@ void comm_gcs_publish_flight_status(uint64_t now) {
       runtime_get_navigation(&nav, &cap) == STATUS_OK &&
       runtime_data_header_is_current(&nav.header, now);
   const bool have_fms =
-      runtime_get_fms(&fms, &prearm) == STATUS_OK &&
+      runtime_get_fms(&fms, &telemetry_prearm) == STATUS_OK &&
       runtime_data_header_is_current(&fms.header, now);
   runtime_get_stats(&stats);
 
@@ -203,9 +205,9 @@ void comm_gcs_publish_flight_status(uint64_t now) {
     memset(p, 0, sizeof(p));
     wire_u64(p + FCU_PREARM_STATUS_TIME_BOOT_US, now);
     wire_u64(p + FCU_PREARM_STATUS_BOOT_ID, clock.boot_id);
-    wire_u64(p + FCU_PREARM_STATUS_EVIDENCE_TIME_US, prearm.checked_at_us);
+    wire_u64(p + FCU_PREARM_STATUS_EVIDENCE_TIME_US, telemetry_prearm.checked_at_us);
     wire_u32(p + FCU_PREARM_STATUS_PROFILE_ID, PRODUCT_PROFILE_ID);
-    wire_u32(p + FCU_PREARM_STATUS_CHECK_EPOCH, prearm.check_epoch);
+    wire_u32(p + FCU_PREARM_STATUS_CHECK_EPOCH, telemetry_prearm.check_epoch);
     wire_u32(p + FCU_PREARM_STATUS_REASON_CODE, 19u); /* bench output policy */
     wire_u16(p + FCU_PREARM_STATUS_CHECK_ID, 5u); /* ACTUATOR_OUTPUT_READY */
     /* A per-check message: inhibited output is an explicit FAIL. */
@@ -267,7 +269,7 @@ void comm_gcs_publish_standard_navigation(uint64_t now)
   NavigationSnapshot nav = {0};
   ProductHomeTargetSnapshot home = {0};
   uint8_t p[32] = {0};
-  const bool snapshot = runtime_running() && runtime_data_lock(RT_WAITING_FOREVER);
+  const bool snapshot = runtime_running() && runtime_data_lock(1);
   if (snapshot) {
     nav = runtime_data.nav;
     home = runtime_data.bundle.directive.payload.home;
@@ -389,10 +391,9 @@ static void write_standard_sensor_status(uint8_t *payload, int prearm_ready, int
 void comm_gcs_publish_standard_status(uint64_t now)
 {
   FmsStateSnapshot fms = {0};
-  PreArmCheckResult prearm = {0};
   uint8_t heartbeat[9] = {0,0,0,0,2,0,1,3,3}; /* CUSTOM_MODE_ENABLED */
   uint8_t status[31] = {0};
-  if (!runtime_get_fms(&fms, &prearm) && runtime_data_header_is_current(&fms.header, now)) {
+  if (!runtime_get_fms(&fms, &telemetry_prearm) && runtime_data_header_is_current(&fms.header, now)) {
     wire_u32(heartbeat, fms.flight_mode);
     if (fms.arm_state == ARM_STATE_ARMED) {
       heartbeat[6] |= 128; /* SAFETY_ARMED */

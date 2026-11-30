@@ -19,10 +19,9 @@
 #define CONTRACT_SCHEMA_MAJOR 6u
 #define CONTRACT_SCHEMA_MINOR 0u
 
-/* Public Port API revision (QUAD_X4).  CR-V191-M45-01 changed the product
- * payload layout; Schema 6.0 stays because the common envelope/messages did
- * not change.  Consumers must recompile and match this revision. */
-#define PORT_API_REVISION 0x00010906u
+/* The NMPC feedback pointer extends the in-process FMS input view. Consumers
+ * must recompile for this Port revision. The message schema stays 6.0. */
+#define PORT_API_REVISION 0x00010907u
 
 /* Canonical ABI model used by the ABI lock/report tooling.  Bumping this
  * value requires regenerating the selected product ABI lock in middleware/. */
@@ -71,5 +70,15 @@
 /* All public headers are self-contained and only require <stdint.h> and
  * <stddef.h>; they must never rely on HAL, RT-Thread or vendor headers. */
 #include <stdint.h>
+
+/* Public enum types have an explicit 32-bit ABI even when the ARM toolchain
+ * uses its vendor runtime's short-enum convention for private types. */
+#if defined(__GNUC__) && !defined(__clang__)
+#  define CONTRACT_ENUM32 __attribute__((mode(SI)))
+#else
+#  define CONTRACT_ENUM32
+#endif
+#define CONTRACT_ASSERT_ENUM32(type) \
+    CONTRACT_STATIC_ASSERT(sizeof(type) == 4u, #type " must be 32 bits")
 
 #endif /* CONTRACT_VERSION_H */

@@ -168,7 +168,7 @@ typedef struct {
 
 #define SENSOR_USE_EVAL_ALLOW_SHADOW (1u << 0)
 
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   SENSOR_CONSISTENCY_REASON_NONE = 0,
   SENSOR_CONSISTENCY_REASON_POLICY_DISABLED = 1,
   SENSOR_CONSISTENCY_REASON_TIME_NOT_READY = 2,
@@ -179,6 +179,7 @@ typedef enum {
   SENSOR_CONSISTENCY_REASON_EVIDENCE_TIMEOUT = 7,
   SENSOR_CONSISTENCY_REASON_VERSION_MISMATCH = 8
 } SensorConsistencyReason;
+CONTRACT_ASSERT_ENUM32(SensorConsistencyReason);
 
 typedef struct {
   ContractHeader header;
@@ -207,13 +208,14 @@ typedef struct {
 /* M4 vehicle operation policy (spec 02 sections 1.8)                         */
 /* ------------------------------------------------------------------------- */
 
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   LANDED_STATE_UNKNOWN = 0,
   LANDED_STATE_LANDED = 1,
   LANDED_STATE_IN_AIR = 2,
   LANDED_STATE_TAKEOFF = 3,
   LANDED_STATE_LANDING = 4
 } LandedState;
+CONTRACT_ASSERT_ENUM32(LandedState);
 
 typedef struct {
   ContractHeader header;
@@ -408,7 +410,7 @@ typedef struct {
 #define CONTROL_DOF_YAW_TORQUE   (1u << 3)
 
 /* ControlCapability.reason_code stable registry; layout unchanged. */
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   CONTROL_REASON_NONE = 0x0000,
   CONTROL_REASON_ALLOCATOR_INFEASIBLE = 0x0701,
   CONTROL_REASON_ALLOCATOR_RANK_DEFICIENT = 0x0702,
@@ -416,6 +418,7 @@ typedef enum {
   CONTROL_REASON_ACTUATOR_LIMITED = 0x0704,
   CONTROL_REASON_MPC_HOVER_OUTSIDE_APPROX_DOMAIN = 0x0705
 } ControlReasonCode;
+CONTRACT_ASSERT_ENUM32(ControlReasonCode);
 
 typedef struct {
   ContractHeader header;
@@ -528,7 +531,7 @@ typedef struct {
 #define DECISION_REJECT          2u
 #define DECISION_FORCE_SAFE_ACTION 3u
 
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   GUIDANCE_STATE_INACTIVE = 0,
   GUIDANCE_STATE_READY = 1,
   GUIDANCE_STATE_ACTIVE = 2,
@@ -536,8 +539,9 @@ typedef enum {
   GUIDANCE_STATE_REJECTED = 4,
   GUIDANCE_STATE_EXPIRED = 5
 } GuidanceRunState;
+CONTRACT_ASSERT_ENUM32(GuidanceRunState);
 
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   GUIDANCE_REFERENCE_NONE = 0,
   GUIDANCE_REFERENCE_TRAJECTORY = 1,
   GUIDANCE_REFERENCE_PILOT_RATE = 2,
@@ -545,10 +549,11 @@ typedef enum {
   GUIDANCE_REFERENCE_ALTITUDE_PILOT = 4,
   GUIDANCE_REFERENCE_ALTITUDE_AUTOMATIC = 5
 } GuidanceReferenceKind;
+CONTRACT_ASSERT_ENUM32(GuidanceReferenceKind);
 
 /* GuidanceStatus.reason_code stable registry; values unique in this Product
  * Contract. */
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   GUIDANCE_REASON_NONE = 0x0000,
   M5_VALIDATION_INPUT_STALE = 0x0601,
   M5_VALIDATION_EPOCH_MISMATCH = 0x0602,
@@ -566,6 +571,7 @@ typedef enum {
   M5_VALIDATION_VEHICLE_ENVELOPE_INVALID = 0x060E,
   M5_VALIDATION_REFERENCE_EXPIRED = 0x060F
 } GuidanceReasonCode;
+CONTRACT_ASSERT_ENUM32(GuidanceReasonCode);
 
 typedef struct {
   ContractHeader header;
@@ -612,12 +618,13 @@ typedef struct {
   uint32_t active_policy_id;
 } FmsStateSnapshot;
 
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   PREARM_NOT_RUN = 0,
   PREARM_RUNNING = 1,
   PREARM_READY = 2,
   PREARM_REJECT = 3
 } PreArmState;
+CONTRACT_ASSERT_ENUM32(PreArmState);
 
 typedef struct {
   ContractHeader header;
@@ -630,12 +637,13 @@ typedef struct {
   uint64_t checked_at_us;
 } PreArmCheckResult;
 
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   PILOT_REFERENCE_NONE = 0,
   PILOT_REFERENCE_RATE = 1,
   PILOT_REFERENCE_ATTITUDE = 2,
   PILOT_REFERENCE_ALTITUDE_ATTITUDE = 3
 } PilotReferenceKind;
+CONTRACT_ASSERT_ENUM32(PilotReferenceKind);
 
 typedef struct {
   ContractHeader header;

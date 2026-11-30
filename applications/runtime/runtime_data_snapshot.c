@@ -10,6 +10,13 @@
 
 #include <string.h>
 
+/* Telemetry may miss a publication under contention. An optional snapshot
+ * must not hold the RC and radio owner indefinitely. */
+static int lock_snapshot(void)
+{
+    return runtime_running() && runtime_data_lock(1);
+}
+
 void runtime_get_stats(RuntimeStats *out)
 {
     if (out)
@@ -25,7 +32,7 @@ Status runtime_get_navigation(NavigationSnapshot *nav, NavigationCapability *cap
     if (!nav || !capability) {
         return STATUS_INVALID_ARGUMENT;
     }
-    if (!runtime_running() || !runtime_data_lock(RT_WAITING_FOREVER)) {
+    if (!lock_snapshot()) {
         return STATUS_NOT_READY;
     }
     *nav = runtime_data.nav;
@@ -39,7 +46,7 @@ Status runtime_get_fms(FmsStateSnapshot *state, PreArmCheckResult *prearm)
     if (!state || !prearm) {
         return STATUS_INVALID_ARGUMENT;
     }
-    if (!runtime_running() || !runtime_data_lock(RT_WAITING_FOREVER)) {
+    if (!lock_snapshot()) {
         return STATUS_NOT_READY;
     }
     *state = runtime_data.fms;
@@ -59,8 +66,7 @@ Status runtime_get_sensor_metrics(RuntimeSensorMetrics *out)
     {
         return STATUS_INVALID_ARGUMENT;
     }
-    if (!runtime_running() || clock_now_us(&now_us) != STATUS_OK ||
-        !runtime_data_lock(RT_WAITING_FOREVER))
+    if (clock_now_us(&now_us) != STATUS_OK || !lock_snapshot())
     {
         return STATUS_NOT_READY;
     }
@@ -136,7 +142,7 @@ Status runtime_get_sensor_health(unsigned index, RuntimeSensorHealth *out)
     {
         return STATUS_INVALID_ARGUMENT;
     }
-    if (!runtime_running() || !runtime_data_lock(RT_WAITING_FOREVER))
+    if (!lock_snapshot())
     {
         return STATUS_NOT_READY;
     }
@@ -152,7 +158,7 @@ Status runtime_get_control(ControlCapability *capability, ControlHealth *health,
     {
         return STATUS_INVALID_ARGUMENT;
     }
-    if (!runtime_running() || !runtime_data_lock(RT_WAITING_FOREVER))
+    if (!lock_snapshot())
     {
         return STATUS_NOT_READY;
     }

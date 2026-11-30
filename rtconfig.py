@@ -48,11 +48,9 @@ if PLATFORM == 'gcc':
     OBJCPY = PREFIX + 'objcopy'
 
     DEVICE = ' -mcpu=cortex-m7 -mthumb -mfpu=fpv5-d16 -mfloat-abi=hard -ffunction-sections -fdata-sections'
-    # GNU Arm defaults to short enums (__ARM_SIZEOF_MINIMAL_ENUM=1).  The
-    # public ICD stores status enums as 32-bit values (02 section 1.4.3) and
-    # the production-header ABI lock assumes 4-byte enums; keep C and C++
-    # layouts aligned with tests/abi.
-    CFLAGS = DEVICE + ' -Dgcc -fno-short-enums -fstack-usage'
+    # Match the GNU Arm runtime's enum convention. Public enum types use
+    # explicit 32-bit declarations and size assertions in the ICD headers.
+    CFLAGS = DEVICE + ' -Dgcc -fshort-enums -fstack-usage'
     # MR-009: the binary32 consumer error model (validate_consumer_curve /
     # consumer_eval_error_bound) assumes round-to-nearest, one rounding per
     # multiply/add and no excess precision. GCC contracts a*b+c into FMA by

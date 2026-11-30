@@ -12,6 +12,7 @@ typedef enum {
 typedef struct {
     struct rt_semaphore imu_event;
     struct rt_semaphore plan_event;
+    struct rt_semaphore mpc_event;
 } RuntimeData;
 
 typedef struct {

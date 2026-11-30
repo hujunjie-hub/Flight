@@ -19,19 +19,30 @@ typedef struct {
 
 /* RT-Thread: a numerically lower value runs first. */
 #define TASK_ACTUATOR_PRIORITY 6u
-#define TASK_SENSOR_PRIORITY 7u
+/* The short, interrupt-driven I2C transactions must get service before the
+ * next conversion overwrites the latched registers. Both remain below the
+ * ADIS DMA owner and the actuator guard. */
+#define TASK_SLOW_SENSOR_PRIORITY 7u
+#define TASK_SENSOR_PRIORITY 8u
+/* The planning event releases a bounded solver burst. The DMA ingest and
+ * M7 guard remain above it. The DRDY threads share its time slice, and the
+ * IMU software queue retains frames while the solver is running. */
+#define TASK_MPC_PRIORITY TASK_SLOW_SENSOR_PRIORITY
+/* UART4 decoding must receive a time slice even under sustained INS replay. */
+#define TASK_GNSS_PRIORITY TASK_SENSOR_PRIORITY
 #define TASK_MISSION_PRIORITY 12u
-#define TASK_MPC_PRIORITY 13u
 #define TASK_SIM_PRIORITY 17u
-#define TASK_COMMUNICATION_PRIORITY 18u
-/* Spec/07 §2.1 logical M2SlowSensorTask priority 10 with a 10 ms deadline.
- * The poll threads run above mission/MPC so a multi-millisecond navigation
- * replay burst or a long critical section cannot delay a 2 ms poll past the
- * 8 ms DRDY association window (measured H723 bench: 10 BMP585 and 14 BMM350
- * samples lost attribution in 120 s at priority 19). Sensor/control tasks (<=7)
- * still preempt this poll, so IMU/M3 timing is unchanged. */
-#define TASK_SLOW_SENSOR_PRIORITY 10u
-#define TASK_SUPERVISOR_PRIORITY 20u
+/* RC and transport service share the planning time slice. Continuous
+ * guidance work must not starve the communication watchdog owner. */
+#define TASK_COMMUNICATION_PRIORITY TASK_MISSION_PRIORITY
+/* Watchdog service + heartbeat audit. The audit is timestamp based, so this
+ * task only has to run often enough to feed the 2 s IWDG. It must therefore
+ * stay above every data-plane owner: at full closed-loop load the 1 kHz
+ * sensor/actuator/mission/MPC work can otherwise keep a priority-20 thread
+ * from ever being scheduled (measured on the H723 bench: supervisor audits
+ * froze while the CPU stayed busy, IWDG reset the board ~2 s into closed loop).
+ * Keeping it just below g_imu (2) costs one ~20 us preemption per 100 ms. */
+#define TASK_SUPERVISOR_PRIORITY 3u
 #define TASK_LOGGER_PRIORITY 24u
 #define TASK_FLASH_PRIORITY 25u
 
@@ -42,6 +53,7 @@ typedef struct {
 #define TASK_ACTUATOR_PERIOD_MS 1u
 #define TASK_SIM_PERIOD_MS 1u
 #define TASK_COMMUNICATION_PERIOD_MS 4u
+#define TASK_GNSS_PERIOD_MS 2u
 #define TASK_SUPERVISOR_PERIOD_MS 100u
 #define TASK_LOGGER_PERIOD_MS 50u
 #define TASK_FLASH_PERIOD_MS 50u
@@ -55,6 +67,7 @@ extern const TaskDescriptor task_communication;
 #if !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
 extern const TaskDescriptor task_barometer;
 extern const TaskDescriptor task_magnetometer;
+extern const TaskDescriptor task_gnss;
 #endif
 extern const TaskDescriptor task_supervisor;
 #ifdef FLIGHT_LOGGER_ENABLE

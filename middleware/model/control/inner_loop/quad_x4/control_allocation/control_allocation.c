@@ -81,11 +81,177 @@ static int feasible(const double a[14][3], const double b[14],
       return 0;
   return 1;
 }
+/* Project the motor half-spaces at a fixed roll/pitch scale onto the
+ * collective axis. The same polygon test is used on both allocation paths. */
+static int collective_bounds(const double a[14][3], const double b[14], double scale,
+                             double *minimum, double *maximum)
+{
+  double lo = 1e100, hi = -1e100;
+  for (int i = 0; i < 14; ++i) {
+    for (int j = i + 1; j < 14; ++j) {
+      const double determinant = a[i][1] * a[j][2] - a[i][2] * a[j][1];
+      if (fabs(determinant) < 1e-12)
+        continue;
+      const double bi = b[i] - a[i][0] * scale;
+      const double bj = b[j] - a[j][0] * scale;
+      const double point[3] = {scale, (bi * a[j][2] - bj * a[i][2]) / determinant,
+                              (a[i][1] * bj - a[j][1] * bi) / determinant};
+      if (feasible(a, b, point)) {
+        lo = fmin(lo, point[1]);
+        hi = fmax(hi, point[1]);
+      }
+    }
+  }
+  *minimum = lo;
+  *maximum = hi;
+  return lo <= hi;
+}
+
+typedef struct {
+  double constant, roll_pitch, yaw;
+} CollectivePlane;
+
+typedef struct {
+  double intercept, slope;
+} YawLine;
+
+static int intersect_axis(double coefficient, double rhs, double *lo, double *hi)
+{
+  if (coefficient > 1e-12)
+    *hi = fmin(*hi, rhs / coefficient);
+  else if (coefficient < -1e-12)
+    *lo = fmax(*lo, rhs / coefficient);
+  else if (rhs < -1e-10)
+    return 0;
+  return *lo <= *hi + 1e-10;
+}
+
+static double collective_envelope(const CollectivePlane planes[5], double scale,
+                                  double yaw, int lower)
+{
+  double value = lower ? -1e100 : 1e100;
+  for (int i = 0; i < 5; ++i) {
+    const double height = planes[i].constant + planes[i].roll_pitch * scale +
+                          planes[i].yaw * yaw;
+    value = lower ? fmax(value, height) : fmin(value, height);
+  }
+  return value;
+}
+
+/* Extremizing a piecewise-linear envelope on an interval only needs its
+ * endpoints and pairwise breakpoints. */
+static double collective_extreme(const CollectivePlane planes[5], double scale,
+                                 double yaw_lo, double yaw_hi, int lower)
+{
+  const double at_lo = collective_envelope(planes, scale, yaw_lo, lower);
+  const double at_hi = collective_envelope(planes, scale, yaw_hi, lower);
+  double extreme = lower ? fmin(at_lo, at_hi) : fmax(at_lo, at_hi);
+  for (int i = 0; i < 5; ++i) {
+    for (int j = i + 1; j < 5; ++j) {
+      const double slope = planes[i].yaw - planes[j].yaw;
+      if (fabs(slope) < 1e-12)
+        continue;
+      const double yaw = (planes[j].constant - planes[i].constant +
+                          (planes[j].roll_pitch - planes[i].roll_pitch) * scale) / slope;
+      if (yaw <= yaw_lo || yaw >= yaw_hi)
+        continue;
+      const double value = collective_envelope(planes, scale, yaw, lower);
+      extreme = lower ? fmin(extreme, value) : fmax(extreme, value);
+    }
+  }
+  return extreme;
+}
+
+/* Eliminate collective, then yaw. Each of the five lower collective
+ * planes must fit under each upper plane. This yields an exact feasible
+ * roll/pitch interval for the ordinary positive-collective motor mix. */
+static int project_allocation(const double a[14][3], const double b[14],
+                              double *scale, double *minimum, double *maximum)
+{
+  CollectivePlane lower[5] = {{-b[13], 0, 0}}, upper[5] = {{b[12], 0, 0}};
+  YawLine lower_yaw[26] = {{0, 0}}, upper_yaw[26] = {{1, 0}};
+  int lower_count = 1, upper_count = 1;
+  double rp_lo = 0, rp_hi = 1;
+  for (int motor = 0; motor < 4; ++motor) {
+    const int row = motor * 2;
+    if (a[row][1] <= 1e-8)
+      return 0; /* Use vertex enumeration for other geometries. */
+    const double inverse = 1.0 / a[row][1];
+    lower[motor + 1] = (CollectivePlane){-b[row + 1] * inverse,
+        -a[row][0] * inverse, -a[row][2] * inverse};
+    upper[motor + 1] = lower[motor + 1];
+    upper[motor + 1].constant = b[row] * inverse;
+  }
+  for (int i = 0; i < 5; ++i) {
+    for (int j = 0; j < 5; ++j) {
+      const double delta_rp = lower[i].roll_pitch - upper[j].roll_pitch;
+      const double delta_yaw = lower[i].yaw - upper[j].yaw;
+      const double rhs = upper[j].constant - lower[i].constant;
+      if (delta_yaw > 1e-12)
+        upper_yaw[upper_count++] = (YawLine){rhs / delta_yaw, -delta_rp / delta_yaw};
+      else if (delta_yaw < -1e-12)
+        lower_yaw[lower_count++] = (YawLine){rhs / delta_yaw, -delta_rp / delta_yaw};
+      else if (!intersect_axis(delta_rp, rhs, &rp_lo, &rp_hi))
+        return 0;
+    }
+  }
+  for (int i = 0; i < lower_count; ++i) {
+    for (int j = 0; j < upper_count; ++j) {
+      if (!intersect_axis(lower_yaw[i].slope - upper_yaw[j].slope,
+                           upper_yaw[j].intercept - lower_yaw[i].intercept, &rp_lo, &rp_hi))
+        return 0;
+    }
+  }
+
+  *scale = fmin(1.0, fmax(0.0, rp_hi));
+  double yaw_lo = 0, yaw_hi = 1;
+  for (int i = 0; i < lower_count; ++i)
+    yaw_lo = fmax(yaw_lo, lower_yaw[i].intercept + lower_yaw[i].slope * *scale);
+  for (int i = 0; i < upper_count; ++i)
+    yaw_hi = fmin(yaw_hi, upper_yaw[i].intercept + upper_yaw[i].slope * *scale);
+  if (yaw_lo > yaw_hi + 1e-10)
+    return 0;
+  yaw_hi = fmax(yaw_lo, yaw_hi);
+
+  *minimum = collective_extreme(lower, *scale, yaw_lo, yaw_hi, 1);
+  *maximum = collective_extreme(upper, *scale, yaw_lo, yaw_hi, 0);
+  if (*minimum > *maximum + 1e-8)
+    return 0;
+  *maximum = fmax(*minimum, *maximum);
+  return 1;
+}
+
+static Status finish_allocation(const float eff[4][4], const float w[4],
+                                const float lo[4], const float hi[4],
+                                const double a[14][3], const double point[3],
+                                ControlAllocation *out)
+{
+  *out = (ControlAllocation){0};
+  out->roll_pitch_scale = (float)point[0];
+  out->yaw_scale = (float)point[2];
+  out->thrust_scale = fabsf(w[0]) > 1e-9f ? (float)(point[1] / w[0]) : 1.0f;
+  for (int i = 0; i < 4; ++i) {
+    out->motor[i] = (float)(a[2 * i][0] * point[0] + a[2 * i][1] * point[1] +
+                           a[2 * i][2] * point[2]);
+    if (out->motor[i] < lo[i] - 1e-5f || out->motor[i] > hi[i] + 1e-5f)
+      return STATUS_NUMERIC_ERROR;
+    if (fabsf(out->motor[i] - lo[i]) < 1e-5f ||
+        fabsf(out->motor[i] - hi[i]) < 1e-5f)
+      out->saturated_mask |= 1u << i;
+  }
+  for (int i = 0; i < 4; ++i) {
+    for (int j = 0; j < 4; ++j)
+      out->achieved[i] += eff[i][j] * out->motor[j];
+    out->residual[i] = out->achieved[i] - w[i];
+  }
+  return STATUS_OK;
+}
+
 Status control_allocate_limited(const float inv[4][4], const float eff[4][4],
                            const float w[4], const float lo[4],
                            const float hi[4], float min_thrust,
                            float max_thrust, ControlAllocation *out) {
-  double a[14][3] = {{0}}, b[14] = {0}, best = -1, tmin = 1e100, tmax = -1e100;
+  double a[14][3] = {{0}}, b[14] = {0}, best = 1, tmin, tmax;
   double x[3], aa[3][3], bb[3], collective, ylo = 0, yhi = 1;
   int i, j, k, l;
   if (!out || !finite_array(w, 4) || !isfinite(min_thrust) ||
@@ -112,40 +278,36 @@ Status control_allocate_limited(const float inv[4][4], const float eff[4][4],
   b[12] = max_thrust;
   a[13][1] = -1;
   b[13] = -min_thrust;
-  for (i = 0; i < 12; ++i)
-    for (j = i + 1; j < 13; ++j)
-      for (k = j + 1; k < 14; ++k) {
-        for (l = 0; l < 3; ++l) {
-          aa[0][l] = a[i][l];
-          aa[1][l] = a[j][l];
-          aa[2][l] = a[k][l];
+  /* A feasible unmodified wrench already achieves all three objectives. */
+  const double requested[3] = {1.0, w[0], 1.0};
+  if (feasible(a, b, requested))
+    return finish_allocation(eff, w, lo, hi, a, requested, out);
+
+  /* The projection handles constrained QUAD_X4 commands. Retain
+   * vertex enumeration for other or ill-conditioned allocation geometry. */
+  if (!project_allocation(a, b, &best, &tmin, &tmax) &&
+      !collective_bounds(a, b, best = 1, &tmin, &tmax)) {
+    best = -1.0;
+    for (i = 0; i < 12; ++i)
+      for (j = i + 1; j < 13; ++j)
+        for (k = j + 1; k < 14; ++k) {
+          for (l = 0; l < 3; ++l) {
+            aa[0][l] = a[i][l];
+            aa[1][l] = a[j][l];
+            aa[2][l] = a[k][l];
+          }
+          bb[0] = b[i];
+          bb[1] = b[j];
+          bb[2] = b[k];
+          if (solve3(aa, bb, x) && feasible(a, b, x) && x[0] > best)
+            best = x[0];
         }
-        bb[0] = b[i];
-        bb[1] = b[j];
-        bb[2] = b[k];
-        if (solve3(aa, bb, x) && feasible(a, b, x) && x[0] > best)
-          best = x[0];
-      }
-  if (best < 0)
-    return STATUS_OUT_OF_RANGE;
-  best = fmin(1, fmax(0, best));
-  /* Slice at maximal RP; enumerate the T/yaw polygon vertices. */
-  for (i = 0; i < 14; ++i)
-    for (j = i + 1; j < 14; ++j) {
-      double d = a[i][1] * a[j][2] - a[i][2] * a[j][1];
-      if (fabs(d) < 1e-12)
-        continue;
-      double bi = b[i] - a[i][0] * best, bj = b[j] - a[j][0] * best;
-      x[0] = best;
-      x[1] = (bi * a[j][2] - bj * a[i][2]) / d;
-      x[2] = (a[i][1] * bj - a[j][1] * bi) / d;
-      if (feasible(a, b, x)) {
-        tmin = fmin(tmin, x[1]);
-        tmax = fmax(tmax, x[1]);
-      }
-    }
-  if (tmin > tmax)
-    return STATUS_NUMERIC_ERROR;
+    if (best < 0)
+      return STATUS_OUT_OF_RANGE;
+    best = fmin(1, fmax(0, best));
+    if (!collective_bounds(a, b, best, &tmin, &tmax))
+      return STATUS_NUMERIC_ERROR;
+  }
   collective = fmin(tmax, fmax(tmin, w[0]));
   for (i = 0; i < 8; ++i) {
     double rhs = b[i] - a[i][0] * best - a[i][1] * collective;
@@ -163,25 +325,7 @@ Status control_allocate_limited(const float inv[4][4], const float eff[4][4],
   x[2] = fmin(1, fmax(0, yhi));
   if (!feasible(a, b, x))
     return STATUS_NUMERIC_ERROR;
-  memset(out, 0, sizeof(*out));
-  out->roll_pitch_scale = (float)best;
-  out->yaw_scale = (float)x[2];
-  out->thrust_scale = fabsf(w[0]) > 1e-9f ? (float)(collective / w[0]) : 1;
-  for (i = 0; i < 4; ++i) {
-    out->motor[i] = (float)(a[2 * i][0] * best + a[2 * i][1] * collective +
-                            a[2 * i][2] * x[2]);
-    if (out->motor[i] < lo[i] - 1e-5f || out->motor[i] > hi[i] + 1e-5f)
-      return STATUS_NUMERIC_ERROR;
-    if (fabsf(out->motor[i] - lo[i]) < 1e-5f ||
-        fabsf(out->motor[i] - hi[i]) < 1e-5f)
-      out->saturated_mask |= 1u << i;
-  }
-  for (i = 0; i < 4; ++i) {
-    for (j = 0; j < 4; ++j)
-      out->achieved[i] += eff[i][j] * out->motor[j];
-    out->residual[i] = out->achieved[i] - w[i];
-  }
-  return STATUS_OK;
+  return finish_allocation(eff, w, lo, hi, a, x, out);
 }
 Status control_allocate_from_previous(const float inv[4][4], const float eff[4][4],
                                       const float wrench[4], const float previous[4],

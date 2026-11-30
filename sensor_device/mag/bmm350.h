@@ -10,6 +10,9 @@
 #define MAG_CTRL_GET_STATS        (RT_DEVICE_CTRL_BASE(Sensor) + 0x11)
 #define MAG_CTRL_READ_TIMED       (RT_DEVICE_CTRL_BASE(Sensor) + 0x12)
 
+/* Wait for a latched conversion edge, with a finite status-poll fallback. */
+void bmm350_wait_data_ready(rt_int32_t timeout);
+
 struct mag_raw_sample
 {
     uint64_t capture_tick;

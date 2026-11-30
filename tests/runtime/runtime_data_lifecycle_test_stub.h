@@ -13,6 +13,7 @@ typedef struct {
     struct rt_mutex mutex;
     struct rt_semaphore imu_event;
     struct rt_semaphore plan_event;
+    struct rt_semaphore mpc_event;
 } RuntimeData;
 typedef struct { uint32_t unused; } RuntimeStats;
 

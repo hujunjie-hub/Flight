@@ -12,6 +12,6 @@ path = [cwd, os.path.join(cwd, 'trimmed_core', 'include')]
 m3_probe = ' -DFLIGHT_M3_COST_PROBE' if os.environ.get('FLIGHT_M3_COST_PROBE') else ''
 group = DefineGroup('KF-GINS', src, depend=['INS_BACKEND_ENABLE'], LOCAL_CPPPATH=path,
                     LOCAL_CXXFLAGS=' -std=c++14 -fno-exceptions -fno-rtti '
-                                    '-fno-threadsafe-statics -fno-short-enums' + m3_probe)
+                                    '-fno-threadsafe-statics' + m3_probe)
 
 Return('group')

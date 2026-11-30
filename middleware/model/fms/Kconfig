@@ -3,6 +3,6 @@ config FMS_ENABLE
     default n
     help
         Build the QUAD_X4 M4/FMS core and the AERIAL_FMS product binding.
-        Uses the production Schema 6.0 / Product-Port 0x00010906 contract.
+        Uses the production Schema 6.0 / Port 0x00010907 contract.
         Call the serialized FmsPolicyPort from the application dispatcher;
         this option alone does not install a runtime thread or arm outputs.

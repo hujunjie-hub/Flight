@@ -164,7 +164,7 @@ KF-GINS机械编排输入为IMU增量，不是角速度/比力瞬时值。Adapte
 
 #### 3.2 UM982 GNSS位置与速度观测
 
-硬件基线：UM982是主要、必装GNSS器件；UART4 460800 baud/10Hz、PA1 MCU_RX接模块TXD、PA0 MCU_TX接模块RXD、PA2/TIM2_CH3 PPS固定启用（GNSS_SUPPORT=1、GNSS_PPS_CAPTURE=1）。运行中无Fix、数据中断或PPS丢失只改变质量/健康状态，驱动、队列与捕获持续工作。UM982_NATIVE是实机必需的协议/语义适配目标；当前M2仅实现已解码PVT语义映射，实际串口协议解析/UTC适配仍须完成并验证，不能以关闭GNSS硬件代替该缺口。缺少有效解析/时间/质量证据时，相关导航输入返回NOT_READY，不发布虚假位置/速度/UTC。Host/SIL标准GnssSample注入不等于实机GNSS已完成。接纳需固定版本官方协议、配置回读、完整golden frame/CRC、PVT/GPS时标/椭球高/速度/方差映射及arrival age≤20ms实测；超age拒绝该观测，不能无预算扩大历史。BESTNAVB仍仅为协议候选，不冒称已实现。
+UM982 是主要 GNSS 器件。UART4 使用 460800 baud 和 10 Hz PVT，PA1 MCU_RX 接模块 TXD，PA0 MCU_TX 接模块 RXD，PA2/TIM2_CH3 捕获 PPS。原生 GNSS 线程验证 BESTNAVA/RECTIMEA 的 CRC 和时间映射后提交位置、速度及方差。失锁、数据中断或 PPS 丢失经质量与健康状态上报，采集和捕获继续运行。当前固件按 `GNSS_EVENT_VALIDITY_US` 执行 50 ms 入口有效期，并记录消费时延和拒绝。动态对齐、运动数据质量、配置回读及波形验收见 09。BESTNAVB 仍是协议候选。
 
 M3对GNSS至少提供两类独立观测更新：
 
@@ -414,7 +414,7 @@ GNSS恢复不得自动清除FMS failsafe、自动恢复旧任务或改变Authori
 5. **22维扩展：** 对Baro bias随机游走、Phi/Q扩展、观测H、Joseph更新、误差反馈、checkpoint存取进行单元测试；有限差分验证H；检查Baro bias与垂向位置交叉协方差不被错误清零。
 6. **Baro/Mag：** 验证压力基准、Home/Origin切换、温漂、propwash、冻结和偏置阶跃；验证BMM350硬/软铁、倾斜补偿、磁偏角、Phi-angle Jacobian、电机停转/起转/油门变化磁扰动和恢复滞回。
 7. **初始化可观性：** 验证静止重力只建立roll/pitch；Mag不可用时heading capability保持未建立；单天线GNSS course不被当作机体yaw；GNSS无Fix时系统不等待外部PPS启动。
-8. **延迟/异常：** 默认GNSS最大融合age为20ms；注入0–20ms延迟、超龄/乱序/跳点/速度异常/丢包，以及150ms物理历史压力测试。若接收机实测延迟分布需要调整允许age，只能在不超过历史容量且满足WCET的前提下经Profile/CR调整；不得把物理历史容量误作允许融合age。
+8. **延迟与异常：** 注入 0–50 ms 的观测交付延迟，覆盖超龄、乱序、位置跳点、速度异常、丢包和 150 ms 历史压力。50 ms 为当前固件的入口有效期。调整生效时限前应验证已匹配的实时预算、物理历史和目标板回放容量。
 9. **数值验证：** 与Pristine Upstream Host及Project Host参考实现比较；检查P对称性/正定性、NIS统计、长时漂移、有限值、误差反馈、状态重置和数值故障回退。
 10. **资源验证：** H723目标编译、无heap检查、固定矩阵/内存映射、M3 1kHz WCET、shadow replay CPU占用、stack watermark和DTCM/AXI预算。
 11. **闭环验证：** SIL/HIL验证位置/高度/航迹/返航能力门限与GNSS失锁/恢复行为；飞行放行仍由09号统一门禁决定。

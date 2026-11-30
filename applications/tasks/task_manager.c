@@ -19,6 +19,7 @@ static const TaskDescriptor *const g_tasks[] = {
 #if !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
     &task_barometer,
     &task_magnetometer,
+    &task_gnss,
 #endif
     &task_supervisor,
 #ifdef FLIGHT_LOGGER_ENABLE
@@ -292,10 +293,11 @@ Status task_manager_stop(void)
         goto stop_deferred;
     }
 
-    /* Wake the two event-driven owners. Periodic owners leave on their next
+    /* Wake event-driven owners. Periodic owners leave on their next
      * bounded delay; shared data stays alive until every per-thread ack. */
     (void)rt_sem_release(&runtime_data.imu_event);
     (void)rt_sem_release(&runtime_data.plan_event);
+    (void)rt_sem_release(&runtime_data.mpc_event);
 
     {
         const rt_tick_t wait_start = rt_tick_get();

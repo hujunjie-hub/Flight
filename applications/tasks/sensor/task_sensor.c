@@ -28,6 +28,14 @@ static uint32_t sensor_rejects[4], sensor_gaps[4];
 static sensor_context_t imu_context;
 static uint64_t policy_refresh;
 static uint64_t last_calibration_tick_us;
+#if defined(FLIGHT_BENCH_CLOSED_LOOP)
+/* Acceptance probe: IMU transport->estimator admission path.
+ * [0] read status [1] decoded [2] withheld by mount alignment
+ * [3] estimator push status [4] estimator health state (-1 = query failed)
+ * [5] NOT_READY status before the static-alignment exemption. */
+volatile int32_t flight_bench_sensor_probe[8];
+volatile uint32_t flight_bench_control_status[12];
+#endif
 /* The compact profile admits one Baro/Mag sample per 30 ms. Strict
  * full-rate and instrumentation profiles admit every valid conversion. */
 #if defined(FLIGHT_M3_BENCH_ALL_AIDING) || defined(FLIGHT_M3_FULL_RATE_AIDING)
@@ -351,6 +359,12 @@ static void task_sensor_step(void) {
     int decoded=r==STATUS_OK;
     if(r==STATUS_NOT_READY) break;
     runtime_stats.imu_batches++;
+#if defined(FLIGHT_BENCH_CLOSED_LOOP)
+    /* Acceptance probe: the per-sample path from transport read to estimator
+     * admission, so a frozen nav_updates counter is explainable over SWD. */
+    flight_bench_sensor_probe[0] = (int32_t)r;
+    flight_bench_sensor_probe[1] = (int32_t)decoded;
+#endif
     if(decoded) {
       runtime_stats.last_imu_us=sample.header.timestamp_sample_us;
       task_sensor_metrics_imu(&sample);
@@ -361,10 +375,18 @@ static void task_sensor_step(void) {
        * the inverted attitude (roll ~ -175 deg) before the rotation exists.
        * The hook installs the measured base rotation and returns false forever
        * after the window is accepted or fail-closed rejected. */
-      if(runtime_calibration_bench_align_feed(&sample))
+      if(runtime_calibration_bench_align_feed(&sample)) {
+#if defined(FLIGHT_BENCH_CLOSED_LOOP)
+        flight_bench_sensor_probe[2] = 1; /* withheld by mount alignment */
+#endif
         r=STATUS_NOT_READY;
-      else
+      } else {
         r=estimator_push_imu(&sample);
+#if defined(FLIGHT_BENCH_CLOSED_LOOP)
+        flight_bench_sensor_probe[2] = 0;
+        flight_bench_sensor_probe[3] = (int32_t)r;
+#endif
+      }
 #else
       r=estimator_push_imu(&sample);
 #endif
@@ -374,15 +396,30 @@ static void task_sensor_step(void) {
       (void)si_report(&integrity,1,decoded ? SI_EVIDENCE_SAMPLE_ACCEPTED : SI_EVIDENCE_SAMPLE_REJECTED,now);
     if(r==STATUS_NOT_READY) {
       EstimatorHealth health;
+#if defined(FLIGHT_BENCH_CLOSED_LOOP)
+      {
+        const Status health_status = estimator_get_health(&health);
+        flight_bench_sensor_probe[4] =
+            health_status ? -1 : (int32_t)health.common.health_state;
+        flight_bench_sensor_probe[5] = (int32_t)r;
+        if (!health_status && health.common.health_state == MODULE_HEALTH_INITIALIZING)
+          r = STATUS_OK;
+      }
+#else
       if(!estimator_get_health(&health) && health.common.health_state==MODULE_HEALTH_INITIALIZING)
         r=STATUS_OK; /* A valid sample in the static alignment window. */
+#endif
     }
     if(r) { runtime_stats.imu_rejected++; sensor_rejects[0]++; runtime_stats.navigation_status=r; }
     else {
-      ControllerInput in;
+      /* ControllerInput is a large aggregate; keep it off the sensor stack
+       * (spec 07 arena rule) so the closed-loop path cannot overflow it. */
+      static ControllerInput in;
       const uint64_t update_us = runtime_now_us();
       runtime_stats.navigation_status =
-          ins_update_with_replay_deferred(update_us, runtime_mpc_replay_window_active(update_us));
+          ins_update_with_replay_deferred(update_us,
+              runtime_planning_replay_window_active() ||
+              runtime_mpc_replay_window_active(update_us));
       (void)estimator_get_snapshot(&fast_bundle.nav);
       (void)estimator_get_capability(&fast_nav_cap);
       consume_consistency(runtime_now_us());
@@ -407,6 +444,15 @@ static void task_sensor_step(void) {
       }
       runtime_data_controller_input(&fast_bundle,&in,runtime_now_us());
       runtime_stats.control_status=controller_update(&in,&controller_output);
+#if defined(FLIGHT_BENCH_CLOSED_LOOP)
+      if (runtime_stats.control_status <= STATUS_OK &&
+          runtime_stats.control_status >= STATUS_NOT_PERMITTED)
+        ++flight_bench_control_status[-runtime_stats.control_status];
+      const int32_t control_us = (int32_t)(runtime_now_us() - in.evaluation_time_us);
+      flight_bench_sensor_probe[6] = control_us;
+      if (control_us > flight_bench_sensor_probe[7])
+        flight_bench_sensor_probe[7] = control_us;
+#endif
       if(runtime_stats.control_status) runtime_stats.control_rejected++; else runtime_stats.control_updates++;
       if(runtime_data_lock(0)) {
         runtime_data.control_cap=controller_output.capability;

@@ -55,7 +55,7 @@ for name, dependency, directory, filenames in modules:
         # M3. The application/model groups already receive this define.
         probe += ' -DFLIGHT_M3_BENCH_ALL_AIDING'
     group.extend(DefineGroup(name, sources, depend=[dependency], CPPPATH=paths,
-        LOCAL_CFLAGS=' -std=c99 -fno-short-enums' + probe,
+        LOCAL_CFLAGS=' -std=c99' + probe,
         LIBS=['m']))
 
 group.extend(SConscript('model/SConscript'))

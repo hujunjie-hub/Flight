@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import rtconfig
 from build_support.check_rtt_package_tree import missing_generated_metadata
@@ -52,7 +53,7 @@ if os.environ.get('FLIGHT_BENCH_CLOSED_LOOP') == '1':
     env.AppendUnique(CPPDEFINES=['FLIGHT_BENCH_CLOSED_LOOP',
                                  'FLIGHT_BENCH_ACTUATOR_DRYRUN'])
 if os.environ.get('FLIGHT_BENCH_CPU_PROBE') == '1':
-    # Per-thread/per-ISR cycle accounting installed from main().
+    # Idle scheduler intervals and ISR cycles, installed from main().
     env.AppendUnique(CPPDEFINES=['FLIGHT_BENCH_CPU_PROBE'])
 if os.environ.get('FLIGHT_BENCH_MOUNT_ALIGN') == '1':
     # Measured bench IMU/mag mounting rotation; identity when undefined.
@@ -97,7 +98,34 @@ if rtconfig.PLATFORM == 'gcc' and rtconfig.BUILD == 'release':
 # the raw binary produced by the post action. Register all of them on the
 # program node so they are rebuilt when missing and dropped by 'scons -c',
 # keeping every output under the single 'Flight.*' name.
+# Both vendor assembly files have no enum parameters or storage.
+def enum_neutral_assembly(target, source, env):
+    from pathlib import Path
+    original = Path(source[0].abspath).read_bytes()
+    neutral, replacements = re.subn(
+        rb'(?m)^([ \t]*\.eabi_attribute[ \t]+26,[ \t]*)2\b', rb'\g<1>0',
+        original)
+    if replacements != 1:
+        raise RuntimeError('Review changed enum attribute in ' + str(source[0]))
+    Path(target[0].abspath).write_bytes(neutral)
+    return 0
+
 def flight_outputs(target, source, env):
+    enum_neutral_inputs = {
+        'startup_stm32h723xx.o': 'h723_reset_enum_neutral',
+        'context_gcc.o': 'cortex_m7_context_enum_neutral',
+    }
+    if rtconfig.PLATFORM == 'gcc':
+        for index, obj in enumerate(source):
+            object_path = str(obj).replace('\\', '/')
+            label = enum_neutral_inputs.get(os.path.basename(object_path))
+            if not label:
+                continue
+            if label.startswith('cortex_m7') and '/cortex-m7/' not in object_path:
+                continue
+            patched = env.Command('build/' + label + '.S',
+                                  obj.sources[0].srcnode(), enum_neutral_assembly)
+            source[index] = env.Object('build/' + label + '.o', patched)[0]
     return target + [env.File('Flight.bin'), env.File('Flight.map')], source
 
 env.Append(PROGEMITTER=[flight_outputs])

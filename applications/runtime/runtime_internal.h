@@ -41,6 +41,7 @@ typedef struct {
   struct rt_mutex mutex;
   struct rt_semaphore imu_event;
   struct rt_semaphore plan_event;
+  struct rt_semaphore mpc_event;
 #ifdef FLIGHT_LOGGER_ENABLE
   ImuSample log_imu;
 #endif
@@ -62,6 +63,7 @@ typedef struct {
   uint64_t metrics_gnss_updated_us;
   ControlBundle bundle;
   uint32_t bundle_revision;
+  uint32_t plan_revision;
   ActuatorDemand demand;
   OperatorInput operator_input;
   MissionUploadCandidate mission;
@@ -118,6 +120,7 @@ int runtime_running(void);
 /* The single NMPC owner may reserve only a bounded interval from auxiliary M3 replay. */
 void runtime_set_mpc_replay_window(uint64_t end_us);
 bool runtime_mpc_replay_window_active(uint64_t now_us);
+bool runtime_planning_replay_window_active(void);
 /* Keep storage retry waits interruptible by the normal Runtime stop flag. */
 static inline void runtime_delay_while_running(uint32_t delay_ms)
 {

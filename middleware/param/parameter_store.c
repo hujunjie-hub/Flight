@@ -1,12 +1,14 @@
 #include "parameter_store.h"
 #include "mavlink/parameters/ground_parameters.h"
 #include <math.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
 static float values[GROUND_PARAMETER_COUNT];
 static uint16_t exposed_indices[GROUND_PARAMETER_COUNT];
 static unsigned exposed_count;
+static bool catalog_initialized;
 static int (*apply_hook)(const ProductControllerConfigPayload *payload);
 static void (*value_hook)(unsigned index);
 
@@ -31,15 +33,20 @@ static void build_exposed_indices(void)
 
 void parameter_store_init(const ProductControllerConfigPayload *initial)
 {
-    /* Start from the catalog defaults so parameters that are not part of the
-     * controller payload (calibration, RC trims) keep their declared value.
-     * The boot payload then overrides only the fields it actually carries. */
-    for (unsigned index = 0; index < GROUND_PARAMETER_COUNT; ++index)
+    /* Reinstall the controller payload at each runtime start. Calibrations
+     * and RC setup belong to the board session and survive a software restart. */
+    for (unsigned index = 0; index < GROUND_PARAMETER_COUNT; ++index) {
+        const char *name = ground_parameters[index].name;
+        if (catalog_initialized &&
+            (strncmp(name, "CAL_", 4u) == 0 || strncmp(name, "RC_", 3u) == 0))
+            continue;
         values[index] = ground_parameters[index].value;
+    }
     ground_values_from_payload(values, initial);
     build_exposed_indices();
     apply_hook = 0;
     value_hook = 0;
+    catalog_initialized = true;
 }
 
 unsigned parameter_store_exposed_count(void)

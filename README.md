@@ -16,7 +16,7 @@ Flight 是面向多旋翼自主飞行的嵌入式飞控工程。当前唯一实�
 | 子系统 | 当前产品配置 | 当前边界 |
 |---|---|---|
 | 主控与系统 | STM32H723ZGT6，单核 Cortex-M7；RT-Thread 5.3.0 | GNU Arm Release 配置；目标板资源、时序和长期稳定性仍需实测 |
-| 公共契约 | Schema 6.0；Product / Port Revision 0x00010906 | 公共 ABI 与消息布局以 02 号规范及其验证锁为准 |
+| 公共契约 | Schema 6.0，Product 0x00010907，Port 0x00010907 | 公共 ABI 与消息布局以 02 号规范及其验证锁为准 |
 | 导航估计（M3） | 可插拔 EstimatorPort；QUAD_X4 绑定 KF-GINS_QUAD，21 维核心 + 1 维气压偏置扩展 | 导航软件链路已集成；目标板精度、漂移和资源指标未完成验收 |
 | 传感器 | ADIS16505-2、UM982、BMP585、BMM350 | UM982 为必装器件；各传感器的运行配置见第 3 章 |
 | 控制（M6） | NMPC 外环、SO(3) 姿态控制、ADRC+Rate PID 和 X4 控制分配 | 机体模型、推力映射、WCET 和闭环性能仍需实测 |
@@ -101,7 +101,7 @@ Flight 是面向多旋翼自主飞行的嵌入式飞控工程。当前唯一实�
 | 设备 | 接口与配置基线 | 软件使用方式 / 当前注意事项 |
 |---|---|---|
 | **ADIS16505-2 IMU** | SPI1；1 kHz 采样基线；DRDY 接 TIM2_CH4；SPI DMA | 每个有效样本驱动 M3 惯导传播；测量时刻需扣除经标定的内部滤波/流水线延迟 |
-| **UM982 GNSS** | UART4，460800 baud；BESTNAVA 请求 10 Hz；RECTIMEA 请求 1 Hz；PPS 接 TIM2_CH3 | 原生 ASCII 解析与 PPS 时间映射代码存在；接收机实际输出端口、配置回读和实物数据仍需确认 |
+| **UM982 GNSS** | UART4，460800 baud；BESTNAVA 10 Hz，RECTIMEA 1 Hz，PPS 接 TIM2_CH3 | 原生 DMA 接收、时间映射与实板静置融合已测。动态对齐和超龄观测列入验收 |
 | **BMP585 气压计** | I2C4；ODR 100.2 Hz；软件轮询周期 2 ms | M3 辅助观测最小接纳间隔为 30 ms（最多约 33.3 Hz）；轮询频率不等于融合频率 |
 | **BMM350 磁力计** | I2C1；ODR 100 Hz；软件轮询周期 2 ms | 驱动与质量处理存在；当前 H723 运行配置关闭 MAG aiding |
 | **ELRS RC** | USART3，115200 baud；DMA circular RX | 当前解析器支持 CRSF 相关帧；接收机实际型号、帧率、通道映射和 failsafe 字段仍需实物核验 |
@@ -173,7 +173,7 @@ python tools/check_rtt_package_tree.py
 scons -Q -j8
 ```
 
-`build_support/rtt_package_lock.json` 固定 RT-Thread 5.3.0 所需的 CMSIS-Core、STM32H7 HAL 和 STM32H7 CMSIS 源码提交，并记录 STM32H723 startup 汇编文件的本地 EABI 属性补丁。Kconfig 中的 `latest` 仅保留为 Env 包索引的版本选择名；SCons 构建前会核对实际 Git SHA、origin 和允许的补丁差异，禁止无提示漂移。HAL-SDK 源码按 RT-Thread Env 的共享 `libraries/` 布局安装，`packages/` 中只保留生成的 SCons bridge。ARM 构建还会检查所有目标文件及最终 ELF 的 32 位枚举属性。
+`build_support/rtt_package_lock.json` 固定 RT-Thread 5.3.0 所需的 CMSIS-Core、STM32H7 HAL 和 STM32H7 CMSIS 源码提交，并记录 STM32H723 startup 汇编文件的本地 EABI 属性补丁。Kconfig 中的 `latest` 是 Env 包索引的选择名。SCons 构建前核对 Git SHA、origin 和允许的补丁差异。HAL-SDK 源码按 RT-Thread Env 的共享 `libraries/` 布局安装，`packages/` 中保留生成的 SCons bridge。ARM 构建核对链接对象与最终 ELF 的枚举约定。公共契约枚举显式固定为 32 位，其布局由 `python tests/abi/abi_report.py` 验证。
 
 Host CI 运行 Runtime 生命周期故障矩阵、NMPC/ADRC/FMS 反馈回归和 M7 Guard。当前配置未启用板载 UTest。
 
@@ -197,8 +197,8 @@ RT-Thread idle 线程执行。测试前必须拆除螺旋桨。
 | M7 Guard Host + ASan/UBSan | PASS | [M7 CI](https://github.com/hujunjie-hub/Flight/actions/runs/46287147921) |
 | 完整 SCons / Cortex-M7 固件链接 | LINKED | 本地生成 ELF、map 和 bin。CubeCLT 最终 ELF 枚举属性校验仍未通过 |
 | NMPC、ADRC、M6 控制 Port 及 FMS 反馈 | PASS（Host） | `sh tests/control/run_host_tests.sh` |
-| M3 全量数值回归及完整 SIL | NOT_RUN | 完整闭环验收仍需独立运行 |
-| H723 实机资源 | PARTIAL | 四路传感器、融合、NOR 与隔离 NMPC 并发，已采集 CPU、堆及栈水位。SD 和有输出闭环待测 |
+| M3 数值回归及完整 SIL | PARTIAL | 已运行上游锁定数据集和 23,999 个历元的双引擎对照。整机 SIL/HIL 待验 |
+| H723 实机资源 | PARTIAL | 四路真实传感器、组合导航、FMS/制导、NMPC、ADRC/PID、M7 抑制输出和 NOR 并发，已采集 CPU、堆和栈水位。控制闭环、超时与剩余硬件验收见 09 |
 | 完整 HIL 与实机飞行 | NOT_RUN | 尚无完整闭环与飞行放行证据 |
 
 当前飞行放行状态为 `FLIGHT_RELEASE_NOT_AUTHORIZED`。Host 测试通过不代表 ARM 完整构建、H723 硬件验收或实机飞行通过。

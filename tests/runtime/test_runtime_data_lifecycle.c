@@ -4,21 +4,22 @@
 #include "runtime_data_lifecycle_test_stub.h"
 
 typedef struct { const char *name; unsigned active; } ResourceRecord;
-static ResourceRecord resources[8];
 static const char *fail_init_name;
 static const char *fail_detach_name;
 static unsigned detach_calls;
-static const char *const resource_names[8] = {
+static const char *const resource_names[] = {
     "nor_event", "log_event", "fltmeas", "fltreq",
-    "fltevent", "plan_event", "imu_event", "runtime_data"
+    "fltevent", "mpc_event", "plan_event", "imu_event", "runtime_data"
 };
+enum { RESOURCE_COUNT = sizeof(resource_names) / sizeof(resource_names[0]) };
+static ResourceRecord resources[RESOURCE_COUNT];
 
 static ResourceRecord *record_for(const char *name)
 {
-    for (unsigned i = 0u; i < 8u; ++i)
+    for (unsigned i = 0u; i < RESOURCE_COUNT; ++i)
         if (resources[i].name && strcmp(resources[i].name, name) == 0)
             return &resources[i];
-    for (unsigned i = 0u; i < 8u; ++i)
+    for (unsigned i = 0u; i < RESOURCE_COUNT; ++i)
         if (!resources[i].name) { resources[i].name = name; return &resources[i]; }
     assert(0 && "resource record capacity exceeded");
     return RT_NULL;
@@ -86,12 +87,12 @@ rt_err_t rt_mq_detach(struct rt_messagequeue *mq)
 
 static void assert_active_suffix(unsigned first)
 {
-    for (unsigned i = 0u; i < 8u; ++i)
+    for (unsigned i = 0u; i < RESOURCE_COUNT; ++i)
         assert(resource_active(resource_names[i]) == (i >= first));
 }
 static void test_each_ipc_detach_failure_stops_the_suffix(void)
 {
-    for (unsigned fail_index = 0u; fail_index < 8u; ++fail_index)
+    for (unsigned fail_index = 0u; fail_index < RESOURCE_COUNT; ++fail_index)
     {
         unsigned before;
         assert(runtime_data_init(1000u + fail_index) == RT_EOK);
@@ -107,8 +108,8 @@ static void test_each_ipc_detach_failure_stops_the_suffix(void)
         fail_detach_name = RT_NULL;
         before = detach_calls;
         assert(runtime_data_deinit() == STATUS_OK);
-        assert(detach_calls - before == 8u - fail_index);
-        assert_active_suffix(8u);
+        assert(detach_calls - before == RESOURCE_COUNT - fail_index);
+        assert_active_suffix(RESOURCE_COUNT);
 
         before = detach_calls;
         assert(runtime_data_deinit() == STATUS_OK);
@@ -124,6 +125,7 @@ static void test_partial_init_cleanup_failure_remains_owned(void)
     assert(runtime_data_init(3000u) != RT_EOK);
     assert(detach_calls - before == 1u);
     assert(resource_active("fltevent"));
+    assert(resource_active("mpc_event"));
     assert(resource_active("plan_event"));
     assert(resource_active("imu_event"));
     assert(resource_active("runtime_data"));
@@ -133,6 +135,7 @@ static void test_partial_init_cleanup_failure_remains_owned(void)
     fail_detach_name = RT_NULL;
     assert(runtime_data_deinit() == STATUS_OK);
     assert(!resource_active("fltevent"));
+    assert(!resource_active("mpc_event"));
     assert(!resource_active("plan_event"));
     assert(!resource_active("imu_event"));
     assert(!resource_active("runtime_data"));

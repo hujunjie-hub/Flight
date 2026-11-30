@@ -20,7 +20,7 @@ M4 authorization, M6 thrust-demand semantics, or M7 output-protection rules.
 | 11 | RuntimeData IPCs | Detach in owner order and stop immediately at the first failed detach; clear only the matching Ready bit after success | No later IPC detach |
 
 RuntimeData IPC order is nor_event (when enabled), log_event (when enabled),
-fltmeas, fltreq, fltevent, plan_event, imu_event, then the runtime_data mutex.
+fltmeas, fltreq, fltevent, mpc_event, plan_event, imu_event, then the runtime_data mutex.
 A failed detach leaves that resource and every later resource owned. A subsequent
 initialization must reject the still-live owner state.
 

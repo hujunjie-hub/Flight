@@ -91,6 +91,10 @@ Status control_reference_locate_segment(const MotionReference *ref, uint64_t tim
 
 Status control_sample_reference(const MotionReference *ref, uint64_t time,
                     ProductMotionPoint *out);
+/* Validate an immutable preview once when sampling multiple horizon points. */
+Status control_reference_grid(const MotionReference *ref, uint32_t *step_us);
+Status control_sample_reference_on_grid(const MotionReference *ref, uint64_t time,
+                                        uint32_t step_us, ProductMotionPoint *out);
 Status controller_validate_input(const ControllerInput *in, uint32_t *ref_epoch,
                          uint16_t *mode);
 typedef struct {

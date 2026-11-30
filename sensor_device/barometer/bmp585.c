@@ -1770,6 +1770,7 @@ static uint8_t g_baro_address;
  * [10] longest failed bus transfer in microseconds, [11] last failed bus
  * transfer in microseconds. */
 volatile uint32_t bmp585_miss_probe[12];
+volatile uint32_t bmp585_no_capture_detail[8];
 static uint32_t bmp585_bus_probe_start;
 #endif
 /* TIM2 tick rate resolved during init; used by the capture/retry and
@@ -1847,6 +1848,8 @@ static bool g_baro_have_status_clear;
 static uint8_t g_baro_ready; /* part configured, bus and timebase held */
 static volatile uint32_t g_baro_drdy_raw; /* TIM2 counter latched on the DRDY edge */
 static volatile uint32_t g_baro_drdy_seq; /* DRDY edges observed by EXTI1 */
+static struct rt_event g_baro_data_ready;
+static bool g_baro_edge_enabled;
 static uint32_t g_baro_drdy_consumed;     /* DRDY edges already claimed by a read */
 #if defined(FLIGHT_M3_COST_PROBE)
 volatile uint32_t bmp585_read_probe[3]; /* bus failure, clock failure, retry retained */
@@ -1868,13 +1871,24 @@ static int timebase_now(uint64_t *ticks)
     return 0;
 }
 
-/* EXTI1 callback: one counter read and one increment, no RTOS calls. The
- * latched BMP585 INT is cleared by the INT_STATUS read in baro_read(). */
+void bmp585_wait_data_ready(rt_int32_t timeout)
+{
+    rt_uint32_t received;
+    if (g_baro_edge_enabled)
+        (void)rt_event_recv(&g_baro_data_ready, 1u, RT_EVENT_FLAG_OR |
+                            RT_EVENT_FLAG_CLEAR, timeout, &received);
+    else
+        (void)rt_thread_delay(timeout);
+}
+
+/* Publish the captured edge before waking the owner. INT_STATUS clears the
+ * latch in baro_read(); the event only requests a read, it is not a sample. */
 static void baro_drdy_isr(void *args)
 {
     (void)args;
     g_baro_drdy_raw = timebase_raw_ticks();
     g_baro_drdy_seq = g_baro_drdy_seq + 1u;
+    (void)rt_event_send(&g_baro_data_ready, 1u);
 }
 
 static int8_t baro_recover_ready(struct bmp5_dev *dev)
@@ -1998,10 +2012,18 @@ static rt_err_t baro_init(rt_device_t dev)
      * be attached the read path stays fail-closed and reports receive-time
      * estimated samples instead of claiming a hardware timestamp. */
     if (g_baro_tick_hz != 0u &&
-        rt_pin_attach_irq(BAROMETER_DATA_READY_PIN, PIN_IRQ_MODE_RISING, baro_drdy_isr,
-                          RT_NULL) == RT_EOK)
+        rt_event_init(&g_baro_data_ready, "baro_dr", RT_IPC_FLAG_PRIO) == RT_EOK)
     {
-        (void)rt_pin_irq_enable(BAROMETER_DATA_READY_PIN, PIN_IRQ_ENABLE);
+        if (rt_pin_attach_irq(BAROMETER_DATA_READY_PIN, PIN_IRQ_MODE_RISING,
+                              baro_drdy_isr, RT_NULL) == RT_EOK)
+        {
+            g_baro_edge_enabled =
+                rt_pin_irq_enable(BAROMETER_DATA_READY_PIN, PIN_IRQ_ENABLE) == RT_EOK;
+            if (!g_baro_edge_enabled)
+                (void)rt_pin_detach_irq(BAROMETER_DATA_READY_PIN);
+        }
+        if (!g_baro_edge_enabled)
+            (void)rt_event_detach(&g_baro_data_ready);
     }
     g_baro_ready = 1u;
     return RT_EOK;
@@ -2074,10 +2096,9 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
         g_baro_have_low = true;
     }
     rt_hw_interrupt_enable(irq_level);
-    /* The latched pin avoids idle I2C transactions. A periodic status read
-     * also handles a missing or stuck-low DRDY connection. Once edges are
-     * observed, give the next edge the full conversion interval before polling. */
-    const rt_tick_t fallback_interval = rt_tick_from_millisecond(drdy_seq != 0u ? 15 : 10);
+    /* Give the next DRDY edge its nominal interval. If EXTI missed the edge,
+     * poll with enough margin for the existing 16 ms status bracket. */
+    const rt_tick_t fallback_interval = rt_tick_from_millisecond(drdy_seq != 0u ? 12 : 10);
     if (!drdy_asserted &&
         (rt_tick_t)(now - g_baro_status_tick) < fallback_interval)
     {
@@ -2086,6 +2107,7 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
     }
     g_baro_status_tick = now;
     const uint32_t status_start_raw = timebase_raw_ticks();
+    uint32_t ready_upper_raw = status_start_raw;
     bool edge_matches_data = drdy_asserted;
     if (drdy_asserted)
     {
@@ -2135,6 +2157,7 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
         result = bmp5_get_interrupt_status(&ready, &g_baro);
         if (!result && (ready & BMP5_INT_ASSERTED_DRDY))
         {
+            ready_upper_raw = timebase_raw_ticks();
             /* A new edge can land while the status read is in flight. A low
              * pin after that clear-on-read status lets us pair the edge before
              * the data burst. A newer edge during the burst fails the check below. */
@@ -2149,6 +2172,19 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
             result = bmp5_get_regs(BMP5_REG_TEMP_DATA_XLSB, sample->data,
                                    BMP585_PAYLOAD_BYTES, &g_baro);
         }
+    }
+    const rt_base_t capture_level = rt_hw_interrupt_disable();
+    const uint32_t latest_seq = g_baro_drdy_seq;
+    const uint32_t latest_raw = g_baro_drdy_raw;
+    rt_hw_interrupt_enable(capture_level);
+    if (!result && drdy_asserted && drdy_seq == g_baro_drdy_consumed &&
+        latest_seq - drdy_seq == 1u &&
+        bmp585_retry_window(status_start_raw, latest_raw, g_baro_tick_hz))
+    {
+        /* The pin rose while the entry snapshot masked EXTI. Associate the
+         * edge only when its timer read preceded the data/status burst. */
+        drdy_seq = latest_seq;
+        drdy_raw = latest_raw;
     }
     const uint32_t pending_edges = drdy_seq - g_baro_drdy_consumed;
     if (result)
@@ -2220,24 +2256,18 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
 #endif
             if (!captured && drdy_seq == g_baro_drdy_seq)
             {
-                /* Bounded bracketing is the fallback when the EXTI edge could
-                 * not be attributed. Both windows are sized to the contract's
-                 * declared baro bracket budget BARO_BRACKET_MAX_UNCERTAINTY_US
-                 * (8050 us): a 16 ms span gives half_span 8000 us + the 50 us
-                 * sampling margin, which is exactly the largest uncertainty the
-                 * production admission gate accepts (EVENT_BRACKETED). The
-                 * previous 8 ms pin window dropped samples whose DRDY edge was
-                 * attributed late (> 8 ms poll delay); the declared uncertainty
-                 * still bounds the timestamp, so widening the window trades
-                 * nothing in timestamp quality for the 3/151 s "no DRDY capture
-                 * attribution" rejects measured on the H723 bench. */
-                const bool pin_bracket = drdy_asserted && g_baro_have_low &&
+                /* The first proof of readiness bounds the conversion. Bus
+                 * service or preemption after that point does not widen it. */
+                const uint32_t read_tail = (uint32_t)now_ticks - ready_upper_raw;
+                const uint64_t ready_upper = now_ticks >= read_tail
+                    ? now_ticks - read_tail : 0u;
+                const bool pin_bracket = ready_upper && drdy_asserted && g_baro_have_low &&
                     (rt_tick_t)(now - g_baro_last_low_poll) <= rt_tick_from_millisecond(16) &&
-                    bmp585_bracket_capture_tick(now_ticks, g_baro_last_low_raw, g_baro_tick_hz, 16u,
+                    bmp585_bracket_capture_tick(ready_upper, g_baro_last_low_raw, g_baro_tick_hz, 16u,
                                                 &sample->capture_tick, &sample->capture_uncertainty_us);
-                const bool status_bracket = !pin_bracket && g_baro_have_status_clear &&
+                const bool status_bracket = ready_upper && !pin_bracket && g_baro_have_status_clear &&
                     (rt_tick_t)(now - g_baro_last_status_poll) <= rt_tick_from_millisecond(16) &&
-                    bmp585_bracket_capture_tick(now_ticks, g_baro_last_status_start_raw,
+                    bmp585_bracket_capture_tick(ready_upper, g_baro_last_status_start_raw,
                                                 g_baro_tick_hz, 16u,
                                                 &sample->capture_tick, &sample->capture_uncertainty_us);
                 if (pin_bracket || status_bracket)
@@ -2249,6 +2279,18 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
             if ((sample->flags & (BAROMETER_SAMPLE_DRDY_CAPTURED |
                                   BAROMETER_SAMPLE_DRDY_BRACKETED)) == 0u)
             {
+#if defined(FLIGHT_M3_COST_PROBE)
+                bmp585_no_capture_detail[0] = (drdy_asserted ? 1u : 0u) |
+                    (g_baro_have_low ? 2u : 0u) | (g_baro_have_status_clear ? 4u : 0u) |
+                    (drdy_seq == g_baro_drdy_seq ? 8u : 0u);
+                bmp585_no_capture_detail[1] = (uint32_t)now_ticks;
+                bmp585_no_capture_detail[2] = ready_upper_raw;
+                bmp585_no_capture_detail[3] = g_baro_last_low_raw;
+                bmp585_no_capture_detail[4] = g_baro_last_status_start_raw;
+                bmp585_no_capture_detail[5] = now - g_baro_last_low_poll;
+                bmp585_no_capture_detail[6] = now - g_baro_last_status_poll;
+                bmp585_no_capture_detail[7] = pending_edges;
+#endif
                 /* Production-visible attribution loss: the sensor layer still
                  * refuses such a sample (receive time is not bounded by a DRDY
                  * observation). Counted here so every refusal path is

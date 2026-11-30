@@ -167,6 +167,12 @@ static void test_control_entry_points(bool plant)
         }
         if (!plant)
             fixture.navigation.core.body_rate_frd_radps[0] = 0.04f * sinf(0.02f * tick);
+        if (plant && tick == 1001u) {
+            fixture.navigation.header.valid_until_us = test_clock_us;
+            assert(control_backend_update(&fixture.input, &output) == STATUS_STALE_DATA);
+            assert(output.actuator_demand.demand.valid_mask == 0u);
+            continue;
+        }
         assert(control_backend_update(&fixture.input, &output) == STATUS_OK);
         assert(output.actuator_demand.demand.valid_mask == 15u);
         for (unsigned i = 0; i < 4; ++i)

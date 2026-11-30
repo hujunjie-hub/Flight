@@ -21,6 +21,8 @@ on:
       - 'tools/check_rtt_package_tree.py'
       - 'tools/report_arm_enum_abi.py'
       - 'tests/build/**'
+      - 'tests/abi/**'
+      - 'spec/02_接口契约与公共数据规范.md'
       - '.github/workflows/h723-arm-build-validation.yml'
   pull_request:
     branches:
@@ -42,6 +44,8 @@ on:
       - 'tools/check_rtt_package_tree.py'
       - 'tools/report_arm_enum_abi.py'
       - 'tests/build/**'
+      - 'tests/abi/**'
+      - 'spec/02_接口契约与公共数据规范.md'
       - '.github/workflows/h723-arm-build-validation.yml'
   workflow_dispatch:
 
@@ -60,10 +64,13 @@ jobs:
       - name: Install GNU Arm Embedded toolchain and SCons
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi scons
+          sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi g++-mingw-w64-x86-64 scons
 
       - name: Test package lock guard
         run: python3 -m unittest discover -s tests/build -p 'test_*.py'
+
+      - name: Verify public Host and ARM layouts
+        run: python3 tests/abi/abi_report.py
 
       - name: Install locked RT-Thread packages
         run: python3 tools/bootstrap_rtt_packages.py
@@ -85,8 +92,8 @@ jobs:
           test -s Flight.map
           arm-none-eabi-size Flight.elf
 
-      - name: Report ARM EABI enum-size attributes
-        run: python3 tools/report_arm_enum_abi.py --build-root build --elf Flight.elf --output build/arm_enum_abi_report.txt --require-int
+      - name: Verify ARM EABI enum convention
+        run: python3 tools/report_arm_enum_abi.py --build-root build --elf Flight.elf --map Flight.map --output build/arm_enum_abi_report.txt --require-uniform small
 
       - name: Upload H723 cross-build artifacts
         if: always()
@@ -98,4 +105,5 @@ jobs:
             Flight.bin
             Flight.map
             build/arm_enum_abi_report.txt
+            work/abi-report/
           if-no-files-found: warn

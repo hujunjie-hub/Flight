@@ -5,7 +5,8 @@
 
 EXTERN_C_BEGIN
 
-/* Initialize the session from the exact controller payload used at boot. */
+/* Install the controller payload and preserve calibration/RC values in this
+ * powered session. The first call loads catalog defaults for those values. */
 void parameter_store_init(const ProductControllerConfigPayload *initial);
 
 unsigned parameter_store_count(void);

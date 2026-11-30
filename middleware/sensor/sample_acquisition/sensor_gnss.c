@@ -125,6 +125,13 @@ static uint32_t gnss_stream_gaps, gnss_budget_exhausted, gnss_requests_queued;
 static uint32_t gnss_future_clamped; /* mapped observation time beyond arrival */
 static uint32_t gnss_rx_overwritten, gnss_rx_errors;
 static uint32_t gnss_submitted, gnss_late_pvt, gnss_max_mapped_age_us;
+#if defined(FLIGHT_M3_COST_PROBE)
+/* Maximum GNSS poll interval, and the age, poll interval and parse/dispatch
+ * time at the last late epoch. All times are local microseconds. */
+volatile uint32_t gnss_deadline_probe[4];
+static uint64_t gnss_last_poll_us;
+static uint32_t gnss_poll_interval_us;
+#endif
 static int32_t last_receiver_clock_offset_ns;
 static uint64_t last_bestnav_arrival, last_rectime_arrival;
 static bool gnss_pps_configuration_valid;
@@ -189,23 +196,26 @@ static rt_device_t gnss;
 #if defined(BSP_USING_FLIGHT_DRIVERS) && !defined(FLIGHT_SIM_LINK)
 static uint8_t rtcm_pending[1029];
 static size_t rtcm_offset, rtcm_length;
+static bool rtcm_copying;
 static unsigned rtcm_sent, rtcm_dropped;
 
 void sensor_gnss_queue_rtcm(const uint8_t *data, size_t length)
 {
-  if (!gnss || gnss_requests_queued == 0u || log_request_offset != 0u || rtcm_length != 0u ||
-      !data || length == 0u || length > sizeof(rtcm_pending)) {
+  rt_base_t level = rt_hw_interrupt_disable();
+  if (rtcm_copying || rtcm_length != 0u || !data || length == 0u ||
+      length > sizeof(rtcm_pending)) {
     ++rtcm_dropped;
+    rt_hw_interrupt_enable(level);
     return;
   }
-  const rt_ssize_t written = rt_device_write(gnss, 0, data, length);
-  if (written == (rt_ssize_t)length) {
-    ++rtcm_sent;
-  } else {
-    rtcm_offset = 0u;
-    rtcm_length = length - (written > 0 ? (size_t)written : 0u);
-    memcpy(rtcm_pending, data + length - rtcm_length, rtcm_length);
-  }
+  rtcm_copying = true;
+  rt_hw_interrupt_enable(level);
+  memcpy(rtcm_pending, data, length);
+  level = rt_hw_interrupt_disable();
+  rtcm_offset = 0u;
+  rtcm_length = length;
+  rtcm_copying = false;
+  rt_hw_interrupt_enable(level);
 }
 #endif
 static GnssSample latest_fix;
@@ -226,12 +236,16 @@ void sensor_gnss_log_status(GnssLogStatus *out)
 bool sensor_gnss_latest(uint64_t now, GnssSample *sample, double *altitude_msl_m)
 {
     /* Display age is independent of the estimator's tighter admission TTL. */
-    if (!latest_fix.header.sequence || now < latest_fix.header.timestamp_sample_us ||
-        now - latest_fix.header.timestamp_sample_us >= 500000u)
-        return false;
-    *sample = latest_fix;
-    *altitude_msl_m = latest_altitude_msl_m;
-    return true;
+    const rt_base_t level = rt_hw_interrupt_disable();
+    const uint64_t measured = latest_fix.header.timestamp_sample_us;
+    const bool current = latest_fix.header.sequence && now >= measured &&
+        now - measured < 500000u;
+    if (current) {
+        *sample = latest_fix;
+        *altitude_msl_m = latest_altitude_msl_m;
+    }
+    rt_hw_interrupt_enable(level);
+    return current;
 }
 
 static void process_gnss_log(const UnicoreAsciiMessage *m, uint64_t now, SensorMeasurementSink submit_measurement) {
@@ -301,6 +315,7 @@ static void process_gnss_log(const UnicoreAsciiMessage *m, uint64_t now, SensorM
 #endif
     /* Receiver status is for display only. The estimator still requires
      * the timestamp mapping and validated observations below. */
+    const rt_base_t fix_level = rt_hw_interrupt_disable();
     latest_fix.header.sequence = 1;
     latest_fix.header.timestamp_sample_us = now;
     latest_fix.latitude_deg = decoded->latitude_deg;
@@ -313,6 +328,7 @@ static void process_gnss_log(const UnicoreAsciiMessage *m, uint64_t now, SensorM
       (decoded->valid_flags & UNICORE_PVT_POSITION_VALID ? GNSS_Q_POSITION_VALID : 0u) |
       (decoded->valid_flags & UNICORE_PVT_VELOCITY_VALID ? GNSS_Q_VELOCITY_VALID : 0u);
     memcpy(latest_fix.velocity_ned_mps, decoded->velocity_ned_mps, sizeof(latest_fix.velocity_ned_mps));
+    rt_hw_interrupt_enable(fix_level);
     if(!gnss_pps_configuration_valid || !mapping_reference_time ||
        now-mapping_reference_time>GNSS_REFERENCE_MAX_AGE_US) {
       ++gnss_unmapped; ++gnss_unmapped_reason[SENSOR_GNSS_BESTNAV_REFERENCE]; return;
@@ -349,7 +365,15 @@ static void process_gnss_log(const UnicoreAsciiMessage *m, uint64_t now, SensorM
       const uint64_t age=now-map.mono_us;
       if(age>gnss_max_mapped_age_us)
         gnss_max_mapped_age_us=age>UINT32_MAX ? UINT32_MAX : (uint32_t)age;
-      if(age>sensor_gnss_default_config.stale_age_us) ++gnss_late_pvt;
+      if(age>sensor_gnss_default_config.stale_age_us) {
+        ++gnss_late_pvt;
+#if defined(FLIGHT_M3_COST_PROBE)
+        gnss_deadline_probe[1] = age > UINT32_MAX ? UINT32_MAX : (uint32_t)age;
+        gnss_deadline_probe[2] = gnss_poll_interval_us;
+        const uint64_t dispatch_us = now >= gnss_last_poll_us ? now - gnss_last_poll_us : 0u;
+        gnss_deadline_probe[3] = dispatch_us > UINT32_MAX ? UINT32_MAX : (uint32_t)dispatch_us;
+#endif
+      }
     }
     sensor_gnss_pvt_t pvt = {
       .latitude_deg = decoded->latitude_deg,
@@ -405,20 +429,37 @@ static bool gnss_rx_discontinuity(void)
 
 void sensor_gnss_poll(uint64_t now, SensorMeasurementSink submit_measurement) {
   uint8_t bytes[256]; rt_ssize_t n; unsigned i;
+#if defined(FLIGHT_M3_COST_PROBE)
+  if (gnss_last_poll_us && now >= gnss_last_poll_us) {
+    const uint64_t interval = now - gnss_last_poll_us;
+    gnss_poll_interval_us = interval > UINT32_MAX ? UINT32_MAX : (uint32_t)interval;
+    if (gnss_poll_interval_us > gnss_deadline_probe[0])
+      gnss_deadline_probe[0] = gnss_poll_interval_us;
+  }
+  gnss_last_poll_us = now;
+#endif
   if (!gnss) gnss = um982_open();
   if(gnss) {
     bool command_allowed = true;
 #if defined(BSP_USING_FLIGHT_DRIVERS) && !defined(FLIGHT_SIM_LINK)
-    if (rtcm_length != 0u) {
+    /* One owner serializes all UART writes. A partly written ASCII command
+     * must finish before an RTCM frame starts. */
+    const rt_base_t rtcm_level = rt_hw_interrupt_disable();
+    const size_t pending = rtcm_length;
+    rt_hw_interrupt_enable(rtcm_level);
+    if (pending != 0u && log_request_offset == 0u && gnss_requests_queued != 0u) {
       const rt_ssize_t written = rt_device_write(gnss, 0, rtcm_pending + rtcm_offset,
-                                                rtcm_length - rtcm_offset);
+                                                pending - rtcm_offset);
       if (written > 0) rtcm_offset += (size_t)written;
-      if (rtcm_offset == rtcm_length) {
+      if (rtcm_offset == pending) {
+        const rt_base_t level = rt_hw_interrupt_disable();
         rtcm_length = 0u;
         ++rtcm_sent;
+        rt_hw_interrupt_enable(level);
+      } else {
+        command_allowed = false;
       }
     }
-    command_allowed = rtcm_length == 0u;
 #endif
     /* A queued command only confirms local TX. Retry volatile requests until
      * both CRC-checked native logs have been observed recently. */

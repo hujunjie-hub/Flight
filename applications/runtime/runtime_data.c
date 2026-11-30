@@ -20,6 +20,7 @@ static uint64_t heartbeats[RUNTIME_OWNER_COUNT];
 static uint8_t data_mutex_ready;
 static uint8_t data_imu_event_ready;
 static uint8_t data_plan_event_ready;
+static uint8_t data_mpc_event_ready;
 static uint8_t event_queue_ready;
 static uint8_t request_queue_ready;
 static uint8_t measurement_queue_ready;
@@ -62,6 +63,7 @@ static int init_wakeup(struct rt_semaphore *event, const char *name, uint8_t *re
 static int runtime_data_has_resources(void)
 {
     return data_mutex_ready || data_imu_event_ready || data_plan_event_ready ||
+           data_mpc_event_ready ||
            event_queue_ready || request_queue_ready || measurement_queue_ready
 #ifdef FLIGHT_LOGGER_ENABLE
            || log_event_queue_ready
@@ -110,6 +112,12 @@ int runtime_data_init(uint64_t start_us)
     }
 
     result = init_wakeup(&runtime_data.plan_event, "plan_event", &data_plan_event_ready);
+    if (result != RT_EOK)
+    {
+        goto init_failed;
+    }
+
+    result = init_wakeup(&runtime_data.mpc_event, "mpc_event", &data_mpc_event_ready);
     if (result != RT_EOK)
     {
         goto init_failed;
@@ -202,6 +210,14 @@ Status runtime_data_deinit(void)
             return STATUS_NOT_READY;
         }
         event_queue_ready = 0u;
+    }
+    if (data_mpc_event_ready)
+    {
+        if (rt_sem_detach(&runtime_data.mpc_event) != RT_EOK)
+        {
+            return STATUS_NOT_READY;
+        }
+        data_mpc_event_ready = 0u;
     }
     if (data_plan_event_ready)
     {

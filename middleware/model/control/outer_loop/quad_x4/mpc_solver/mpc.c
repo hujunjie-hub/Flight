@@ -10,7 +10,7 @@ static MpcSnapshot snapshots[2];
 static float seed_accel[3];
 static uint32_t seed_sequence;
 static uint32_t solve_sequence;
-static uint64_t last_solve_time;
+static uint64_t next_solve_release_us;
 /* Acceptance accounting for the real solver: a job is counted only when the
  * outer loop actually reaches mpc_solve(), so a scenario that never enters the
  * trajectory path reports zero jobs instead of a fake success rate. */
@@ -91,7 +91,7 @@ Status mpc_reset(void) {
   memset(&last_feedback, 0, sizeof(last_feedback));
   seed_sequence = 0;
   solve_sequence = 0;
-  last_solve_time = 0;
+  next_solve_release_us = 0;
   exchange_lock = 0;
   write_index = 0;
 #if defined(FLIGHT_HOST_TEST)
@@ -281,14 +281,18 @@ Status control_backend_outer_update(const ControllerInput *in, NmpcFeedback *fee
     mpc_run_stats.blocked_stale++;
     return STATUS_STALE_DATA;
   }
-  /* The task period is in RTOS ticks. Do not discard a full cycle over
-   * sub-tick variation in interrupt latency. */
-  if (last_solve_time && start.monotonic_us >= last_solve_time &&
-      start.monotonic_us - last_solve_time < NMPC_PERIOD_US - 1000u) {
+  /* Keep a fixed release phase. Re-basing on every delayed dispatch
+   * can skip the next 20 ms job even when the OS woke it on time. */
+  const uint64_t dispatch_us = start.monotonic_us + 3000u;
+  if (next_solve_release_us && dispatch_us < next_solve_release_us) {
     mpc_run_stats.blocked_throttle++;
     return STATUS_NOT_READY;
   }
-  last_solve_time = start.monotonic_us;
+  if (!next_solve_release_us)
+    next_solve_release_us = start.monotonic_us + NMPC_PERIOD_US;
+  else
+    next_solve_release_us += ((dispatch_us - next_solve_release_us) /
+                              NMPC_PERIOD_US + 1u) * NMPC_PERIOD_US;
   if (!lock_exchange()) {
     mpc_run_stats.blocked_lock++;
     return STATUS_NOT_READY;

@@ -1,10 +1,32 @@
 #include "attitude_rate_control/controller_internal.h"
+#include <stdbool.h>
 #define ALLOCATION_BASE_MAX_AGE_US 25000u
 
 ControllerState m6;
 #ifdef FLIGHT_BENCH_CLOSED_LOOP
 /* Acceptance probe: why the 1 kHz fast loop rejected or accepted the input. */
-volatile int32_t flight_bench_ctrl_probe[6];
+volatile int32_t flight_bench_ctrl_probe[8];
+/* Stale navigation/directive/envelope/authority/permit/actuator/capability/
+ * guidance headers, other validation staleness, and sample interval. */
+volatile uint32_t flight_bench_ctrl_stale[10];
+
+static void bench_note_stale(const ControllerInput *in)
+{
+  const ContractHeader *navigation = &in->navigation->header;
+  const ContractHeader *headers[] = {navigation, &in->directive->header,
+      &in->safety_envelope->header, &in->authority_status->header,
+      &in->actuation_permit->header, &in->actuator_status->header,
+      &in->actuator_capability->header, &in->guidance_status->header};
+  unsigned counted = 0;
+  for (unsigned i = 0; i < sizeof(headers) / sizeof(headers[0]); ++i) {
+    if (!header_valid(headers[i], in->evaluation_time_us) || !same_clock(navigation, headers[i])) {
+      ++flight_bench_ctrl_stale[i];
+      counted = 1;
+    }
+  }
+  if (!counted)
+    ++flight_bench_ctrl_stale[8];
+}
 #endif
 static int positive(const float *x, unsigned n, int zero) {
   unsigned i;
@@ -350,6 +372,17 @@ Status controller_validate_input(const ControllerInput *in, uint32_t *epoch,
 }
 static Status fail_output(ControllerOutput *out, Status s, uint16_t reason) {
   memset(out, 0, sizeof(*out));
+  /* Re-seed the rate/position state from the next validated sample. A
+   * rejected output must not make every later 1 kHz sample look too late.
+   * Keep command history separately so a fresh allocation can still respect
+   * the previous output's slew window. */
+  m6.has_previous = 0;
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+  /* Acceptance probe: the late-stage failure of the 1 kHz loop (the earlier
+   * validate status is already in slot 0). */
+  flight_bench_ctrl_probe[6] = (int32_t)s;
+  flight_bench_ctrl_probe[7] = (int32_t)reason;
+#endif
   m6.health.common.last_error_code = (uint32_t)s;
   ++m6.health.common.consecutive_error_count;
   m6.health.common.health_state = MODULE_HEALTH_DEGRADED;
@@ -361,7 +394,7 @@ static Status fail_output(ControllerOutput *out, Status s, uint16_t reason) {
 }
 Status control_backend_update(const ControllerInput *in, ControllerOutput *out) {
 #ifdef FLIGHT_BENCH_CLOSED_LOOP
-  extern volatile int32_t flight_bench_ctrl_probe[6];
+  extern volatile int32_t flight_bench_ctrl_probe[8];
 #endif
   const ProductControllerConfigPayload *c = &m6.config.payload;
   const ProductSafetyEnvelopePayload *e;
@@ -384,11 +417,15 @@ Status control_backend_update(const ControllerInput *in, ControllerOutput *out) 
   s = controller_validate_input(in, &epoch, &mode);
 #ifdef FLIGHT_BENCH_CLOSED_LOOP
   flight_bench_ctrl_probe[0] = (int32_t)s;
-  flight_bench_ctrl_probe[1] = (int32_t)in->actuation_permit->permit_epoch;
-  flight_bench_ctrl_probe[2] = (int32_t)in->actuation_permit->permit_flags;
-  flight_bench_ctrl_probe[3] = (int32_t)in->actuation_permit->permit_expires_at_us;
-  flight_bench_ctrl_probe[4] = (int32_t)in->guidance_status->guidance_state;
-  flight_bench_ctrl_probe[5] = (int32_t)in->actuation_permit->header.message_type;
+  const ActuationPermit *probe_permit = in ? in->actuation_permit : NULL;
+  const GuidanceStatus *probe_guidance = in ? in->guidance_status : NULL;
+  flight_bench_ctrl_probe[1] = probe_permit ? (int32_t)probe_permit->permit_epoch : 0;
+  flight_bench_ctrl_probe[2] = probe_permit ? (int32_t)probe_permit->permit_flags : 0;
+  flight_bench_ctrl_probe[3] = probe_permit ? (int32_t)probe_permit->permit_expires_at_us : 0;
+  flight_bench_ctrl_probe[4] = probe_guidance ? (int32_t)probe_guidance->guidance_state : 0;
+  flight_bench_ctrl_probe[5] = probe_permit ? (int32_t)probe_permit->header.message_type : 0;
+  if (s == STATUS_STALE_DATA)
+    bench_note_stale(in); /* Validator reached the non-null headers. */
 #endif
   if (s == STATUS_NOT_PERMITTED && m6.has_motor &&
       in->actuation_permit->permit_flags == PERMIT_SCOPE_IDLE_ONLY &&
@@ -417,8 +454,12 @@ Status control_backend_update(const ControllerInput *in, ControllerOutput *out) 
           m6.mode != mode;
   if (!reset && (in->control_time_us <= m6.last_time ||
                  in->control_time_us - m6.last_time < 950 ||
-                 in->control_time_us - m6.last_time > 1100))
+                 in->control_time_us - m6.last_time > 1100)) {
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+    ++flight_bench_ctrl_stale[9];
+#endif
     return fail_output(out, STATUS_STALE_DATA, 0);
+  }
   dt = (m6.has_previous && in->control_time_us > m6.last_time)
            ? (float)(in->control_time_us - m6.last_time) * 1e-6f
            : .001f;
@@ -511,6 +552,9 @@ Status control_backend_update(const ControllerInput *in, ControllerOutput *out) 
                m6.integral[i] - c->rate_kd_nm_per_radps2[i] * m6.derivative[i] +
                compensation;
   }
+  const bool recent_motor_base = m6.has_motor && same_navigation &&
+      in->control_time_us > m6.last_time &&
+      in->control_time_us - m6.last_time <= ALLOCATION_BASE_MAX_AGE_US;
   for (i = 0; i < 4; ++i) {
     const ProductActuatorCapability *cap =
         &in->actuator_capability->vehicle_extension;
@@ -521,17 +565,19 @@ Status control_backend_update(const ControllerInput *in, ControllerOutput *out) 
       return fail_output(out, STATUS_OUT_OF_RANGE, 0);
     lo[i] = cap->min_thrust_n[i];
     hi[i] = cap->max_thrust_n[i];
-    if (m6.has_motor) {
-      lo[i] = fmaxf(lo[i], m6.previous_motor[i] - cap->max_slew_nps[i] * dt);
-      hi[i] = fminf(hi[i], m6.previous_motor[i] + cap->max_slew_nps[i] * dt);
+    if (recent_motor_base) {
+      const float command_dt = (float)(in->control_time_us - m6.last_time) * 1e-6f;
+      lo[i] = fmaxf(lo[i], m6.previous_motor[i] - cap->max_slew_nps[i] * command_dt);
+      hi[i] = fminf(hi[i], m6.previous_motor[i] + cap->max_slew_nps[i] * command_dt);
     }
   }
   s = control_allocate_limited(m6.inverse, m6.effectiveness, w, lo, hi,
                           e->min_total_thrust_n, e->max_total_thrust_n,
                           &allocation);
-  if (s == STATUS_OUT_OF_RANGE && m6.has_motor && same_navigation &&
-      in->control_time_us > m6.last_time &&
-      in->control_time_us - m6.last_time <= ALLOCATION_BASE_MAX_AGE_US) {
+  /* Old provisional commands are not an actuator measurement. After
+   * expiration, allocate anew in the live static limits. M7 always applies
+   * slew bounds from its last command committed to the actual driver. */
+  if (s == STATUS_OUT_OF_RANGE && recent_motor_base) {
     s = control_allocate_from_previous(m6.inverse, m6.effectiveness, w, m6.previous_motor,
                                        lo, hi, e->min_total_thrust_n, e->max_total_thrust_n,
                                        &allocation);
@@ -665,5 +711,9 @@ Status control_backend_update(const ControllerInput *in, ControllerOutput *out) 
   m6.last_time = in->control_time_us;
   m6.has_previous = 1;
   mpc_seed(a, m6.sequence);
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+  flight_bench_ctrl_probe[6] = 0;
+  flight_bench_ctrl_probe[7] = 0;
+#endif
   return STATUS_OK;
 }

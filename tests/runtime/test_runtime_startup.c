@@ -269,6 +269,7 @@ static void assert_all_released(void)
     assert(rt_sem_active == 0u);
     assert(runtime_data.imu_event.initialized == 0);
     assert(runtime_data.plan_event.initialized == 0);
+    assert(runtime_data.mpc_event.initialized == 0);
     assert(data_owned == 0u);
     assert(radio_open == 1u && radio_released == 0u);
     assert(dshot_open == 0u);
@@ -353,6 +354,7 @@ int runtime_data_init(uint64_t start_us)
     data_owned = 1u;
     runtime_data.imu_event.initialized = 1;
     runtime_data.plan_event.initialized = 1;
+    runtime_data.mpc_event.initialized = 1;
     ++calls[STEP_RUNTIME_DATA];
     maybe_cancel(STEP_RUNTIME_DATA);
     return should_fail(STEP_RUNTIME_DATA) ? RT_EIO : RT_EOK;
@@ -369,6 +371,7 @@ Status runtime_data_deinit(void)
     data_owned = 0u;
     runtime_data.imu_event.initialized = 0;
     runtime_data.plan_event.initialized = 0;
+    runtime_data.mpc_event.initialized = 0;
     return STATUS_OK;
 }
 

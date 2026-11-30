@@ -29,3 +29,9 @@ fms=middleware/model/fms/quad_x4
     "$fms/flight_safety/fms_safety.c" "$fms/flight_state_machine/fms.c" \
     -Wl,--gc-sections -lm -o "$binary"
 "$binary"
+
+"${CC:-cc}" -std=c99 -O2 -Wall -Wextra -Werror -Wno-unused-function \
+    -I middleware/contracts -I middleware/param -I middleware/protocol \
+    tests/control/test_parameter_restart.c middleware/param/parameter_store.c \
+    -lm -o "$binary"
+"$binary"

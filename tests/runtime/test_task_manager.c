@@ -48,7 +48,7 @@ int runtime_start(void);
 #elif defined(FLIGHT_HOST_TEST)
 #define BASE_TASK_COUNT 6u
 #else
-#define BASE_TASK_COUNT 8u
+#define BASE_TASK_COUNT 9u
 #endif
 #if defined(FLIGHT_LOGGER_ENABLE)
 #define LOGGER_TASK_COUNT 1u
@@ -77,6 +77,7 @@ DEFINE_TASK(task_sim, "sim", 17u);
 DEFINE_TASK(task_communication, "telemetry", 18u);
 DEFINE_TASK(task_barometer, "baro", 10u);
 DEFINE_TASK(task_magnetometer, "mag", 10u);
+DEFINE_TASK(task_gnss, "gnss", 9u);
 DEFINE_TASK(task_supervisor, "supervisor", 20u);
 DEFINE_TASK(task_logger, "logger", 24u);
 DEFINE_TASK(task_flash, "flash", 25u);
@@ -135,8 +136,10 @@ int runtime_initialize(void)
     memset(detach_attempts, 0, sizeof(detach_attempts));
     runtime_data.imu_event.initialized = 1;
     runtime_data.plan_event.initialized = 1;
+    runtime_data.mpc_event.initialized = 1;
     runtime_data.imu_event.count = 0u;
     runtime_data.plan_event.count = 0u;
+    runtime_data.mpc_event.count = 0u;
     if (fail_runtime_init)
     {
         running = 0;

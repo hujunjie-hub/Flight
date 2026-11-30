@@ -144,7 +144,7 @@ typedef struct {
 /* Time quality and time-service structures (spec 02 section 1.4.2)           */
 /* ------------------------------------------------------------------------- */
 
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   TIME_QUALITY_LOCAL_ONLY = 0,
   TIME_QUALITY_ACQUIRING  = 1,
   TIME_QUALITY_LOCKED     = 2,
@@ -152,25 +152,28 @@ typedef enum {
   TIME_QUALITY_DEGRADED   = 4,
   TIME_QUALITY_INVALID    = 5
 } TimeQuality;
+CONTRACT_ASSERT_ENUM32(TimeQuality);
 
 /* Per-message timestamp provenance; distinct from global TimeQuality. */
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   TIMESTAMP_QUALITY_INVALID = 0,
   TIMESTAMP_QUALITY_HARDWARE_CAPTURED = 1,
   TIMESTAMP_QUALITY_SENSOR_MODEL_CORRECTED = 2,
   TIMESTAMP_QUALITY_EXTERNAL_MAPPED = 3,
   TIMESTAMP_QUALITY_RECEIVE_TIME_ESTIMATED = 4
 } TimestampQuality;
+CONTRACT_ASSERT_ENUM32(TimestampQuality);
 
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   TIME_REF_NONE = 0,
   TIME_REF_GNSS_PPS = 1,
   TIME_REF_RTC = 2,
   TIME_REF_COMPANION = 3,
   TIME_REF_HARDWARE_SYNC = 4
 } TimeReferenceSource;
+CONTRACT_ASSERT_ENUM32(TimeReferenceSource);
 
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   LOCAL_TIMEBASE_NOMINAL = 0,
   LOCAL_TIMEBASE_ACQUIRING = 1,
   LOCAL_TIMEBASE_LOCKED = 2,
@@ -178,6 +181,7 @@ typedef enum {
   LOCAL_TIMEBASE_DEGRADED = 4,
   LOCAL_TIMEBASE_INVALID = 5
 } LocalTimebaseDisciplineState;
+CONTRACT_ASSERT_ENUM32(LocalTimebaseDisciplineState);
 
 typedef struct {
   uint64_t capture_tick64;      /* extended raw TIM2 ticks; never reset by PPS */
@@ -229,7 +233,7 @@ typedef struct {
   uint16_t reserved;
 } ExternalClockSyncObservation;
 
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   CLOCK_MAPPING_UNSYNCED = 0,
   CLOCK_MAPPING_ACQUIRING = 1,
   CLOCK_MAPPING_LOCKED = 2,
@@ -237,6 +241,7 @@ typedef enum {
   CLOCK_MAPPING_DEGRADED = 4,
   CLOCK_MAPPING_INVALID = 5
 } ClockMappingState;
+CONTRACT_ASSERT_ENUM32(ClockMappingState);
 
 typedef struct {
   uint32_t source_clock_domain_id;

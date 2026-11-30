@@ -12,5 +12,5 @@ group.extend(DefineGroup('Drivers', ['board.c', 'CubeMX_Config/Src/stm32h7xx_hal
 group.extend(DefineGroup('FlightBoardServices', [
     'board_identity.c', 'diagnostics/device_diagnostics.c'],
     depend=['BSP_USING_FLIGHT_DRIVERS'], CPPPATH=paths,
-    LOCAL_CFLAGS=' -std=c99 -fno-short-enums'))
+    LOCAL_CFLAGS=' -std=c99'))
 Return('group')

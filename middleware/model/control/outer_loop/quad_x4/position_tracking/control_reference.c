@@ -35,32 +35,33 @@ uint8_t control_reference_time_within_gamma2(float local_seconds,
   return (uint8_t)(fabs((double)local_seconds - exact) <= bound);
 }
 
-/* Segment lookup and local time. Shared by control_sample_reference() and the
-   M5-06 test hooks so the measured local time is the production computation,
-   never a duplicated formula. */
-Status control_reference_locate_segment(const MotionReference *ref, uint64_t time,
-                                        const MotionReferencePoint **a,
-                                        const MotionReferencePoint **b,
-                                        float *local_seconds,
-                                        uint32_t *step_us_out) {
-  uint64_t offset;
-  uint32_t step_us, horizon_us;
-  unsigned i;
-  if (!ref || !a || !b || !local_seconds || !step_us_out ||
-      ref->point_count != PRODUCT_PREVIEW_COUNT ||
-      time < ref->header.timestamp_sample_us || ref->anchor.offset_us)
+Status control_reference_grid(const MotionReference *ref, uint32_t *step_us_out)
+{
+  if (!ref || !step_us_out || ref->point_count != PRODUCT_PREVIEW_COUNT ||
+      ref->anchor.offset_us)
     return STATUS_INVALID_ARGUMENT;
-  offset = time - ref->header.timestamp_sample_us;
-  step_us = ref->points[0].offset_us;
+  const uint32_t step_us = ref->points[0].offset_us;
   if (step_us != PRODUCT_PREVIEW_STEP_US && step_us != PRODUCT_ROUTE_PREVIEW_STEP_US)
     return STATUS_INVALID_ARGUMENT;
-  horizon_us = step_us * ref->point_count;
-  if (offset > horizon_us)
-    return STATUS_STALE_DATA;
-  for (i = 0; i < ref->point_count; ++i)
+  for (unsigned i = 0; i < ref->point_count; ++i)
     if (ref->points[i].offset_us != (i + 1) * step_us)
       return STATUS_INVALID_ARGUMENT;
-  i = offset == horizon_us ? ref->point_count - 1u : (unsigned)(offset / step_us);
+  *step_us_out = step_us;
+  return STATUS_OK;
+}
+
+static Status locate_on_grid(const MotionReference *ref, uint64_t time,
+                             uint32_t step_us, const MotionReferencePoint **a,
+                             const MotionReferencePoint **b, float *local_seconds)
+{
+  if (time < ref->header.timestamp_sample_us)
+    return STATUS_INVALID_ARGUMENT;
+  const uint64_t offset = time - ref->header.timestamp_sample_us;
+  const uint32_t horizon_us = step_us * ref->point_count;
+  if (offset > horizon_us)
+    return STATUS_STALE_DATA;
+  const unsigned i = offset == horizon_us ? ref->point_count - 1u
+                                         : (unsigned)offset / step_us;
   *a = i ? &ref->points[i - 1] : &ref->anchor;
   *b = &ref->points[i];
   if (((*a)->point.valid_mask & 31u) != 31u ||
@@ -72,8 +73,25 @@ Status control_reference_locate_segment(const MotionReference *ref, uint64_t tim
     return STATUS_NUMERIC_ERROR;
   *local_seconds = control_reference_convert_local_time(
       offset - (*a)->offset_us, 1e-6f);
-  *step_us_out = step_us;
   return STATUS_OK;
+}
+
+/* The M5-06 time-error hooks share the same segment and time calculations. */
+Status control_reference_locate_segment(const MotionReference *ref, uint64_t time,
+                                        const MotionReferencePoint **a,
+                                        const MotionReferencePoint **b,
+                                        float *local_seconds,
+                                        uint32_t *step_us_out)
+{
+  uint32_t step_us;
+  if (!a || !b || !local_seconds || !step_us_out)
+    return STATUS_INVALID_ARGUMENT;
+  Status status = control_reference_grid(ref, &step_us);
+  if (status == STATUS_OK)
+    status = locate_on_grid(ref, time, step_us, a, b, local_seconds);
+  if (status == STATUS_OK)
+    *step_us_out = step_us;
+  return status;
 }
 
 /* Quintic Hermite coefficients in actual seconds. Production and the M5-06 test
@@ -97,16 +115,16 @@ void control_reference_hermite_coefficients(const float p0[3], const float v0[3]
   }
 }
 
-Status control_sample_reference(const MotionReference *ref, uint64_t time,
-                    ProductMotionPoint *out) {
+Status control_sample_reference_on_grid(const MotionReference *ref, uint64_t time,
+                                        uint32_t step_us, ProductMotionPoint *out) {
   const MotionReferencePoint *a, *b;
-  uint32_t step_us;
   unsigned j;
   float s, h, c[3][6];
   Status status;
-  if (!ref || !out)
+  if (!ref || !out ||
+      (step_us != PRODUCT_PREVIEW_STEP_US && step_us != PRODUCT_ROUTE_PREVIEW_STEP_US))
     return STATUS_INVALID_ARGUMENT;
-  status = control_reference_locate_segment(ref, time, &a, &b, &s, &step_us);
+  status = locate_on_grid(ref, time, step_us, &a, &b, &s);
   if (status != STATUS_OK)
     return status;
   h = step_us * 1e-6f;
@@ -144,4 +162,13 @@ Status control_sample_reference(const MotionReference *ref, uint64_t time,
   }
   return finite_array(out->position_ned_m, 11) ? STATUS_OK
                                                   : STATUS_NUMERIC_ERROR;
+}
+
+Status control_sample_reference(const MotionReference *ref, uint64_t time,
+                                ProductMotionPoint *out)
+{
+  uint32_t step_us;
+  const Status status = control_reference_grid(ref, &step_us);
+  return status == STATUS_OK ? control_sample_reference_on_grid(ref, time, step_us, out)
+                             : status;
 }

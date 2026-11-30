@@ -1,5 +1,5 @@
 /*
- * Flight product contract (Schema 6.0 / Product-Port 0x00010906).
+ * Flight product contract (Schema 6.0 / Product revision 0x00010907).
  *
  * Authority: spec/02_接口契约与公共数据规范.md (V1.9.1-GLOBAL-AUDIT-R3),
  *            section 4.2 (QUAD_X4 normative types), section 4.5 (config
@@ -23,7 +23,7 @@ EXTERN_C_BEGIN
 /* ------------------------------------------------------------------------- */
 
 #define PRODUCT_PROFILE_ID 0x00010001u
-#define PRODUCT_CONTRACT_REVISION 0x00010906u /* native IMU acquisition boundary */
+#define PRODUCT_CONTRACT_REVISION 0x00010907u /* native IMU acquisition boundary */
 #define PRODUCT_ESTIMATOR_IMPL_ID 0x1201u
 #define PRODUCT_GUIDANCE_IMPL_ID 0x1301u
 #define PRODUCT_CONTROLLER_IMPL_ID 0x1401u
@@ -140,20 +140,23 @@ typedef struct {
 /* Home and geofence snapshots                                                */
 /* ------------------------------------------------------------------------- */
 
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   PRODUCT_HOME_INVALID = 0,
   PRODUCT_HOME_VALID = 1
 } ProductHomeValidity;
+CONTRACT_ASSERT_ENUM32(ProductHomeValidity);
 
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   PRODUCT_HOME_QUALITY_GOOD = 0,
   PRODUCT_HOME_QUALITY_DEGRADED = 1
 } ProductHomeQuality;
+CONTRACT_ASSERT_ENUM32(ProductHomeQuality);
 
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   PRODUCT_HOME_CAPTURE_AUTO_ARM = 1,
   PRODUCT_HOME_CAPTURE_OPERATOR = 2
 } ProductHomeCaptureSource;
+CONTRACT_ASSERT_ENUM32(ProductHomeCaptureSource);
 
 typedef struct {
   uint32_t home_id;
@@ -171,15 +174,17 @@ typedef struct {
   float position_std_m[3];
 } ProductHomeTargetSnapshot;
 
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   PRODUCT_GEOFENCE_INVALID = 0,
   PRODUCT_GEOFENCE_VALID = 1
 } ProductGeofenceValidity;
+CONTRACT_ASSERT_ENUM32(ProductGeofenceValidity);
 
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   PRODUCT_GEOFENCE_KEEP_IN = 1,
   PRODUCT_GEOFENCE_KEEP_OUT = 2
 } ProductGeofenceKind;
+CONTRACT_ASSERT_ENUM32(ProductGeofenceKind);
 
 typedef struct {
   ContractHeader header;
@@ -344,22 +349,25 @@ typedef struct {
 /* Obstacle observation (M2 -> M5 environment input)                          */
 /* ------------------------------------------------------------------------- */
 
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   PRODUCT_OBS_OCCUPIED_PRIMITIVE = 1,
   PRODUCT_OBS_FREE_SPACE_RAY = 2
 } ProductObstacleObservationKind;
+CONTRACT_ASSERT_ENUM32(ProductObstacleObservationKind);
 
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   PRODUCT_OBS_SHAPE_POINT = 1,
   PRODUCT_OBS_SHAPE_SPHERE = 2,
   PRODUCT_OBS_SHAPE_AABB = 3
 } ProductObstacleShape;
+CONTRACT_ASSERT_ENUM32(ProductObstacleShape);
 
-typedef enum {
+typedef enum CONTRACT_ENUM32 {
   PRODUCT_OBS_SOURCE_NORMAL = 0,
   PRODUCT_OBS_SOURCE_DEGRADED = 1,
   PRODUCT_OBS_SOURCE_REJECT = 2
 } ProductObstacleSourceHealth;
+CONTRACT_ASSERT_ENUM32(ProductObstacleSourceHealth);
 
 typedef struct {
   ContractHeader header;
