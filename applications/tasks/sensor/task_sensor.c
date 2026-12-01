@@ -18,6 +18,7 @@ static const ProductEstimatorConfigPayload *estimator_config;
 static ControlBundle fast_bundle;
 static ActuatorCommitReceipt fast_receipt;
 static uint32_t fast_bundle_revision;
+static uint32_t fast_plan_revision;
 static NavigationCapability fast_nav_cap;
 static ControllerOutput controller_output;
 static si_manager_t integrity;
@@ -239,6 +240,7 @@ Status task_sensor_prepare(const sensor_imu_config_t *imu,
     memset(&fast_bundle, 0, sizeof(fast_bundle));
     memset(&fast_receipt, 0, sizeof(fast_receipt));
     fast_bundle_revision = 0u;
+    fast_plan_revision = 0u;
     memset(&fast_nav_cap, 0, sizeof(fast_nav_cap));
     memset(&controller_output, 0, sizeof(controller_output));
     memset(policies, 0, sizeof(policies));
@@ -446,10 +448,15 @@ static void process_imu_batch(uint64_t *now)
         runtime_data.nav = fast_bundle.nav;
         runtime_data.nav_cap = fast_nav_cap;
         if(runtime_data.bundle_ready && fast_bundle_revision != runtime_data.bundle_revision) {
-          /* Preserve the just-propagated state when copying the slower
-           * decision/reference bundle; never extrapolate M3 at M6. */
-          fast_bundle.plan = runtime_data.control_plan;
-          fast_bundle_revision=runtime_data.bundle_revision;
+          /* An early M4 renewal only changes the permit. M5 publication
+           * advances both revisions and replaces the entire plan. */
+          if (fast_plan_revision != runtime_data.plan_revision) {
+            fast_bundle.plan = runtime_data.control_plan;
+            fast_plan_revision = runtime_data.plan_revision;
+          } else {
+            fast_bundle.plan.permit = runtime_data.control_plan.permit;
+          }
+          fast_bundle_revision = runtime_data.bundle_revision;
         }
         fast_bundle.actuator = runtime_data.actuator;
         fast_bundle.actuator_cap = runtime_data.actuator_cap;

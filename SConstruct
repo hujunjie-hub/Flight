@@ -47,11 +47,19 @@ env.PrependENVPath('PATH', rtconfig.EXEC_PATH)
 # SConscript group (FlightApplication, FlightManagement, Control, Guidance,
 # ActuatorOutput, FlightSensors, ...) sees them, matching how board/SConscript
 # adds STM32H723xx.
-if os.environ.get('FLIGHT_BENCH_CLOSED_LOOP') == '1':
-    # Real M4->M5->M6->M7 closed loop while DISARMED on the bench; the actuator
-    # device adapter is compiled as a dry-run stub that never drives DShot.
-    env.AppendUnique(CPPDEFINES=['FLIGHT_BENCH_CLOSED_LOOP',
-                                 'FLIGHT_BENCH_ACTUATOR_DRYRUN'])
+bench_closed_loop = os.environ.get('FLIGHT_BENCH_CLOSED_LOOP') == '1'
+bench_real_adapter = os.environ.get('FLIGHT_BENCH_DSHOT_REAL_ADAPTER') == '1'
+bench_stop_waveform = os.environ.get('FLIGHT_BENCH_DSHOT_STOP_WAVEFORM') == '1'
+if (bench_real_adapter or bench_stop_waveform) and not bench_closed_loop:
+    raise RuntimeError('DShot acceptance requires FLIGHT_BENCH_CLOSED_LOOP=1')
+if bench_real_adapter and bench_stop_waveform:
+    raise RuntimeError('Select one DShot bench mode')
+if bench_closed_loop:
+    env.AppendUnique(CPPDEFINES=['FLIGHT_BENCH_CLOSED_LOOP'])
+    env.AppendUnique(CPPDEFINES=['FLIGHT_BENCH_DSHOT_REAL_ADAPTER' if bench_real_adapter
+                                 else 'FLIGHT_BENCH_ACTUATOR_DRYRUN'])
+if bench_stop_waveform:
+    env.AppendUnique(CPPDEFINES=['FLIGHT_BENCH_DSHOT_STOP_WAVEFORM'])
 if os.environ.get('FLIGHT_BENCH_CPU_PROBE') == '1':
     # Idle scheduler intervals and ISR cycles, installed from main().
     env.AppendUnique(CPPDEFINES=['FLIGHT_BENCH_CPU_PROBE'])

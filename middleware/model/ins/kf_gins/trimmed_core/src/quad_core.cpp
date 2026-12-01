@@ -100,10 +100,6 @@ Mat3 diagonalOf(const Vec3 &v) { return diag(v); }
 void velUpdate(const QuadNominal &pre, QuadNominal &cur, const ImuIncrement &imu_pre,
                const ImuIncrement &imu_cur, const Quat &qne_pre, const Quat &qee_half) {
     M3_COST_SCOPE(36);
-    /* Exact common-subexpression hoisting (CR M3-REPLAY-COST-01): earthQne(pre.pos)
-     * and the Earth-rate half-step quaternion are identical in vel/pos/att and are
-     * computed once in insMech. The previous meridianPrimeVerticalRadius(pre...) call
-     * here was dead (rm/rn are overwritten before use) and is removed. */
     Vec3 wie_n, wen_n;
     inertialRate(pre.pos, pre.vel, wie_n, wen_n);
     const double g = gravity(pre.pos);
@@ -113,13 +109,14 @@ void velUpdate(const QuadNominal &pre, QuadNominal &cur, const ImuIncrement &imu
     const Vec3 temp3 = cross(imu_pre.dvel, imu_cur.dtheta) / 12.0;
 
     const Vec3 d_vfb = imu_cur.dvel + temp1 + temp2 + temp3;
+    const Vec3 d_vfb_n = matvec(pre.cbn, d_vfb);
 
     Vec3 omega_mid;
     for (int i = 0; i < 3; ++i) {
         omega_mid(i, 0) = (wie_n(i, 0) + wen_n(i, 0)) * imu_cur.dt * 0.5;
     }
     const Mat3 cnn_first = identity3() - skew(omega_mid);
-    const Vec3 d_vfn_first = matvec(cnn_first, matvec(pre.cbn, d_vfb));
+    const Vec3 d_vfn_first = matvec(cnn_first, d_vfb_n);
 
     Vec3 gl = vec3(0.0, 0.0, g);
     const Vec3 coriolis_first = cross(wie_n * 2.0 + wen_n, pre.vel);
@@ -139,15 +136,13 @@ void velUpdate(const QuadNominal &pre, QuadNominal &cur, const ImuIncrement &imu
     const double mid_height = pre.pos(2, 0) - midvel(2, 0) * imu_cur.dt * 0.5;
     const Vec3 midpos = earthBlh(qne, mid_height);
 
-    double rm = 0.0, rn = 0.0;
-    meridianPrimeVerticalRadius(midpos(0, 0), rm, rn);
     inertialRate(midpos, midvel, wie_n, wen_n);
 
     for (int i = 0; i < 3; ++i) {
         omega_mid(i, 0) = (wie_n(i, 0) + wen_n(i, 0)) * imu_cur.dt * 0.5;
     }
     const Mat3 cnn_second = identity3() - skew(omega_mid);
-    const Vec3 d_vfn = matvec(cnn_second, matvec(pre.cbn, d_vfb));
+    const Vec3 d_vfn = matvec(cnn_second, d_vfb_n);
 
     gl = vec3(0.0, 0.0, gravity(midpos));
     const Vec3 coriolis_second = cross(wie_n * 2.0 + wen_n, midvel);
@@ -170,10 +165,7 @@ void posUpdate(const QuadNominal &pre, QuadNominal &cur, const ImuIncrement &imu
     }
 
     const Vec3 delta_ned = midvel * (imu_cur.dt * 0.5);
-    Vec3 midpos = pre.pos + matvec(earthDRi(pre.pos), delta_ned);
-
-    double rm = 0.0, rn = 0.0;
-    meridianPrimeVerticalRadius(midpos(0, 0), rm, rn);
+    const Vec3 midpos = pre.pos + matvec(earthDRi(pre.pos), delta_ned);
 
     Vec3 wie_n, wen_n;
     inertialRate(midpos, midvel, wie_n, wen_n);

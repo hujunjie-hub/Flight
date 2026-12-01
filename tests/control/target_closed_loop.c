@@ -7,8 +7,8 @@
  * mailbox a protocol adapter uses, and enables the M4 test path that lets the
  * real M4 -> M5 -> M6 -> M7 chain run while the airframe stays DISARMED.
  *
- * Physical motor output stays impossible in this image because the actuator
- * device adapter is the FLIGHT_BENCH_ACTUATOR_DRYRUN stub.
+ * The default adapter is a dry run. The native real-adapter variant requires
+ * an explicit, time-limited console session before it supplies a permit.
  */
 #include <rtthread.h>
 #include <string.h>
@@ -45,6 +45,41 @@ volatile uint32_t flight_bench_closed_loop_probe[FLIGHT_BENCH_COUNT];
 static uint32_t bench_sequence;
 static uint8_t bench_enabled;
 static uint8_t bench_seeded;
+
+#ifdef FLIGHT_BENCH_DSHOT_REAL_ADAPTER
+#include <finsh.h>
+#include "device_adapter/actuator_device.h"
+
+static volatile rt_tick_t bench_dshot_end;
+static volatile bool bench_dshot_started;
+static volatile bool bench_dshot_cancelled;
+
+bool flight_bench_dshot_output_active(void)
+{
+  return bench_dshot_started && !bench_dshot_cancelled &&
+      (rt_int32_t)(bench_dshot_end - rt_tick_get()) > 0;
+}
+
+static int bench_dshot_start(void)
+{
+  if (bench_dshot_started || bench_dshot_cancelled || !runtime_running())
+    return -RT_EBUSY;
+  bench_dshot_end = rt_tick_get() + rt_tick_from_millisecond(210000u);
+  bench_dshot_started = true;
+  rt_kprintf("DShot bench session enabled for 210 seconds\n");
+  return RT_EOK;
+}
+MSH_CMD_EXPORT(bench_dshot_start, Start the one-shot props-off DShot session);
+
+static void bench_dshot_stop(void)
+{
+  const rt_base_t level = rt_hw_interrupt_disable();
+  bench_dshot_cancelled = true;
+  actuator_device_inhibit();
+  rt_hw_interrupt_enable(level);
+}
+MSH_CMD_EXPORT(bench_dshot_stop, Inhibit DShot and end the bench session);
+#endif
 
 /* Seed the same-board measured calibration values that the earlier bench
  * sessions persisted through the fixture image. Without CAL_MAG_OK the M2
@@ -130,6 +165,13 @@ void flight_bench_closed_loop_tick(void)
     flight_bench_closed_loop_probe[FLIGHT_BENCH_CALIBRATION_OK] =
         (uint32_t)flight_bench_seed_calibration();
   }
+
+#ifdef FLIGHT_BENCH_DSHOT_REAL_ADAPTER
+  if (!flight_bench_dshot_output_active()) {
+    fms_model_bench_closed_loop(0u);
+    return;
+  }
+#endif
 
   /* Re-assert every cycle: a boot/clock-epoch engine re-initialisation clears
    * the test flag, and this write is a single byte. */

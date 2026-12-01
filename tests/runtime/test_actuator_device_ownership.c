@@ -8,6 +8,16 @@
 static struct rt_device device;
 static unsigned device_open, open_calls, close_calls, close_failures;
 static unsigned stop_calls, stop_failures, stats_failures;
+static struct dshot_stats hardware;
+
+rt_base_t rt_hw_interrupt_disable(void) { return 0; }
+void rt_hw_interrupt_enable(rt_base_t level) { (void)level; }
+
+Status clock_now_us(uint64_t *now)
+{
+    *now = 100u;
+    return STATUS_OK;
+}
 
 rt_device_t rt_device_find(const char *name)
 {
@@ -36,6 +46,7 @@ rt_err_t rt_device_control(rt_device_t dev, int command, void *argument)
     {
         ++stop_calls;
         if (stop_failures) { --stop_failures; return RT_EIO; }
+        hardware.active = 0u;
         return RT_EOK;
     }
     if (command == DSHOT_CTRL_GET_STATS)
@@ -43,13 +54,19 @@ rt_err_t rt_device_control(rt_device_t dev, int command, void *argument)
         struct dshot_stats *stats = argument;
         assert(stats);
         if (stats_failures) { --stats_failures; return RT_EIO; }
-        memset(stats, 0, sizeof(*stats));
+        *stats = hardware;
         return RT_EOK;
     }
     return RT_EINVAL;
 }
 rt_ssize_t rt_device_write(rt_device_t dev, int pos, const void *buffer, size_t size)
-{ (void)dev; (void)pos; (void)buffer; (void)size; return -RT_EIO; }
+{
+    assert(dev == &device && pos == 0 && buffer && size == 4u * sizeof(uint16_t));
+    assert(device_open && !hardware.active);
+    ++hardware.frames;
+    hardware.active = 1u;
+    return (rt_ssize_t)size;
+}
 rt_ssize_t rt_device_read(rt_device_t dev, int pos, void *buffer, size_t size)
 { (void)dev; (void)pos; (void)buffer; (void)size; return -RT_EIO; }
 rt_err_t rt_device_set_rx_indicate(rt_device_t dev, rt_device_rx_indicate_t callback)
@@ -109,11 +126,33 @@ static void test_stop_and_close_failures_are_retryable(void)
     assert(actuator_device_close() == STATUS_OK && close_calls == 4u);
 }
 
+static void test_restart_after_cancelled_frame(void)
+{
+    const uint16_t commands[4] = {100u, 101u, 102u, 103u};
+    uint64_t applied;
+
+    assert(actuator_device_start() == STATUS_OK);
+    assert(actuator_device_commit(commands, &applied) == STATUS_OK);
+    assert(actuator_device_poll_apply(&applied) == STATUS_NOT_READY);
+    assert(actuator_device_inhibit_checked() == STATUS_OK);
+    assert(hardware.frames == 1u && hardware.completed_frames == 0u);
+    assert(actuator_device_poll_apply(&applied) == STATUS_NOT_READY);
+
+    assert(actuator_device_commit(commands, &applied) == STATUS_OK);
+    assert(actuator_device_poll_apply(&applied) == STATUS_NOT_READY);
+    hardware.active = 0u;
+    ++hardware.completed_frames;
+    assert(actuator_device_poll_apply(&applied) == STATUS_OK && applied == 100u);
+    assert(hardware.frames == 2u && hardware.completed_frames == 1u);
+    assert(actuator_device_close() == STATUS_OK);
+}
+
 int main(void)
 {
     test_start_inhibit_failure_retains_open_handle();
     test_start_stats_failure_retains_open_handle();
     test_stop_and_close_failures_are_retryable();
+    test_restart_after_cancelled_frame();
     puts("DShot adapter ownership tests: PASS");
     return 0;
 }

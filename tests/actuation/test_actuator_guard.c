@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -18,6 +19,8 @@ static const uint32_t TEST_TIME_EPOCH = 7u;
 static uint64_t g_now_us = 100000u;
 static unsigned g_commit_count;
 static unsigned g_inhibit_count;
+static Status g_poll_result;
+static bool g_revoke_during_poll;
 
 Status clock_read(ClockInstant *out)
 {
@@ -110,30 +113,48 @@ static void fill_config(ProductActuatorConfig *config)
     }
 }
 
-static void publish_demand(uint64_t now_us, uint32_t sequence)
+static ActuationPermit make_permit(uint64_t now_us, uint32_t sequence,
+                                  uint32_t epoch, uint32_t flags)
 {
-    ActuationPermit permit;
-    ActuatorDemand demand;
-    ActuatorStatus status;
-
-    memset(&permit, 0, sizeof(permit));
+    ActuationPermit permit = {0};
     fill_header(&permit.header, SOURCE_M4, MSG_ACTUATION_PERMIT,
                 sequence, now_us, now_us + 30000u);
-    permit.permit_epoch = 1u;
+    permit.permit_epoch = epoch;
     permit.directive_epoch = 1u;
     permit.authority_epoch = 1u;
     permit.state_epoch = 1u;
     permit.reference_epoch = 1u;
-    permit.permit_flags = PERMIT_SCOPE_CONTROL_ACTIVE;
+    permit.permit_flags = flags;
     permit.permit_expires_at_us = now_us + 30000u;
     permit.output_policy_id = 2u;
+    return permit;
+}
+
+static Status driver_poll_apply(uint64_t *actual_apply_us)
+{
+    if (g_revoke_during_poll) {
+        const ActuationPermit revoked = make_permit(g_now_us, 2u, 2u, PERMIT_FLAG_REVOKED);
+        g_revoke_during_poll = false;
+        assert(actuator_update_permit(&revoked, g_now_us) == STATUS_OK);
+        return STATUS_DEADLINE_MISSED;
+    }
+    if (g_poll_result == STATUS_OK)
+        *actual_apply_us = g_now_us;
+    return g_poll_result;
+}
+
+static void publish_demand(uint64_t now_us, uint32_t sequence, uint32_t epoch)
+{
+    const ActuationPermit permit = make_permit(now_us, sequence, epoch, PERMIT_SCOPE_CONTROL_ACTIVE);
+    ActuatorDemand demand;
+    ActuatorStatus status;
 
     memset(&demand, 0, sizeof(demand));
     fill_header(&demand.header, SOURCE_M6, MSG_ACTUATOR_DEMAND,
                 sequence, now_us, now_us + 10000u);
     demand.actuator_layout_id = PRODUCT_ACTUATOR_LAYOUT_ID;
     demand.valid_channel_mask = 0x0fu;
-    demand.permit_epoch = 1u;
+    demand.permit_epoch = epoch;
     demand.directive_epoch = 1u;
     demand.authority_epoch = 1u;
     demand.state_epoch = 1u;
@@ -168,7 +189,7 @@ int main(void)
     assert(actuator_init(&config) == STATUS_OK);
 
     /* Prove the normal permit-gated path can commit a valid frame first. */
-    publish_demand(g_now_us, 1u);
+    publish_demand(g_now_us, 1u, 1u);
     g_now_us = 102500u;
     assert(actuator_guard_frame_boundary(g_now_us) == STATUS_OK);
     assert(g_commit_count == 1u);
@@ -176,13 +197,43 @@ int main(void)
     /* Inject Stop after frame preparation but immediately before the final
      * submission lock. A stale frame must not reach the driver. */
     g_now_us = 105000u;
-    publish_demand(g_now_us, 2u);
+    publish_demand(g_now_us, 2u, 1u);
     g_now_us = 107500u;
     actuator_guard_test_set_before_commit_hook(stop_in_precommit_window);
     assert(actuator_guard_frame_boundary(g_now_us) == STATUS_NOT_READY);
     assert(g_commit_count == 1u);
     assert(g_inhibit_count >= 2u);
     assert(actuator_guard_state() == ACTUATOR_GUARD_DISARMED);
+
+    /* Revocation during DMA polling cancels the old receipt. A fresh permit
+     * can submit again. An uncommanded transport failure still latches. */
+    driver.poll_apply = driver_poll_apply;
+    assert(actuator_guard_set_driver(&driver) == STATUS_OK);
+    assert(actuator_init(&config) == STATUS_OK);
+    g_now_us += 3000u;
+    publish_demand(g_now_us, 1u, 1u);
+    g_poll_result = STATUS_NOT_READY;
+    assert(actuator_guard_frame_boundary(g_now_us) == STATUS_OK);
+    g_revoke_during_poll = true;
+    g_now_us += 100u;
+    ActuatorStatus status;
+    ActuatorCommitReceipt receipt;
+    assert(actuator_poll(g_now_us, &status) == STATUS_OK);
+    assert(actuator_guard_state() == ACTUATOR_GUARD_SAFE_ACTION);
+    assert(actuator_get_commit_receipt(&receipt) == STATUS_NOT_READY);
+    g_now_us += 3000u;
+    publish_demand(g_now_us, 3u, 3u);
+    assert(actuator_guard_frame_boundary(g_now_us) == STATUS_OK);
+    g_now_us += 100u;
+    g_poll_result = STATUS_OK;
+    assert(actuator_poll(g_now_us, &status) == STATUS_OK);
+    assert(actuator_get_commit_receipt(&receipt) == STATUS_OK);
+    assert(receipt.applied_control_sequence == 3u);
+    g_now_us += 3000u;
+    publish_demand(g_now_us, 4u, 3u);
+    g_poll_result = STATUS_DEADLINE_MISSED;
+    assert(actuator_guard_frame_boundary(g_now_us) == STATUS_DEADLINE_MISSED);
+    assert(actuator_guard_state() == ACTUATOR_GUARD_FAULT_LATCHED);
 
     puts("M7 actuator guard tests: PASS");
     return 0;

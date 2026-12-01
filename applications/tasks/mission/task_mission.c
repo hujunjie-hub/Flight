@@ -34,9 +34,10 @@ bool runtime_planning_replay_window_active(void)
   if (!planning_reservation_enabled)
     return false;
   const rt_int32_t phase = (rt_int32_t)(rt_tick_get() - planning_release_tick);
-  /* Leave runnable time for the fixed-release FMS and its guidance handoff.
-   * M3 keeps consuming and propagating IMU during this short interval. */
-  return phase >= -1 && phase <= 3;
+  /* The fixed-release FMS reached 6 ms wall time on the full-rate bench.
+   * Leave that budget for the handoff. Publishing advances the release and
+   * ends the reservation early. M3 continues propagation and admission. */
+  return phase >= -1 && phase <= 6;
 }
 
 static void publish_permit_before_guidance(const ActuationPermit *permit,

@@ -43,7 +43,13 @@ static struct {
 } gs;
 static void lock(void) { if (io.lock) io.lock(); }
 static void unlock(void) { if (io.unlock) io.unlock(); }
-static void inhibit(void) { if (io.inhibit) io.inhibit(); }
+static void inhibit_locked(void) {
+  if (io.inhibit) io.inhibit();
+  /* A revoked permit can stop an accepted frame before the DMA tail. This
+   * intentional cancellation has no receipt and must not latch a fault. */
+  a.commit_pending = 0u;
+}
+static void inhibit(void) { lock(); inhibit_locked(); unlock(); }
 static int newer(uint32_t x, uint32_t y) { return x != y && (uint32_t)(x-y) < 0x80000000u; }
 static int clock_at_or_after(uint64_t now, ClockInstant *clock) {
   return !clock_read(clock) && clock->boot_id == a.clock.boot_id &&
@@ -78,7 +84,7 @@ static Status safe(Status s, uint32_t state) {
  * adapter returns STATUS_NOT_READY until the ISR has observed frame completion;
  * only that completion may update thrust history or publish a commit receipt. */
 static Status complete_pending_commit(uint64_t now) {
-  uint64_t actual = a.pending_apply_time_us;
+  uint64_t actual;
   Status r = STATUS_OK;
   uint8_t ground_stop, zero, latch_zero = 0u;
 
@@ -87,34 +93,26 @@ static Status complete_pending_commit(uint64_t now) {
     unlock();
     return STATUS_OK;
   }
+  actual = a.pending_apply_time_us;
   unlock();
 
   /* Poll the physical frame outside the permit lock. This callback is nonblocking. */
-  if (io.poll_apply) {
+  if (io.poll_apply)
     r = io.poll_apply(&actual);
-    if (r == STATUS_NOT_READY) return STATUS_NOT_READY;
-    if (r != STATUS_OK) {
-      lock();
-      a.commit_pending = 0u;
-      unlock();
-      return safe(r, ACTUATOR_GUARD_FAULT_LATCHED);
-    }
-  }
-  if (actual < a.pending_commit_time_us) {
-    lock();
-    a.commit_pending = 0u;
-    unlock();
-    return safe(STATUS_STALE_DATA, ACTUATOR_GUARD_FAULT_LATCHED);
-  }
 
-  ground_stop = a.pending_ground_stop;
-  zero = a.pending_zero;
   lock();
-  /* actuator_stop() may have cancelled the pending owner while polling. */
-  if (!a.commit_pending) {
+  /* Permit publication can cancel the transaction during an unlocked poll. */
+  if (!a.commit_pending || r == STATUS_NOT_READY) {
     unlock();
     return STATUS_NOT_READY;
   }
+  if (r != STATUS_OK || actual < a.pending_commit_time_us) {
+    a.commit_pending = 0u;
+    unlock();
+    return safe(r != STATUS_OK ? r : STATUS_STALE_DATA, ACTUATOR_GUARD_FAULT_LATCHED);
+  }
+  ground_stop = a.pending_ground_stop;
+  zero = a.pending_zero;
   if (ground_stop &&
       (actual < gs.start_us ||
        actual - gs.start_us > ACTUATOR_GROUND_STOP_MAX_APPLY_US))
@@ -184,11 +182,8 @@ Status actuator_init(const ProductActuatorConfig *c) {
   if (!c || !c->profile_hash || !c->config_version) return STATUS_INVALID_ARGUMENT;
   inhibit(); memset(&a,0,sizeof(a)); memset(&gs,0,sizeof(gs));
   if (clock_read(&a.clock)) return STATUS_NOT_READY;
-  /* Registry: H723 supports only BENCH_INHIBIT. SIM_CONTROLLED_STOP is built
-   * solely into tests, never selectable by a runtime command on the board.
-   * The bench acceptance image (FLIGHT_BENCH_CLOSED_LOOP) is the one exception:
-   * its actuator device adapter is a dry-run stub that never drives DShot, so
-   * policy 2 is admitted there to run the real guard/receipt state machine. */
+  /* Normal H723 images allow only BENCH_INHIBIT. Policy 2 is compiled into
+   * the host harness and dedicated closed-loop acceptance images. */
   if (c->payload.output_policy_id!=1u
 #if defined(FLIGHT_HOST_TEST) || defined(FLIGHT_BENCH_CLOSED_LOOP)
       && c->payload.output_policy_id!=2u
@@ -219,9 +214,9 @@ Status actuator_init(const ProductActuatorConfig *c) {
   a.health.health_state=MODULE_HEALTH_DEGRADED; return STATUS_OK;
 }
 Status actuator_stop(void) {
-  inhibit();
   lock();
-  a.initialized=0; a.has_demand=0; a.commit_pending=0u;
+  inhibit_locked();
+  a.initialized=0; a.has_demand=0;
   a.state=ACTUATOR_GUARD_DISARMED;
   memset(&gs,0,sizeof(gs));
   unlock();
@@ -254,7 +249,7 @@ Status actuator_update_permit(const ActuationPermit *p, uint64_t now) {
     unlock(); return STATUS_STALE_DATA;
   }
   a.permit=*p; a.watermark=p->permit_epoch;
-  if(!bound(p,now)) inhibit();
+  if(!bound(p,now)) inhibit_locked();
   unlock();
   return STATUS_OK;
 }
@@ -423,7 +418,8 @@ Status actuator_guard_frame_boundary(uint64_t now) {
   r=complete_pending_commit(now);
   if(r==STATUS_NOT_READY) return STATUS_NOT_READY;
   if(r!=STATUS_OK) return r;
-  if(a.has_frame && (now<a.last_frame || now-a.last_frame<2500)) return STATUS_DEADLINE_MISSED;
+  if(a.has_frame && now<a.last_frame) return STATUS_STALE_DATA;
+  if(a.has_frame && now-a.last_frame<2500) return STATUS_NOT_READY;
   a.last_frame=now; a.has_frame=1;
   /* A completed ground stop owns the output: nothing else may commit. */
   if(gs.latched) return safe(STATUS_NOT_PERMITTED,ACTUATOR_GUARD_DISARMED);

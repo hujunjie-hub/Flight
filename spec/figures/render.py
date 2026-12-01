@@ -412,12 +412,13 @@ def fms():
 
 
 def hardware():
-    sequence("dshot-timing","DShot 帧调度与完成边界","TIM2_CH1 决定起帧时刻 · TIM1 决定位宽 · DMA 更新四路比较寄存器",
-             ["TIM2 调度","TIM1 输出","DMA Burst"],
-             [(0,1,"帧时刻到达，校验授权","policy",True),
+    sequence("dshot-timing","DShot 帧提交与完成回执","常规输出由 M7 提交 · 定频台架可由 TIM2_CH1 触发 · TIM2_CH2 超时关断",
+             ["M7 / 适配器","TIM1 驱动","DMA Burst"],
+             [(0,1,"复核许可并提交四路码","policy",True),
               (1,2,"首位已预装，搬运后续 15 位及零尾","main",False),
-              (2,1,"最后一组比较计数已写入","feedback",True)],
-             ["TIM1 确认完整零尾结束，随后才可发布完整帧回执。"])
+              (2,1,"最后一组比较计数已写入","feedback",True),
+              (1,0,"零尾结束，完成计数增加","feedback",True)],
+             ["撤销会取消当前回执事务，新许可仍可独立提交和确认。"])
     decision("config-restore","校准恢复与默认值","启动先加载编译默认值 · NOR 候选须匹配芯片 UID、Profile、校验和提交标记",
              [("有有效的校准记录？","有","无","保留编译默认值","neutral")],"恢复最新有效代次")
 

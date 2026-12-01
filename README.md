@@ -16,6 +16,8 @@ ADIS16505、UM982、BMP585 和 BMM350 经 M2 进入 KF-GINS 导航。FMS 管理�
 
 使用 GNU Arm 工具链，可用 `RTT_EXEC_PATH` 指定目录。产物为 `Flight.elf`、`Flight.bin` 和 `Flight.map`。默认关闭板端 HIL。台架调试支持 USART1 和本体 USB CDC。[平台与驱动](spec/03_平台软件架构与驱动设计.md) · [HIL 接入](doc/simulation/HIL_LINK.md)
 
+拆桨台架可单独构建四源闭环与 DShot 验收镜像。构建开关、输出会话和验收口径见[台架验收](spec/09_需求验证实施与发布管理.md#3-dshot-实板台架)。
+
 ## 开发入口
 
 | 位置 | 内容 |

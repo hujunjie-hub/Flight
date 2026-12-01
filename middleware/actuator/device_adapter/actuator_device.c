@@ -4,17 +4,22 @@
 #include "ports/port_api.h"
 #include <rtdevice.h>
 
+#if defined(FLIGHT_BENCH_DSHOT_REAL_ADAPTER) && (!defined(FLIGHT_BENCH_CLOSED_LOOP) || !defined(SOC_STM32H723ZG) || defined(FLIGHT_SIM_LINK))
+#error DShot real-adapter bench requires the native H723 acceptance image
+#endif
+
+#ifdef FLIGHT_BENCH_DSHOT_STOP_WAVEFORM
+#if !defined(FLIGHT_BENCH_ACTUATOR_DRYRUN) || !defined(SOC_STM32H723ZG) || defined(FLIGHT_SIM_LINK)
+#error DShot stop-waveform bench requires the native H723 dry-run image
+#endif
+#include "time_base/timer_capture.h"
+#include <stdbool.h>
+#endif
+
 #ifdef FLIGHT_BENCH_ACTUATOR_DRYRUN
 /*
- * Bench acceptance dry-run adapter (FLIGHT_BENCH_CLOSED_LOOP images only).
- *
- * The real DShot transport is not opened and no packet is ever written, so the
- * motors cannot be driven by this image. The adapter still implements the
- * asynchronous frame contract the M7 guard expects: commit() accepts a
- * validated four-channel command and completes the frame immediately, and
- * poll_apply() reports the completion timestamp. That keeps the guard's
- * permit/demand/frame/commit/receipt state machine running for real while the
- * physical output path is compiled out of reach.
+ * M7 exercises its normal permit and receipt contract. The dry-run methods
+ * below never forward a controller command to the physical device.
  */
 #define ACTUATOR_DRYRUN_MAX_THROTTLE 2047u
 
@@ -25,22 +30,122 @@ volatile uint32_t flight_bench_dryrun_probe[4];
 
 static uint8_t dryrun_apply_pending;
 
+#ifdef FLIGHT_BENCH_DSHOT_STOP_WAVEFORM
+/* Independent 400 Hz transport coverage. Command 0 keeps the motor stopped.
+ * Setting the telemetry bit exercises both pulse widths and the packet CRC. */
+volatile struct
+{
+    uint32_t tick_hz;
+    uint32_t queued;
+    uint32_t missed_slots;
+    uint32_t submit_errors;
+    uint32_t transport_errors;
+} flight_bench_dshot_probe;
+
+static rt_device_t waveform_device;
+static rt_device_t waveform_timebase;
+static bool waveform_enabled;
+static uint32_t waveform_period;
+static uint32_t waveform_compare_margin;
+static uint64_t waveform_last_start;
+
+static Status waveform_start(void)
+{
+    rt_device_t device = rt_device_find(DSHOT_DEVICE_NAME);
+    rt_device_t timebase = rt_device_find(TIMEBASE_DEVICE_NAME);
+    uint32_t tick_hz;
+
+    if (waveform_device || !device || !timebase ||
+        rt_device_control(timebase, TIMEBASE_CTRL_GET_TICK_HZ, &tick_hz) != RT_EOK ||
+        tick_hz < 20000u || rt_device_open(device, RT_DEVICE_OFLAG_WRONLY) != RT_EOK)
+        return STATUS_NOT_READY;
+
+    waveform_device = device;
+    waveform_timebase = timebase;
+    waveform_period = (tick_hz + 399u) / 400u;
+    waveform_compare_margin = tick_hz / 20000u;
+    waveform_last_start = 0u;
+    flight_bench_dshot_probe.tick_hz = tick_hz;
+    waveform_enabled = true;
+    return STATUS_OK;
+}
+
+void actuator_device_bench_waveform_step(void)
+{
+    const rt_base_t level = rt_hw_interrupt_disable();
+    struct dshot_stats stats;
+    struct timebase_instant instant;
+
+    if (waveform_enabled) {
+        if (rt_device_control(waveform_device, DSHOT_CTRL_GET_STATS, &stats) != RT_EOK ||
+            !stats.ready || stats.faults ||
+            rt_device_read(waveform_timebase, 0, &instant, sizeof(instant)) !=
+                (rt_ssize_t)sizeof(instant)) {
+            ++flight_bench_dshot_probe.transport_errors;
+            (void)actuator_device_inhibit_checked();
+        } else if (!stats.active && !stats.pending) {
+            const uint16_t stop_packet = dshot_encode_packet(0u, 1u);
+            const uint64_t earliest = instant.ticks + waveform_compare_margin;
+            uint64_t start = waveform_last_start ? waveform_last_start + waveform_period
+                                                : instant.ticks + waveform_period;
+
+            /* After an overdue wake, advance to the next phase on the same grid. */
+            if (start < earliest) {
+                const uint32_t missed = (uint32_t)((earliest - start + waveform_period - 1u) /
+                                                   waveform_period);
+                start += (uint64_t)missed * waveform_period;
+                flight_bench_dshot_probe.missed_slots += missed;
+            }
+            struct dshot_schedule schedule = {
+                {stop_packet, stop_packet, stop_packet, stop_packet},
+                start, start + waveform_compare_margin,
+            };
+            waveform_last_start = start;
+            if (rt_device_control(waveform_device, DSHOT_CTRL_SCHEDULE, &schedule) == RT_EOK)
+                ++flight_bench_dshot_probe.queued;
+            else
+                ++flight_bench_dshot_probe.submit_errors;
+        }
+    }
+    rt_hw_interrupt_enable(level);
+}
+#endif
+
 Status actuator_device_start(void)
 {
-    /* No "dshot" device is required: this image has no motor output path. */
     dryrun_apply_pending = 0u;
-    return actuator_device_faults() == 0u ? STATUS_OK : STATUS_NOT_READY;
+#ifdef FLIGHT_BENCH_DSHOT_STOP_WAVEFORM
+    return waveform_start();
+#else
+    return STATUS_OK;
+#endif
 }
 
 Status actuator_device_close(void)
 {
     dryrun_apply_pending = 0u;
+#ifdef FLIGHT_BENCH_DSHOT_STOP_WAVEFORM
+    if (waveform_device) {
+        if (actuator_device_inhibit_checked() != STATUS_OK || rt_device_close(waveform_device) != RT_EOK)
+            return STATUS_NOT_READY;
+        waveform_device = NULL;
+    }
+#endif
     return STATUS_OK;
 }
 
 Status actuator_device_inhibit_checked(void)
 {
+#ifdef FLIGHT_BENCH_DSHOT_STOP_WAVEFORM
+    const rt_base_t level = rt_hw_interrupt_disable();
+    waveform_enabled = false;
+    const rt_err_t result = waveform_device ? rt_device_control(waveform_device, DSHOT_CTRL_STOP, NULL)
+                                           : RT_EOK;
+    rt_hw_interrupt_enable(level);
+    return result == RT_EOK ? STATUS_OK : STATUS_NOT_READY;
+#else
     return STATUS_OK;
+#endif
 }
 
 void actuator_device_inhibit(void)
@@ -90,9 +195,15 @@ Status actuator_device_poll_apply(uint64_t *actual_apply_us)
 #else /* !FLIGHT_BENCH_ACTUATOR_DRYRUN */
 
 static rt_device_t dshot;
-static uint32_t pending_frame_count;
+static uint32_t pending_completion_count;
 static uint32_t pending_fault_count;
 static uint8_t pending_apply;
+
+#ifdef FLIGHT_BENCH_DSHOT_REAL_ADAPTER
+/* Submissions, completed polls, min/max code, maximum poll lag, cancellations. */
+volatile uint32_t flight_bench_dshot_adapter[6] = {0u, 0u, UINT16_MAX, 0u, 0u, 0u};
+static uint64_t bench_submit_us;
+#endif
 
 Status actuator_device_start(void)
 {
@@ -140,8 +251,16 @@ Status actuator_device_inhibit_checked(void)
     {
         return STATUS_OK;
     }
-    return rt_device_control(dshot, DSHOT_CTRL_STOP, NULL) == RT_EOK
-        ? STATUS_OK : STATUS_NOT_READY;
+    const rt_base_t level = rt_hw_interrupt_disable();
+    const rt_err_t result = rt_device_control(dshot, DSHOT_CTRL_STOP, NULL);
+    if (result == RT_EOK) {
+#ifdef FLIGHT_BENCH_DSHOT_REAL_ADAPTER
+        flight_bench_dshot_adapter[5] += pending_apply != 0u;
+#endif
+        pending_apply = 0u;
+    }
+    rt_hw_interrupt_enable(level);
+    return result == RT_EOK ? STATUS_OK : STATUS_NOT_READY;
 }
 
 void actuator_device_inhibit(void)
@@ -162,6 +281,10 @@ Status actuator_device_commit(const uint16_t commands[4], uint64_t *actual_apply
     struct dshot_stats before, submitted;
     if (!dshot || !commands || !actual_apply_us || pending_apply)
         return STATUS_NOT_READY;
+#ifdef FLIGHT_BENCH_DSHOT_REAL_ADAPTER
+    if (!flight_bench_dshot_output_active())
+        return STATUS_NOT_PERMITTED;
+#endif
     if (rt_device_control(dshot, DSHOT_CTRL_GET_STATS, &before) != RT_EOK)
         return STATUS_NOT_READY;
     for (unsigned channel = 0; channel < 4; ++channel)
@@ -173,10 +296,22 @@ Status actuator_device_commit(const uint16_t commands[4], uint64_t *actual_apply
         return STATUS_NOT_READY;
 
     /* rt_device_write only starts DMA. The M7 guard must wait for the frame-complete ISR. */
-    pending_frame_count = submitted.frames;
+    /* Launch and completion counters diverge when permit revocation cancels
+     * a waveform. Wait for this submission's next hardware completion. */
+    pending_completion_count = before.completed_frames + 1u;
     pending_fault_count = submitted.faults;
     pending_apply = 1u;
     *actual_apply_us = 0u;
+#ifdef FLIGHT_BENCH_DSHOT_REAL_ADAPTER
+    ++flight_bench_dshot_adapter[0];
+    for (unsigned channel = 0u; channel < 4u; ++channel) {
+        if (commands[channel] < flight_bench_dshot_adapter[2])
+            flight_bench_dshot_adapter[2] = commands[channel];
+        if (commands[channel] > flight_bench_dshot_adapter[3])
+            flight_bench_dshot_adapter[3] = commands[channel];
+    }
+    (void)clock_now_us(&bench_submit_us);
+#endif
     return STATUS_OK;
 }
 
@@ -193,7 +328,7 @@ Status actuator_device_poll_apply(uint64_t *actual_apply_us)
         pending_apply = 0u;
         return STATUS_NOT_READY; /* M7 fault_count observes and latches the driver fault. */
     }
-    if (stats.completed_frames < pending_frame_count) {
+    if (stats.completed_frames != pending_completion_count) {
         if (!stats.active && !stats.pending) {
             pending_apply = 0u;
             return STATUS_DEADLINE_MISSED;
@@ -202,7 +337,16 @@ Status actuator_device_poll_apply(uint64_t *actual_apply_us)
     }
     pending_apply = 0u;
     /* Timestamp after the ISR has stopped the waveform: conservative apply upper bound. */
-    return clock_now_us(actual_apply_us);
+    const Status status = clock_now_us(actual_apply_us);
+#ifdef FLIGHT_BENCH_DSHOT_REAL_ADAPTER
+    if (status == STATUS_OK) {
+        ++flight_bench_dshot_adapter[1];
+        const uint32_t lag = (uint32_t)(*actual_apply_us - bench_submit_us);
+        if (lag > flight_bench_dshot_adapter[4])
+            flight_bench_dshot_adapter[4] = lag;
+    }
+#endif
+    return status;
 }
 
 #endif /* FLIGHT_BENCH_ACTUATOR_DRYRUN */

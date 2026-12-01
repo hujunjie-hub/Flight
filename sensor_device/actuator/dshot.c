@@ -65,6 +65,17 @@ static struct
 static uint32_t g_dshot_buf[DSHOT_BUF_WORDS] DMA_BUFFER;
 static uint32_t g_first_duty[4];
 
+#if defined(FLIGHT_BENCH_DSHOT_STOP_WAVEFORM) || defined(FLIGHT_BENCH_DSHOT_REAL_ADAPTER)
+/* All values are raw timebase ticks. Period error is absolute. */
+volatile struct
+{
+    uint32_t max_start_delay;
+    uint32_t min_duration;
+    uint32_t max_duration;
+    uint32_t max_period_error;
+} flight_bench_dshot_timing;
+#endif
+
 static int dshot_launch(uint64_t nominal_start);
 
 static rt_err_t set_compare(uint8_t channel, uint64_t tick, void (*callback)(void))
@@ -151,6 +162,13 @@ void TIM1_UP_IRQHandler(void)
     }
     if (g_dshot.dma_done && now >= g_dshot.stop_threshold)
     {
+#if defined(FLIGHT_BENCH_DSHOT_STOP_WAVEFORM) || defined(FLIGHT_BENCH_DSHOT_REAL_ADAPTER)
+        const uint32_t duration = (uint32_t)(now - g_dshot.start_raw);
+        if (!flight_bench_dshot_timing.min_duration || duration < flight_bench_dshot_timing.min_duration)
+            flight_bench_dshot_timing.min_duration = duration;
+        if (duration > flight_bench_dshot_timing.max_duration)
+            flight_bench_dshot_timing.max_duration = duration;
+#endif
         if (now - g_dshot.start_raw > (uint64_t)g_tick_hz * 80u / 1000000u)
         {
             g_dshot.faults++;
@@ -234,11 +252,23 @@ static int dshot_launch(uint64_t nominal_start)
         dshot_stop();
         return -RT_EIO;
     }
+    const uint64_t frame_period = ((uint64_t)g_tick_hz + 399u) / 400u;
+#if defined(FLIGHT_BENCH_DSHOT_STOP_WAVEFORM) || defined(FLIGHT_BENCH_DSHOT_REAL_ADAPTER)
+    const uint32_t start_delay = (uint32_t)(now - nominal_start);
+    if (start_delay > flight_bench_dshot_timing.max_start_delay)
+        flight_bench_dshot_timing.max_start_delay = start_delay;
+    if (g_dshot.frames) {
+        const uint64_t elapsed = now - g_dshot.start_raw;
+        const uint32_t error = (uint32_t)(elapsed > frame_period ? elapsed - frame_period : frame_period - elapsed);
+        if (error > flight_bench_dshot_timing.max_period_error)
+            flight_bench_dshot_timing.max_period_error = error;
+    }
+#endif
     g_dshot.start_raw = now;
     g_dshot.stop_threshold = now + (((uint64_t)(1u + 18u * (g_dshot.arr + 1u)) *
                                      g_tick_hz + g_dshot.kernel_hz - 1u) /
                                     g_dshot.kernel_hz) + 2u;
-    g_dshot.next_allowed = nominal_start + ((uint64_t)g_tick_hz + 399u) / 400u;
+    g_dshot.next_allowed = nominal_start + frame_period;
     if (set_compare(2u, now + (uint64_t)g_tick_hz * 80u / 1000000u,
                     dshot_timeout) != RT_EOK)
     {

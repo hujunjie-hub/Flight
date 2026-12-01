@@ -44,7 +44,11 @@ static void task_supervisor_step(void)
         const uint64_t now = runtime_now_us();
         if (now < last || now - last > 500000u)
         {
+#ifdef FLIGHT_BENCH_DSHOT_STOP_WAVEFORM
+            (void)actuator_device_inhibit_checked();
+#else
             actuator_device_inhibit();
+#endif
             runtime_stats.deadline_misses++;
             runtime_stats.last_error = STATUS_DEADLINE_MISSED;
             if (runtime_stats.deadline_misses == 1u)

@@ -78,9 +78,9 @@ void runtime_test_prepare_shutdown(void)
  * here: the SIL replaces the guard driver with a recording stub.
  *
  * The bench closed-loop acceptance image (FLIGHT_BENCH_CLOSED_LOOP) also uses
- * SIM_CONTROLLED_STOP so the real M4->M5->M6->M7 chain can execute, but its
- * actuator device adapter is a dry-run stub that never writes a DShot frame.
- * No waveform can reach TIM1/DMA in that image. */
+ * SIM_CONTROLLED_STOP so the M4->M5->M6->M7 chain can execute. The default
+ * bench adapter is a dry run. Separate DShot bench modes are compile-time
+ * opt-ins and cannot change the policy of a regular flight image. */
 #if defined(FLIGHT_HOST_SIL) && !defined(FLIGHT_HOST_TEST)
 #error "Simulation output policy requires the Host test target"
 #endif
@@ -202,9 +202,7 @@ static void load_bench_config(RuntimeConfig *out)
 bool runtime_bench_inhibit_active(void)
 {
 #if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_BENCH_CLOSED_LOOP)
-    /* Host/SIL and the bench closed-loop image override the product profile to
-     * SIM_CONTROLLED_STOP. The bench image replaces the actuator device with a
-     * dry-run stub, so no waveform can reach the motors. */
+    /* The bench fixture and SIL use the test-only output policy. */
     return false;
 #else
     return FLIGHT_OUTPUT_POLICY_ID == 1u && runtime_running();

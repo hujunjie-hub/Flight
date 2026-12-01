@@ -84,13 +84,20 @@ static void task_actuator_step(void)
 
     /* The 1 ms owner wake drives the M7 frame gate; the guard enforces the
      * minimum 2.5 ms inter-frame interval. BENCH_INHIBIT never reaches a driver. */
+#ifdef FLIGHT_BENCH_DSHOT_REAL_ADAPTER
+    if (flight_bench_dshot_output_active())
+#else
     if (!runtime_bench_inhibit_active())
+#endif
     {
         task_actuator_record_error(actuator_guard_frame_boundary(runtime_now_us()));
     }
 
     /* Poll completes an asynchronous DMA frame before publishing receipt evidence. */
     task_actuator_record_error(actuator_poll(runtime_now_us(), &status));
+#ifdef FLIGHT_BENCH_DSHOT_STOP_WAVEFORM
+    actuator_device_bench_waveform_step();
+#endif
     task_actuator_record_error(actuator_get_capability(&capability));
     task_actuator_record_error(actuator_get_commit_receipt(&receipt));
     if (runtime_data_lock(0))
