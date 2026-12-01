@@ -87,6 +87,8 @@ build_and_run_hil_serial_ownership() {
 }
 build_and_run_hil_serial_ownership
 build_and_run_hil_serial_ownership -DFLIGHT_SIM_LINK_BAUD=460800u -DEXPECTED_HIL_BAUD=460800u
+build_and_run_hil_serial_ownership -DRT_USB_DEVICE_CDC '-DFLIGHT_SIM_LINK_DEVICE="vcom"' \
+    -I"$ROOT/rt-thread/components/drivers/include"
 
 build_and_run_sensor_imu_ownership() {
     cc -std=c99 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \

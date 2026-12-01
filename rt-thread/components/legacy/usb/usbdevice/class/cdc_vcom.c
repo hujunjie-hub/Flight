@@ -15,6 +15,7 @@
 
 #include <rthw.h>
 #include <rtdevice.h>
+#include "drivers/usb_cdc_vcom.h"
 #include "drivers/usb_device.h"
 #include "cdc.h"
 
@@ -713,6 +714,28 @@ static rt_err_t _vcom_control(struct rt_serial_device *serial,
     case RT_USBD_CLASS_CTRL_CONNECTED:
         (*(rt_bool_t*)arg) = data->connected;
         break;
+    case RT_USBD_CDC_CTRL_TRY_WRITE:
+    {
+        const struct rt_usbd_cdc_write *write = arg;
+        if (!write || !write->data || !write->size)
+            return -RT_EINVAL;
+
+        rt_base_t level = rt_hw_interrupt_disable();
+        if (!data->connected)
+        {
+            rt_hw_interrupt_enable(level);
+            return -RT_EIO;
+        }
+        if (rt_ringbuffer_space_len(&data->tx_ringbuffer) < write->size)
+        {
+            rt_hw_interrupt_enable(level);
+            return -RT_EFULL;
+        }
+        rt_ringbuffer_put(&data->tx_ringbuffer, write->data, write->size);
+        rt_hw_interrupt_enable(level);
+        rt_event_send(&data->tx_event, CDC_TX_HAS_DATE);
+        break;
+    }
     }
 
     return RT_EOK;
@@ -921,7 +944,8 @@ static void vcom_tx_thread_entry(void* parameter)
 #endif
 #endif
 #ifdef RT_USING_SERIAL_V2
-                if(data->serial.parent.open_flag & RT_DEVICE_FLAG_TX_BLOCKING)
+                if (data->serial.serial_tx &&
+                    (data->serial.parent.open_flag & RT_SERIAL_TX_BLOCKING))
 #endif
                 {
                 /* drop msg */
@@ -953,7 +977,9 @@ static void vcom_tx_thread_entry(void* parameter)
 #endif
 #endif
 #ifdef RT_USING_SERIAL_V2
-            if(data->serial.parent.open_flag & RT_DEVICE_FLAG_TX_BLOCKING)
+            /* Polled writers and TRY_WRITE use the CDC ring directly. */
+            if (data->serial.serial_tx &&
+                (data->serial.parent.open_flag & RT_SERIAL_TX_BLOCKING))
 #endif
             {
 #ifndef VCOM_TX_USE_DMA

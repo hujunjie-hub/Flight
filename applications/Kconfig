@@ -24,23 +24,23 @@ config FLIGHT_SIM_LINK
     default n
     depends on FLIGHT_RUNTIME_ENABLE
     help
-      Builds applications/tasks/communication/task_sim.c: MAVLink HIL over one UART
+      Builds applications/tasks/communication/task_sim.c: MAVLink HIL over one serial device
       (HIL_SENSOR/HIL_GPS in, HIL_ACTUATOR_CONTROLS/HEARTBEAT out) for the
       FMT-SIM SIH loop, with middleware/communication/sim/fmt_sim_udp_bridge.py
-      as the PC-side serial-to-UDP bridge. The HIL serial driver takes the
-      shared radio UART, while the ELRS UART remains independent. Native
+      as the PC-side serial-to-UDP bridge. The shared radio UART is released
+      while the ELRS UART remains independent. Native
       GNSS/baro/mag acquisition stops in HIL. Physical output stays inhibited
       (output_policy_id 1). An explicit closed-loop dry-run build can return
       virtual M7 commit receipts without initializing physical DShot.
 
 config FLIGHT_SIM_LINK_DEVICE
-    string "UART device for the HIL binary stream"
+    string "Serial device for the HIL binary stream"
     default "uart2"
     depends on FLIGHT_SIM_LINK
     help
-      Select uart1 for a carrier with USART1 wired to the probe's VCP. Route
-      RT_CONSOLE_DEVICE_NAME to another device in that HIL image so the
-      console and FinSH do not open the binary port.
+      Select vcom for the controller's native USB CDC, or uart1 for USART1
+      through a debug probe. Route RT_CONSOLE_DEVICE_NAME to a different
+      device so the console and FinSH do not open the binary port.
 
 config FLIGHT_SIM_LINK_BAUD
     int "HIL UART baud rate"
@@ -50,7 +50,8 @@ config FLIGHT_SIM_LINK_BAUD
     help
       Use the same rate on the host and the flight controller. Select
       460800 for a DAPLink VCP rated up to 460800. Choose a rate with
-      enough capacity for the configured simulation traffic.
+      enough capacity for the configured simulation traffic. This setting
+      does not limit the native USB CDC transfer rate.
 
 config FLIGHT_M3_NATIVE_FULL_RATE
     bool "Fuse native H723 aiding sources at their configured rates"

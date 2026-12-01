@@ -6,7 +6,7 @@
 |---|---|---|
 | FMT-SIM SIH | 上游发送 MAVLink `HIL_STATE`，FMT-SIM 更新机体位姿 | 原安装的回环端口 14553 已验证画面跟随。本地位置为毫米，垂直分量为高度向上 |
 | FMT-SIM 原生 HIL | FMT-SIM 发送 `FMT_EXTERNAL_STATE`，Host SIL 回传守卫已提交的 `HIL_ACTUATOR_CONTROLS` | 隔离的 Ground 场景 14653 已双向联通，记录了真实机体离地和保护动作 |
-| Flight 标准串口 HIL | UDP 字节流经串口桥交给 `task_sim`，输入为 `HIL_SENSOR` 和 `HIL_GPS` | H723 USART1 在 460800 完成持续闭环和失联保护测试。台架 DAPLink 仍有坏帧，完整场景待验 |
+| Flight 标准串口 HIL | UDP 字节流经串口桥交给 `task_sim`，输入为 `HIL_SENSOR` 和 `HIL_GPS` | 飞控本体 USB CDC 通过 150 s 单轴闭环及输入失联保护，39,027 帧全部解析。DAPLink 接 USART1 时仍有坏帧，完整场景待验 |
 
 ## 1. 标准串口 HIL 数据流
 
@@ -38,13 +38,15 @@
    共享的数传 UART，ELRS UART 继续独立收帧；
 3. IMU 使用注入队列启动，`task_communication` 停止原生 GNSS、气压和磁场测量轮询。
 
-`sensor_device/telemetry/sim/hil_serial.c` 通过 RT-Thread 独占 HIL UART。
+`sensor_device/telemetry/sim/hil_serial.c` 通过 RT-Thread 独占 HIL 串口设备。
 `middleware/communication/sim/hil_link.c` 管理有界收包、MAVLink 帧收发和统计。
 `task_sim.c` 负责标准样本注入和虚拟控制输出。
 
 `FLIGHT_SIM_LINK_DEVICE` 默认为 `uart2`。探针的虚拟串口接到 USART1 时，在 HIL 镜像选择 `uart1`，并把 `RT_CONSOLE_DEVICE_NAME` 设为其它设备，例如已启用的 `vcom`。HIL 启动会拒绝占用已有所有者的 UART。H723 的 USART1 引脚为 PA9 TX 和 PA10 RX。
 
 `uart1` 的 HIL 配置默认使用 DMA1 Stream3 循环接收，D2 中分配 512 B DMA 暂存区。使用 `vcom` 作为控制台时，板级组件在 USB 设备注册后、FinSH 启动前绑定控制台设备。
+
+`vcom` 使用飞控本体的 USB CDC。选择该设备时把控制台设为 `uart1`，主机桥接连接飞控本体枚举出的端口。CDC 发送把完整报文放入有界 USB 队列，队列满或主机未连接时计数，控制任务无需等待 USB 主机。检查稳定运行区间的发送失败增量，同时核对从主机提交到 M2 和 M3 的逐级计数。
 
 `FLIGHT_SIM_LINK_BAUD` 默认为 `921600`。使用最大速率为 460800 的 DAPLink 时，将该项设为 `460800`，并用相同速率启动主机桥接。
 
