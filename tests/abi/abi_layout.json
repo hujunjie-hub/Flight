@@ -1,5 +1,5 @@
 {
-  "icd_sha256": "a3345280cdfde16041dfc4f7e8172cb0d95c594f93b64e572f3493828f5eb338",
+  "icd_sha256": "3d58fbad4b86c02b4b65b84a3a7cbd38c86ea6846120295253cec1abbb8c36b5",
   "compiler": "arm-none-eabi-gcc.exe (GNU Tools for STM32 14.3.rel1.20251027-0700) 14.3.1 20250623",
   "layouts": {
     "Status": {
