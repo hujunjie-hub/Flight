@@ -39,7 +39,6 @@ typedef struct {
   NavigationSnapshot nav;
   ActuatorStatus actuator;
   ActuatorCapability actuator_cap;
-  ActuatorCommitReceipt receipt;
 } ControlBundle;
 typedef struct {
   struct rt_mutex mutex;
@@ -106,8 +105,9 @@ bool runtime_nor_writes_allowed(void);
 int runtime_data_header_is_current(const ContractHeader *header, uint64_t now);
 unsigned runtime_data_take_requests(OperationRequest *out);
 bool runtime_data_take_measurement(SensorMeasurement *out);
-void runtime_data_controller_input(const ControlBundle *bundle, ControllerInput *input,
-                                  uint64_t now);
+void runtime_data_controller_input(const ControlBundle *bundle,
+                                   const ActuatorCommitReceipt *receipt,
+                                   ControllerInput *input, uint64_t now);
 
 static inline uint64_t runtime_now_us(void)
 {

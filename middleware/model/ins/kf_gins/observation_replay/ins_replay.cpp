@@ -192,12 +192,8 @@ kfg::Status applyObservationWithTrace(kfg::QuadCore &core, const ObservationReco
 /* InsHistory                                                                */
 /* ------------------------------------------------------------------------- */
 
-InsHistory::InsHistory()
-    : imu_base_time_us_(0u), imu_newest_time_us_(0u), imu_head_(0u), imu_count_(0u), checkpoint_head_(0u),
-      checkpoint_count_(0u), journal_head_(0u), journal_count_(0u), journal_sequence_(0u) {
-    std::memset(imu_, 0, sizeof(imu_));
-    std::memset(checkpoints_, 0, sizeof(checkpoints_));
-    std::memset(journal_, 0, sizeof(journal_));
+InsHistory::InsHistory(CheckpointStorage &checkpoints) : checkpoints_(checkpoints) {
+    reset();
 }
 
 void InsHistory::reset() {
@@ -210,9 +206,11 @@ void InsHistory::reset() {
     journal_head_ = 0u;
     journal_count_ = 0u;
     journal_sequence_ = 0u;
-    std::memset(imu_, 0, sizeof(imu_));
-    std::memset(checkpoints_, 0, sizeof(checkpoints_));
-    std::memset(journal_, 0, sizeof(journal_));
+    /* Counts hide old IMU and journal entries. Checkpoint scans also consult
+     * the slot marker, so invalidate just that word even in NOLOAD memory. */
+    for (auto &checkpoint : checkpoints_) {
+        checkpoint.magic = 0u;
+    }
 }
 
 bool InsHistory::pushImu(std::uint64_t sample_time_us, const kfg::ImuIncrement &increment,
@@ -386,8 +384,9 @@ bool InsHistory::findCheckpoint(std::uint64_t sample_time_us, std::uint32_t *ind
 
 void InsHistory::invalidateAfter(std::uint64_t time, std::uint32_t revision) {
     for (auto &cp : checkpoints_) {
+        if (cp.magic != kfg::kQuadCheckpointMagic) continue;
         if (cp.sample_time_us > time) cp.magic = 0;
-        else if (cp.magic == kfg::kQuadCheckpointMagic) cp.fusion_revision = revision;
+        else cp.fusion_revision = revision;
     }
 }
 #if defined(FLIGHT_M3_BENCH_ALL_AIDING)

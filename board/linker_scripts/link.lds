@@ -40,6 +40,15 @@ SECTIONS
     } > DTCM
     ASSERT(SIZEOF(.estimator_cores) <= 30k, "Flight estimator cores exceed 30 KiB")
 
+    .estimator_checkpoints (NOLOAD) : ALIGN(8)
+    {
+        *(.estimator_checkpoints)
+    } > DTCM
+    ASSERT(SIZEOF(.estimator_checkpoints) <= 54k, "Flight estimator checkpoint ring exceeds 54 KiB")
+    ASSERT(ORIGIN(DTCM) + LENGTH(DTCM) - ADDR(.estimator_checkpoints) -
+           SIZEOF(.estimator_checkpoints) >= 32k,
+           "Flight DTCM static headroom is below 32 KiB")
+
     .device_dma (NOLOAD) : ALIGN(32)
     {
         __device_dma_start = .;

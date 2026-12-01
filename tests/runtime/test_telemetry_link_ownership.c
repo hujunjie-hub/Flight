@@ -231,6 +231,9 @@ static void test_queue_detach_failure_retains_queue_owner(void)
     telemetry_link_poll_receive(NULL);
     assert(adapter_owned && queue_init_calls == 1u);
 
+    const uint8_t payload = 0u;
+    telemetry_link_send(0u, 0u, &payload, sizeof(payload));
+    assert(!telemetry_link_tx_idle());
     fail_queue_detach = 1u;
     assert(telemetry_link_release_radio() == STATUS_NOT_READY);
     assert(!adapter_owned);
@@ -244,6 +247,7 @@ static void test_queue_detach_failure_retains_queue_owner(void)
     assert(adapter_close_calls == 2u);
     assert(queue_detach_calls == 2u);
     assert(queue_init_calls == 2u);
+    assert(telemetry_link_tx_idle()); /* Pending frames belonged to the detached queue. */
 
     assert(telemetry_link_release_radio() == STATUS_OK);
     assert(!adapter_owned);

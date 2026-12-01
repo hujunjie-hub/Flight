@@ -215,10 +215,8 @@ static bool task_mission_step(void) {
   if(input.mission_candidate) input.presence_mask|=FMS_INPUT_HAS_MISSION_CANDIDATE;
   input.evaluation_time_us = now;
 
-  /* FMS output is a persistent workspace to keep the large aggregate off the
-   * mission thread stack. Clear it before every call so a failed policy update
-   * cannot leak the previous cycle's directive, permit or authority snapshot. */
-  memset(&fms_output, 0, sizeof(fms_output));
+  /* FMS owns initialization of this output, including the not-ready case.
+   * The task keeps the workspace off its stack. */
   const Status planning_status = fms_policy_update(&input, &fms_output);
   runtime_stats.planning_status = planning_status;
   runtime_stats.planning_updates++;

@@ -81,7 +81,8 @@ int main()
     constexpr std::uint64_t start = 1000000;
     constexpr std::uint64_t base = start + 20000;
     constexpr std::uint64_t target = start + 80000;
-    static InsHistory history;
+    static InsHistory::CheckpointStorage checkpoints;
+    static InsHistory history(checkpoints);
     static ReplayCandidate candidate;
     static QuadCore active, shadow;
     const auto config = make_config();
@@ -93,7 +94,7 @@ int main()
         const auto time = start + 1000u * tick;
         assert(active.propagate(increment) == kOk);
         assert(history.pushImu(time, increment, tick));
-        if (time == base)
+        if (time == base || time == base + 10000u)
             assert(history.pushCheckpoint(active, 0, 1, 1, time, tick));
     }
     const auto historical = baro_observation(base + 150u, 1u);
@@ -114,6 +115,15 @@ int main()
     const auto pending = baro_observation(base + 250u, 2u);
     assert(history.acceptObservation(pending, target, 0, 100000) == AcceptStatus::kAccepted);
     assert(cursor.begin(history, checkpoint, 0, shadow, nullptr, 0, target) == kErrTimeDiscontinuity);
+    history.reset();
+    assert(history.imuCount() == 0u && history.journalCount() == 0u);
+    assert(!history.findCheckpoint(target, &checkpoint));
+    assert(history.acceptObservation(historical, target, 0, 100000) == AcceptStatus::kAccepted);
+    assert(history.pushCheckpoint(active, 1, 1, 2, target, 80));
+    /* An old checkpoint would keep this older committed observation alive. */
+    history.finishReplayThrough(target, true);
+    history.retireJournal();
+    assert(history.journalCount() == 0u);
     std::puts("PASS: replay reused committed boundary and rebuilt intermediate checkpoints");
     return 0;
 }

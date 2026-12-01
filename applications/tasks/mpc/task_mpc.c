@@ -51,7 +51,6 @@ static void task_mpc_step(uint32_t *last_plan_revision)
             worker_bundle.nav = runtime_data.nav;
             worker_bundle.actuator = runtime_data.actuator;
             worker_bundle.actuator_cap = runtime_data.actuator_cap;
-            worker_bundle.receipt = runtime_data.receipt;
         }
         runtime_data_unlock();
     }
@@ -62,7 +61,7 @@ static void task_mpc_step(uint32_t *last_plan_revision)
         static ControllerInput input;
         static NmpcFeedback feedback;
         Status status;
-        runtime_data_controller_input(&worker_bundle, &input, runtime_now_us());
+        runtime_data_controller_input(&worker_bundle, NULL, &input, runtime_now_us());
         const bool reserve_replay = input.actuation_permit &&
             (input.actuation_permit->permit_flags & PERMIT_SCOPE_CONTROL_ACTIVE);
         if (reserve_replay)

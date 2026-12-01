@@ -40,7 +40,6 @@ constexpr std::uint32_t kImuSlots = 128u;
 constexpr std::uint32_t kCheckpointSlots = 12u;
 constexpr std::uint32_t kJournalSlots = 32u;
 #endif
-constexpr std::uint32_t kJournalSlotBytes = 320u;
 constexpr std::uint64_t kCheckpointIntervalUs = 8000u;
 
 /* Fixed 32-byte IMU slot: six float increments + dt_us + sequence.  The sample
@@ -51,6 +50,7 @@ struct ImuSlot {
     std::uint32_t dt_us;
     std::uint32_t sequence;
 };
+static_assert(sizeof(ImuSlot) == 32u, "IMU history slot must stay 32 bytes");
 
 enum class ObservationKind : std::uint16_t {
     kGnssPosition = 1,
@@ -149,7 +149,13 @@ struct ReplayCandidate {
 
 class InsHistory {
 public:
-    InsHistory();
+    using CheckpointStorage = kfg::QuadCheckpoint[kCheckpointSlots];
+
+    /* The estimator owns this storage so the board can place it in CPU-only
+     * memory independently of the IMU and observation rings. */
+    explicit InsHistory(CheckpointStorage &checkpoints);
+    InsHistory(const InsHistory &) = delete;
+    InsHistory &operator=(const InsHistory &) = delete;
 
     void reset();
 
@@ -184,8 +190,8 @@ public:
     const kfg::QuadCheckpoint &checkpoint(std::uint32_t index) const;
     const ObservationRecord &journal(std::uint32_t index) const;
 
-    /* Most recent checkpoint whose sample time is <= 'sample_time_us'.  The
-     * search is O(1) through the generation ring (spec 05 §5.3 step 5). */
+    /* Most recent valid checkpoint no later than 'sample_time_us', selected
+     * by time across the bounded ring. */
     bool findCheckpoint(std::uint64_t sample_time_us, std::uint32_t *index) const;
     void invalidateAfter(std::uint64_t correction_start_us, std::uint32_t revision);
 #if defined(FLIGHT_M3_BENCH_ALL_AIDING)
@@ -225,7 +231,7 @@ private:
     std::uint32_t imu_head_;
     std::uint32_t imu_count_;
 
-    kfg::QuadCheckpoint checkpoints_[kCheckpointSlots];
+    CheckpointStorage &checkpoints_;
     std::uint32_t checkpoint_head_;
     std::uint32_t checkpoint_count_;
 

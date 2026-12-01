@@ -5,8 +5,8 @@
 /* Solver storage belongs exclusively to the 50 Hz worker. Exchange only
  * complete snapshots/seed commands under a bounded try-lock. The fast loop
  * never waits and retains its last local copy on contention. */
-static uint32_t exchange_lock, write_index;
-static MpcSnapshot snapshots[2];
+static uint32_t exchange_lock;
+static MpcSnapshot published_plan;
 static float seed_accel[3];
 static uint32_t seed_sequence;
 static uint32_t solve_sequence;
@@ -83,7 +83,7 @@ void mpc_get_run_stats(MpcRunStats *out) {
 }
 Status mpc_reset(void) {
   /* Lifecycle only; both update tasks must have stopped. */
-  memset(snapshots, 0, sizeof(snapshots));
+  memset(&published_plan, 0, sizeof(published_plan));
   memset(seed_accel, 0, sizeof(seed_accel));
   memset(&mpc_run_stats, 0, sizeof(mpc_run_stats));
   memset(&last_feedback, 0, sizeof(last_feedback));
@@ -91,7 +91,6 @@ Status mpc_reset(void) {
   solve_sequence = 0;
   next_solve_release_us = 0;
   exchange_lock = 0;
-  write_index = 0;
 #if defined(FLIGHT_HOST_TEST)
   memset(mpc_job_records, 0, sizeof(mpc_job_records));
   mpc_job_record_written = 0;
@@ -102,7 +101,7 @@ Status mpc_reset(void) {
 int mpc_read(MpcSnapshot *out) {
   if (!lock_exchange())
     return 0;
-  *out = snapshots[write_index];
+  *out = published_plan;
   unlock_exchange();
   return out->header.boot_id != 0;
 }
@@ -383,8 +382,7 @@ Status control_backend_outer_update(const ControllerInput *in, NmpcFeedback *fee
   memcpy(result.velocity, in->navigation->core.velocity_ned_mps,
          sizeof(result.velocity));
   if (lock_exchange()) {
-    write_index ^= 1;
-    snapshots[write_index] = result;
+    published_plan = result;
     unlock_exchange();
   }
   publish_feedback(&result, &start, &end, s, feedback);

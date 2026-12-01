@@ -29,6 +29,16 @@ typedef struct {
   uint64_t expires_at_us;
   float acceleration[3], position[3], velocity[3];
 } MpcSnapshot;
+
+enum { CONTROL_RECEIPT_HISTORY_SIZE = 8 };
+
+/* Keep only the binding and thrust needed to match a commit receipt. */
+typedef struct {
+  uint32_t control_sequence, permit_epoch, state_epoch, reference_epoch,
+      directive_epoch, authority_epoch;
+  float motor_thrust_n[4];
+} ControlDemandHistoryEntry;
+
 typedef struct {
   ProductControllerConfig config;
   float inverse[4][4], effectiveness[4][4];
@@ -43,7 +53,7 @@ typedef struct {
   uint32_t time_epoch;
   int initialized, has_previous, has_motor;
   ControlHealth health;
-  ActuatorDemand history[8];
+  ControlDemandHistoryEntry history[CONTROL_RECEIPT_HISTORY_SIZE];
   uint32_t last_receipt_sequence;
   uint32_t last_mpc_sequence, solver_failures;
 } ControllerState;

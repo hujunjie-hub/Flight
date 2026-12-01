@@ -599,8 +599,8 @@ Status control_backend_update(const ControllerInput *in, ControllerOutput *out) 
         receipt->applied_control_sequence != m6.last_receipt_sequence &&
         receipt->committed_demand.valid_mask == 15u &&
         finite_array(receipt->committed_demand.motor_thrust_n, 4)) {
-      const ActuatorDemand *old =
-          &m6.history[receipt->applied_control_sequence % 8];
+      const ControlDemandHistoryEntry *old =
+          &m6.history[receipt->applied_control_sequence % CONTROL_RECEIPT_HISTORY_SIZE];
       if (old->control_sequence == receipt->applied_control_sequence &&
           old->permit_epoch == receipt->permit_epoch &&
           old->state_epoch == receipt->state_epoch &&
@@ -612,7 +612,7 @@ Status control_backend_update(const ControllerInput *in, ControllerOutput *out) 
             allocation.residual[i + 1] +=
                 m6.effectiveness[i + 1][j] *
                 (receipt->committed_demand.motor_thrust_n[j] -
-                 old->demand.motor_thrust_n[j]);
+                 old->motor_thrust_n[j]);
         m6.last_receipt_sequence = receipt->applied_control_sequence;
       }
     }
@@ -692,7 +692,14 @@ Status control_backend_update(const ControllerInput *in, ControllerOutput *out) 
     out->capability.reason_code = CONTROL_REASON_ACTUATOR_LIMITED;
     out->capability.degraded_dof_mask = 15;
   }
-  m6.history[m6.sequence % 8] = out->actuator_demand;
+  ControlDemandHistoryEntry *history = &m6.history[m6.sequence % CONTROL_RECEIPT_HISTORY_SIZE];
+  history->control_sequence = out->actuator_demand.control_sequence;
+  history->permit_epoch = out->actuator_demand.permit_epoch;
+  history->state_epoch = out->actuator_demand.state_epoch;
+  history->reference_epoch = out->actuator_demand.reference_epoch;
+  history->directive_epoch = out->actuator_demand.directive_epoch;
+  history->authority_epoch = out->actuator_demand.authority_epoch;
+  memcpy(history->motor_thrust_n, allocation.motor, sizeof(history->motor_thrust_n));
   memcpy(m6.previous_motor, allocation.motor, sizeof(allocation.motor));
   m6.has_motor = 1;
   memcpy(m6.previous_accel, a, sizeof(a));

@@ -126,8 +126,14 @@ __attribute__((section(".estimator_cores")))
 #endif
 alignas(EstimatorCores) unsigned char core_storage[sizeof(EstimatorCores)];
 
+#ifdef FLIGHT_NAV_DTCM
+__attribute__((section(".estimator_checkpoints")))
+#endif
+ins::InsHistory::CheckpointStorage checkpoint_storage;
+
 struct Estimator {
-  explicit Estimator(EstimatorCores &cores) : active_core(&cores.active), shadow_core(&cores.shadow) {}
+  Estimator(EstimatorCores &cores, ins::InsHistory::CheckpointStorage &checkpoints)
+      : active_core(&cores.active), shadow_core(&cores.shadow), history(checkpoints) {}
 
   ProductEstimatorConfig config{};
   kfg::QuadCore *active_core, *shadow_core;
@@ -1340,11 +1346,13 @@ extern "C" Status ins_model_validate(const ProductProfile *p) {
 extern "C" Status ins_model_init(const ProductEstimatorConfig *config) {
   if (!nav_ptr) {
 #ifdef FLIGHT_NAV_DTCM
-    /* The startup code clears AXI .bss only. Initialize the NOLOAD arena here. */
+    /* The startup code clears AXI .bss only. Initialize the NOLOAD arenas once
+     * before the first use; later history resets only invalidate their slots. */
     std::memset(core_storage, 0, sizeof(core_storage));
+    std::memset(checkpoint_storage, 0, sizeof(checkpoint_storage));
 #endif
     auto *cores = new (core_storage) EstimatorCores;
-    nav_ptr = new (nav_storage) Estimator(*cores);
+    nav_ptr = new (nav_storage) Estimator(*cores, checkpoint_storage);
   }
   if (!config || !config->profile_hash || !config->parameter_hash ||
       !config->config_version)

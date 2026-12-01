@@ -4,4 +4,6 @@
 
 Mission 发布计划版本后唤醒 NMPC。快环读取最新有效结果，过期时按同一约束走位置 PD 回退。M4 消费求解可行性并调整包线。分配输出单位为 N，M7 负责设备映射和提交。
 
+NMPC 结果通过单份快照交换。快环为回执匹配保留八笔需求的绑定与四路推力。
+
 [模型生成器](inner_loop/quad_x4/simulation_config/generate_sim_config.py) · [控制回归](../../../tests/control/run_host_tests.sh) · [详细控制设计](../../../spec/04_飞控核心模块与控制系统设计.md)

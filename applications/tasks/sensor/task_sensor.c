@@ -16,6 +16,7 @@
 static const sensor_imu_config_t *imu_config;
 static const ProductEstimatorConfigPayload *estimator_config;
 static ControlBundle fast_bundle;
+static ActuatorCommitReceipt fast_receipt;
 static uint32_t fast_bundle_revision;
 static NavigationCapability fast_nav_cap;
 static ControllerOutput controller_output;
@@ -236,6 +237,7 @@ Status task_sensor_prepare(const sensor_imu_config_t *imu,
     imu_config = imu;
     estimator_config = estimator;
     memset(&fast_bundle, 0, sizeof(fast_bundle));
+    memset(&fast_receipt, 0, sizeof(fast_receipt));
     fast_bundle_revision = 0u;
     memset(&fast_nav_cap, 0, sizeof(fast_nav_cap));
     memset(&controller_output, 0, sizeof(controller_output));
@@ -449,10 +451,12 @@ static void process_imu_batch(uint64_t *now)
           fast_bundle.plan = runtime_data.control_plan;
           fast_bundle_revision=runtime_data.bundle_revision;
         }
-        fast_bundle.actuator=runtime_data.actuator; fast_bundle.actuator_cap=runtime_data.actuator_cap;
-        fast_bundle.receipt=runtime_data.receipt; runtime_data_unlock();
+        fast_bundle.actuator = runtime_data.actuator;
+        fast_bundle.actuator_cap = runtime_data.actuator_cap;
+        fast_receipt = runtime_data.receipt;
+        runtime_data_unlock();
       }
-      runtime_data_controller_input(&fast_bundle,&in,runtime_now_us());
+      runtime_data_controller_input(&fast_bundle, &fast_receipt, &in, runtime_now_us());
       const Status control_status = controller_update(&in, &controller_output);
       runtime_stats.control_status = control_status;
 #if defined(FLIGHT_BENCH_CLOSED_LOOP)

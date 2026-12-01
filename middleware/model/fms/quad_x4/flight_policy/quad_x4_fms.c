@@ -215,6 +215,9 @@ Status fms_model_init(const ProductFmsConfig *config)
 Status fms_model_update(const FmsInputView *input, FmsOutputView *output)
 {
   if (g_initialized == 0u) {
+    if (output != NULL) {
+      fms_zero_output(output);
+    }
     return STATUS_NOT_READY;
   }
   return fms_engine_update(&g_fms, input, output);

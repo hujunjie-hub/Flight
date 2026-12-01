@@ -168,8 +168,9 @@ Status runtime_get_control(ControlCapability *capability, ControlHealth *health,
     return STATUS_OK;
 }
 
-void runtime_data_controller_input(const ControlBundle *bundle, ControllerInput *input,
-                                   uint64_t now)
+void runtime_data_controller_input(const ControlBundle *bundle,
+                                   const ActuatorCommitReceipt *receipt,
+                                   ControllerInput *input, uint64_t now)
 {
     if (!input)
         return;
@@ -189,7 +190,7 @@ void runtime_data_controller_input(const ControlBundle *bundle, ControllerInput 
         .actuation_permit = &bundle->plan.permit,
         .actuator_status = &bundle->actuator,
         .actuator_capability = &bundle->actuator_cap,
-        .actuator_commit_receipt = &bundle->receipt,
+        .actuator_commit_receipt = receipt,
         .control_model_view = &bundle->plan.model,
         .control_time_us = bundle->nav.header.timestamp_sample_us,
         .evaluation_time_us = now,

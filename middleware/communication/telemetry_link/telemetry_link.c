@@ -67,13 +67,10 @@ static void receive_byte(uint8_t byte, TelemetryReceive receive)
   receive(id, payload, system, component);
 }
 
-Status telemetry_link_release_radio(void)
+static Status close_radio(void)
 {
-  radio_released = 1u;
-
-  /* Close unconditionally: data_radio_open() may have acquired the UART
-   * before callback/queue setup failed, while radio_active is still false.
-   * The device adapter owns that partial-open handle and closes it idempotently. */
+  /* The adapter may own the UART even after a partial open. Keep the queue
+   * registration on failure so release or reclaim can retry the same close. */
   if (!data_radio_close())
   {
     return STATUS_NOT_READY;
@@ -94,6 +91,12 @@ Status telemetry_link_release_radio(void)
   return STATUS_OK;
 }
 
+Status telemetry_link_release_radio(void)
+{
+  radio_released = 1u;
+  return close_radio();
+}
+
 Status telemetry_link_reclaim_radio(void)
 {
   if (!radio_released)
@@ -101,21 +104,10 @@ Status telemetry_link_reclaim_radio(void)
     return STATUS_OK;
   }
 
-  /* A previous release may have failed after closing the UART but before
-   * detaching its TX queue. Retry that ownership transition before reopening. */
-  /* Also recover a partial adapter open left by a failed queue setup. */
-  if (!data_radio_close())
+  /* Complete a previous partial release before allocating a new TX queue. */
+  if (close_radio() != STATUS_OK)
   {
     return STATUS_NOT_READY;
-  }
-  radio_active = 0u;
-  if (tx_queue_ready)
-  {
-    if (rt_mq_detach(&tx_queue) != RT_EOK)
-    {
-      return STATUS_NOT_READY;
-    }
-    tx_queue_ready = 0u;
   }
 
   radio_released = 0u;

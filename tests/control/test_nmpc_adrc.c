@@ -1,5 +1,5 @@
 #include "nmpc_fixture.h"
-#include "attitude_rate_control/rate_adrc.h"
+#include "attitude_rate_control/controller_internal.h"
 #include "flight_state_machine/fms_internal.h"
 
 #include <assert.h>
@@ -96,6 +96,7 @@ static void test_control_entry_points(bool plant)
     GuidanceStatus guidance = {0};
     ActuatorStatus actuator = {0};
     ActuatorCapability capability = {0};
+    ActuatorCommitReceipt receipt = {0};
     NmpcFeedback feedback;
     const OperatingPoint point = {0};
     assert(nmpc_fixture_init(&fixture) == STATUS_OK);
@@ -167,6 +168,24 @@ static void test_control_entry_points(bool plant)
         }
         if (!plant)
             fixture.navigation.core.body_rate_frd_radps[0] = 0.04f * sinf(0.02f * tick);
+        if (!plant && tick == 10u) {
+            const ActuatorDemand *previous = &output.actuator_demand;
+            fixture_stamp(&receipt.header, SOURCE_M7);
+            receipt.commit_time_us = test_clock_us;
+            receipt.receipt_expires_at_us = receipt.header.valid_until_us;
+            receipt.result_code = ACTUATOR_RECEIPT_COMMITTED;
+            receipt.applied_control_sequence = previous->control_sequence;
+            receipt.permit_epoch = previous->permit_epoch;
+            receipt.state_epoch = previous->state_epoch;
+            receipt.reference_epoch = previous->reference_epoch;
+            receipt.directive_epoch = previous->directive_epoch;
+            receipt.authority_epoch = previous->authority_epoch + 1u;
+            receipt.committed_demand = previous->demand;
+            receipt.committed_demand.motor_thrust_n[0] += 0.1f;
+            fixture.input.actuator_commit_receipt = &receipt;
+        } else if (!plant && tick == 11u) {
+            --receipt.authority_epoch;
+        }
         if (plant && tick == 1001u) {
             fixture.navigation.header.valid_until_us = test_clock_us;
             assert(control_backend_update(&fixture.input, &output) == STATUS_STALE_DATA);
@@ -175,6 +194,12 @@ static void test_control_entry_points(bool plant)
         }
         assert(control_backend_update(&fixture.input, &output) == STATUS_OK);
         assert(output.actuator_demand.demand.valid_mask == 15u);
+        if (!plant && tick == 10u)
+            assert(m6.last_receipt_sequence == 0u);
+        if (!plant && tick == 11u) {
+            assert(m6.last_receipt_sequence == receipt.applied_control_sequence);
+            fixture.input.actuator_commit_receipt = NULL;
+        }
         for (unsigned i = 0; i < 4; ++i)
             assert(isfinite(output.actuator_demand.demand.motor_thrust_n[i]));
         if (plant)
