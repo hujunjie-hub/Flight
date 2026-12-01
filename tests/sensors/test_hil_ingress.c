@@ -9,6 +9,9 @@ static uint8_t uart_rx[256];
 static size_t uart_rx_size, uart_rx_read;
 static unsigned received;
 static mavlink_hil_frame_t parsed;
+static sim_ingress_t staged;
+static uint32_t rejected_imu;
+static uint32_t repeated[SIM_SOURCE_COUNT];
 
 const char *hil_serial_device_name(void) { return "test"; }
 bool hil_serial_open(void) { return true; }
@@ -35,23 +38,17 @@ static bool accept_one(const mavlink_hil_frame_t *frame)
     return false;
 }
 
+static bool stage_one(const mavlink_hil_frame_t *frame)
+{
+    return sim_stage_frame(&staged, frame, &rejected_imu, repeated);
+}
+
 static void enqueue(uint8_t id, const uint8_t *payload, uint8_t length, uint8_t extra)
 {
-    assert(uart_rx_size + 12u + length <= sizeof(uart_rx));
-    uint8_t *wire = uart_rx + uart_rx_size;
-    wire[0] = MAVLINK_V2_MAGIC;
-    wire[1] = length;
-    wire[4] = (uint8_t)received;
-    wire[5] = 1u;
-    wire[6] = 1u;
-    wire[7] = id;
-    memcpy(wire + 10u, payload, length);
-    uint16_t crc = 0xffffu;
-    for (unsigned i = 1; i < 10u + length; ++i)
-        crc = mavlink_crc_accumulate(crc, wire[i]);
-    crc = mavlink_crc_accumulate(crc, extra);
-    wire_u16(wire + 10u + length, crc);
-    uart_rx_size += 12u + length;
+    const size_t encoded = wire_encode_full(id, extra, payload, length, (uint8_t)received,
+                                           uart_rx + uart_rx_size, sizeof(uart_rx) - uart_rx_size);
+    assert(encoded != 0u);
+    uart_rx_size += encoded;
 }
 
 int main(void)
@@ -95,6 +92,7 @@ int main(void)
     assert(held.header.timestamp_sample_us == 1001000u && held.header.sequence == 11u);
     assert(sim_imu_model_take(&model, 1002090u, 12u, &held));
     assert(held.header.timestamp_sample_us == 1002000u && held.header.timestamp_publish_us == 1002090u);
+    assert((held.header.timestamp_flags & TIMESTAMP_FLAG_PIPELINE_CORRECTED) != 0u);
     assert(held.gyro_frd_radps[0] == imu.gyro_frd_radps[0]);
     assert(!sim_imu_model_take(&model, 1009001u, 13u, &held));
     assert(!sim_imu_model_live(&model, 1009001u));
@@ -130,6 +128,47 @@ int main(void)
     gps.gps_id = 1u;
     assert(!sim_make_gnss(&gps, &context, 4u, 1000000u, &sample));
     assert(hil_link_stats().discarded_bytes == 0u && uart_rx_size == uart_rx_read);
+
+    /* Two pressure-only frames in one serial burst must each reach M2 in order. */
+    uart_rx_size = uart_rx_read = 0u;
+    wire_u32(sensor_payload + 60u, MAVLINK_HIL_SENSOR_PRESSURE);
+    wire_float(sensor_payload + 44u, 1001.0f);
+    enqueue(MAVLINK_HIL_MSG_SENSOR, sensor_payload, 64u, 108u);
+    wire_float(sensor_payload + 44u, 1002.0f);
+    enqueue(MAVLINK_HIL_MSG_SENSOR, sensor_payload, 64u, 108u);
+    enqueue(MAVLINK_HIL_MSG_GPS, gps_payload, 39u, 124u);
+    hil_link_poll_receive(stage_one);
+    assert(staged.pending == SIM_INPUT_BARO && staged.sensor.abs_pressure_hpa == 1001.0f);
+    staged.pending = 0u;
+    hil_link_poll_receive(stage_one);
+    assert(staged.pending == SIM_INPUT_BARO && staged.sensor.abs_pressure_hpa == 1002.0f);
+    staged.pending = 0u;
+    hil_link_poll_receive(stage_one);
+    assert(staged.pending == SIM_INPUT_GNSS && staged.gps.fix_type == 3u);
+    assert(hil_link_stats().discarded_bytes == 0u && uart_rx_size == uart_rx_read);
+
+    /* The wire can repeat a complete, valid GPS frame. It retains its old epoch. */
+    staged.pending = 0u;
+    uart_rx_size = uart_rx_read = 0u;
+    staged.last_wire_time_us[SIM_GNSS] = 5000u;
+    wire_u64(gps_payload, 5000u);
+    enqueue(MAVLINK_HIL_MSG_GPS, gps_payload, 39u, 124u);
+    wire_u64(gps_payload, 6000u);
+    enqueue(MAVLINK_HIL_MSG_GPS, gps_payload, 39u, 124u);
+    hil_link_poll_receive(stage_one);
+    assert(repeated[SIM_GNSS] == 1u);
+    assert(staged.pending == SIM_INPUT_GNSS && staged.gps.sim_time_us == 6000u);
+
+    staged.pending = 0u;
+    uart_rx_size = uart_rx_read = 0u;
+    wire_u32(sensor_payload + 60u, MAVLINK_HIL_SENSOR_RESET);
+    enqueue(MAVLINK_HIL_MSG_SENSOR, sensor_payload, 64u, 108u);
+    enqueue(MAVLINK_HIL_MSG_GPS, gps_payload, 39u, 124u);
+    hil_link_poll_receive(stage_one);
+    assert(staged.reset_received && staged.pending == 0u);
+    hil_link_poll_receive(stage_one);
+    assert(staged.pending == 0u && rejected_imu == 0u);
+
     assert(sim_normalize_thrust(5.0f, 0.0f, 10.0f) == 0.5f);
     ActuatorCommitReceipt receipt = {
         .header = {.message_type = MSG_ACTUATOR_COMMIT_RECEIPT, .boot_id = 7u, .time_epoch = 1u},

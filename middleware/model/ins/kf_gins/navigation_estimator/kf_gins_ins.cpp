@@ -43,13 +43,10 @@ extern volatile uint32_t SystemCoreClock;
  *   (a) a debugger can read them over SWD without pausing the estimator, and
  *   (b) the MSH `flight_status` command can print them with stable labels.
  *
- * 11 x u32 = 44 B loss counters, plus 2 x u32 = 8 B push counters (52 B).
- * Per-kind closure: admitted = committed + discarded +
- * pending; the pending count is derivable from the journal, the counters make
- * a discrepancy visible in a production image. 'discarded' counts records a
- * failed replay job removed before the filter could use them (the only true
- * admitted-data loss path left). NIS-gated innovations are NOT data loss and
- * are counted separately by QuadDiagnostics.
+ * Closure: admitted = committed + replay discards + epoch invalidations +
+ * pending. The journal exposes pending records. Replay failures and explicit
+ * frame or lifecycle resets have separate counts. QuadDiagnostics counts
+ * innovations evaluated and rejected by the filter.
  */
 extern "C" {
 volatile std::uint32_t g_m3_admitted;         /* observation records admitted to the journal */
@@ -58,6 +55,7 @@ volatile std::uint32_t g_m3_discard_gnss_pos; /* admitted GNSS position records 
 volatile std::uint32_t g_m3_discard_gnss_vel; /* admitted GNSS velocity records dropped */
 volatile std::uint32_t g_m3_discard_baro;     /* admitted baro records dropped */
 volatile std::uint32_t g_m3_discard_mag;      /* admitted mag records dropped */
+volatile std::uint32_t g_m3_epoch_invalidated[4]; /* pending records retired on history reset */
 volatile std::uint32_t g_m3_retry_exhausted;  /* bounded replay retries used up before a drop */
 volatile std::uint32_t g_m3_replay_deadline;  /* replay job missed its deadline */
 volatile std::uint32_t g_m3_replay_numeric;   /* replay aborted on a numeric failure */
@@ -84,6 +82,16 @@ volatile std::uint32_t &discard_counter(unsigned kind) {
   default:
     return g_m3_discard_mag;
   }
+}
+
+void reset_history(ins::InsHistory &history) {
+  for (std::uint32_t i = 0; i < history.journalCount(); ++i) {
+    const auto &record = history.journal(i);
+    const unsigned kind = static_cast<unsigned>(record.id.kind);
+    if (record.pending_since_us != 0u && kind >= 1u && kind <= 4u)
+      ++g_m3_epoch_invalidated[kind - 1u];
+  }
+  history.reset();
 }
 
 bool finite_nav_state(const NavStateCore &state) {
@@ -831,7 +839,7 @@ void restart_local_alignment(uint64_t now_us) {
   nav.ready = false;
   nav.lost = false;
   nav.builder.reset();
-  nav.history.reset();
+  reset_history(nav.history);
   nav.cursor.cancel();
   nav.probe_cursor.cancel();
   nav.probe.queued = false;
@@ -958,7 +966,7 @@ Status initialize_core(const NavStateCore &state, bool provided) {
   nav.prev_gyro_time_us = 0;
   nav.prev_gyro_frd_radps[0] = nav.prev_gyro_frd_radps[1] = nav.prev_gyro_frd_radps[2] = 0;
   nav.imu_pair_armed = false;
-  nav.history.reset();
+  reset_history(nav.history);
   nav.builder.reset();
   nav.cursor.cancel();
   nav.probe_cursor.cancel(); nav.probe.queued=false;
@@ -1427,7 +1435,7 @@ extern "C" Status ins_model_init(const ProductEstimatorConfig *config) {
   nav.pending = false;
   nav.event_pending = false;
   nav.pending_start = UINT64_MAX;
-  nav.history.reset();
+  reset_history(nav.history);
   nav.builder.reset();
   nav.cursor.cancel();
   nav.probe_cursor.cancel(); nav.probe.queued=false;
@@ -3133,7 +3141,7 @@ extern "C" Status ins_model_reset(const EstimatorResetRequest *request) {
   nav.ready = false;
   nav.lost = false;
   nav.builder.reset();
-  nav.history.reset();
+  reset_history(nav.history);
   nav.cursor.cancel(); nav.probe_cursor.cancel(); nav.probe.queued=false;
   reset_alignment();
   nav.position_observed = nav.velocity_observed = nav.heading_observed = false;
@@ -3245,6 +3253,7 @@ extern "C" Status ins_model_stop(void) {
     return STATUS_OK;
   nav.initialized = false;
   nav.ready = false;
+  reset_history(nav.history);
   nav.cursor.cancel();
   nav.probe_cursor.cancel(); nav.probe.queued=false;
   nav.builder.reset();

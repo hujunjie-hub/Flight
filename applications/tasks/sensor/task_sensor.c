@@ -37,9 +37,9 @@ static uint64_t last_calibration_tick_us;
 volatile int32_t flight_bench_sensor_probe[8];
 volatile uint32_t flight_bench_control_status[12];
 #endif
-/* The compact profile admits one Baro/Mag sample per 30 ms. Strict
- * full-rate and instrumentation profiles admit every valid conversion. */
-#if defined(FLIGHT_M3_BENCH_ALL_AIDING) || defined(FLIGHT_M3_FULL_RATE_AIDING)
+/* HIL frames already carry the simulator's source cadence. The native
+ * compact profile admits one Baro/Mag sample per 30 ms. */
+#if defined(FLIGHT_SIM_LINK) || defined(FLIGHT_M3_BENCH_ALL_AIDING) || defined(FLIGHT_M3_FULL_RATE_AIDING)
 #define AIDING_MIN_INTERVAL_US 0u
 #else
 #define AIDING_MIN_INTERVAL_US 30000u

@@ -10,6 +10,21 @@
 
 #include "board.h"
 
+#if defined(FLIGHT_SIM_LINK) && defined(RT_USING_CONSOLE) && defined(RT_USING_DEVICE)
+#include <rtdevice.h>
+
+/* The USB VCP is registered in INIT_DEVICE, after the BSP's early console
+ * selection. Bind it before INIT_APP starts FinSH, which needs a device to
+ * block while waiting for input. An early UART console is already bound. */
+static int board_hil_console_init(void)
+{
+    if (rt_console_get_device() == RT_NULL)
+        (void)rt_console_set_device(RT_CONSOLE_DEVICE_NAME);
+    return rt_console_get_device() != RT_NULL ? RT_EOK : -RT_ERROR;
+}
+INIT_COMPONENT_EXPORT(board_hil_console_init);
+#endif
+
 /**
   * @brief System Clock Configuration
   * @retval None

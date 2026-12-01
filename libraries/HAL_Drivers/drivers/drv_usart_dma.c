@@ -4,6 +4,9 @@
 #include "board_device.h"
 
 #ifdef RT_USING_SERIAL_V2
+#ifdef BSP_UART1_RX_USING_DMA
+static uint8_t g_uart1_rx[BSP_UART1_DMA_PING_BUFSIZE] DMA_BUFFER;
+#endif
 static uint8_t g_uart2_rx[BSP_UART2_DMA_PING_BUFSIZE] DMA_BUFFER;
 static uint8_t g_uart3_rx[BSP_UART3_DMA_PING_BUFSIZE] DMA_BUFFER;
 static uint8_t g_uart4_rx[BSP_UART4_DMA_PING_BUFSIZE] DMA_BUFFER;
@@ -12,10 +15,12 @@ static uint8_t g_uart2_rx[2048] DMA_BUFFER;
 static uint8_t g_uart3_rx[512] DMA_BUFFER;
 static uint8_t g_uart4_rx[2048] DMA_BUFFER;
 #endif
-static volatile UartStats g_stats[3];
+static volatile UartStats g_stats[4];
 
 static int link_index(USART_TypeDef *instance)
 {
+    if (instance == USART1)
+        return 3;
     return instance == USART2 ? 0 : (instance == USART3 ? 1 : (instance == UART4 ? 2 : -1));
 }
 
@@ -36,6 +41,12 @@ uint32_t board_uart_rx_size(USART_TypeDef *instance)
 
 uint8_t *board_uart_rx_buffer(USART_TypeDef *instance, uint32_t size)
 {
+#if defined(RT_USING_SERIAL_V2) && defined(BSP_UART1_RX_USING_DMA)
+    if (instance == USART1 && size == sizeof(g_uart1_rx))
+    {
+        return g_uart1_rx;
+    }
+#endif
     if (instance == USART2 && size == sizeof(g_uart2_rx))
     {
         return g_uart2_rx;

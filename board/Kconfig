@@ -101,6 +101,15 @@ menu "On-chip Peripheral Drivers"
     config BSP_USING_UART4
         bool "Enable UART4 GNSS"
         depends on BSP_USING_UART
+    config BSP_UART1_RX_USING_DMA
+        bool "USART1 receive DMA"
+        default y if FLIGHT_SIM_LINK && FLIGHT_SIM_LINK_DEVICE = "uart1"
+        depends on BSP_USING_FLIGHT_DRIVERS && BSP_USING_UART1 && RT_USING_SERIAL_V2
+        select RT_SERIAL_USING_DMA
+    config BSP_UART1_DMA_PING_BUFSIZE
+        int
+        depends on BSP_UART1_RX_USING_DMA
+        default 512
     config BSP_UART2_RX_USING_DMA
         bool
         depends on BSP_USING_UART2

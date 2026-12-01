@@ -27,13 +27,14 @@
 /* Always-compiled M3 loss counters (defined in kf_gins_ins.cpp, task-11).
  * They are plain globals so the same values are readable over SWD in a
  * product image; this console prints them with stable labels. Per-kind closure:
- * admitted = committed + discarded + pending. */
+ * admitted = committed + replay discards + epoch invalidations + pending. */
 extern volatile uint32_t g_m3_admitted;
 extern volatile uint32_t g_m3_committed;
 extern volatile uint32_t g_m3_discard_gnss_pos;
 extern volatile uint32_t g_m3_discard_gnss_vel;
 extern volatile uint32_t g_m3_discard_baro;
 extern volatile uint32_t g_m3_discard_mag;
+extern volatile uint32_t g_m3_epoch_invalidated[4];
 extern volatile uint32_t g_m3_retry_exhausted;
 extern volatile uint32_t g_m3_replay_deadline;
 extern volatile uint32_t g_m3_replay_numeric;
@@ -55,6 +56,9 @@ static void flight_status(void) {
       (unsigned)g_m3_admitted, (unsigned)g_m3_committed,
       (unsigned)g_m3_discard_gnss_pos, (unsigned)g_m3_discard_gnss_vel,
       (unsigned)g_m3_discard_baro, (unsigned)g_m3_discard_mag);
+  rt_kprintf("loss m3 epoch_invalidated pos=%u vel=%u baro=%u mag=%u\n",
+      (unsigned)g_m3_epoch_invalidated[0], (unsigned)g_m3_epoch_invalidated[1],
+      (unsigned)g_m3_epoch_invalidated[2], (unsigned)g_m3_epoch_invalidated[3]);
   rt_kprintf("loss m3 retry_exhausted=%u deadline=%u numeric=%u stale=%u span=%u\n",
       (unsigned)g_m3_retry_exhausted, (unsigned)g_m3_replay_deadline,
       (unsigned)g_m3_replay_numeric, (unsigned)g_m3_commit_stale,
