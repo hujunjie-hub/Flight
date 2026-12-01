@@ -53,9 +53,12 @@
 /* Configuration                                                             */
 /* ------------------------------------------------------------------------- */
 
-/* HIL_SENSOR is serviced once per RTOS tick. Pressure is limited to 50 Hz.
- * GNSS follows the simulator rather than rounding each 10 Hz sample to a
- * new local rate limit, which would discard normal transport jitter. */
+/* Keep the estimator's 1 kHz integration grid independent of the wire rate.
+ * The HIL-only zero-order hold expires if either the source or scheduler stalls. */
+#define SIM_IMU_PERIOD_US 1000u
+#define SIM_IMU_MAX_SOURCE_AGE_US 20000u
+/* A 6 ms lag yields at most seven samples, within the eight-slot IMU queue. */
+#define SIM_IMU_MAX_SCHEDULER_LAG_US 6000u
 #define SIM_BARO_PERIOD_US 20000u
 #define SIM_MAG_PERIOD_US 30000u
 #define SIM_ACTUATOR_PERIOD_US 4000u
@@ -89,6 +92,12 @@ typedef struct {
     uint64_t boot_id;
     uint32_t time_epoch;
 } sim_context_t;
+
+typedef struct {
+    ImuSample held;
+    uint64_t received_us;
+    uint64_t next_sample_us;
+} sim_imu_model_t;
 
 static uint8_t sim_map_fix_type(uint8_t mavlink_fix)
 {
@@ -167,6 +176,42 @@ static bool sim_make_imu(const mavlink_hil_sensor_t *sensor, const sim_context_t
     out->accel_frd_mps2[0] = sensor->accel_mps2[0];
     out->accel_frd_mps2[1] = sensor->accel_mps2[1];
     out->accel_frd_mps2[2] = sensor->accel_mps2[2];
+    return true;
+}
+
+static void sim_imu_model_store(sim_imu_model_t *model, const ImuSample *sample, uint64_t now_us)
+{
+    model->held = *sample;
+    model->received_us = now_us;
+    if (model->next_sample_us == 0u)
+        model->next_sample_us = now_us;
+}
+
+static bool sim_imu_model_live(const sim_imu_model_t *model, uint64_t now_us)
+{
+    return model->next_sample_us != 0u && now_us >= model->received_us &&
+           now_us - model->received_us < SIM_IMU_MAX_SOURCE_AGE_US;
+}
+
+static bool sim_imu_model_take(sim_imu_model_t *model, uint64_t now_us,
+                               uint32_t sequence, ImuSample *out)
+{
+    if (!sim_imu_model_live(model, now_us)) {
+        model->next_sample_us = 0u;
+        return false;
+    }
+    if (model->next_sample_us > now_us)
+        return false;
+    if (now_us - model->next_sample_us > SIM_IMU_MAX_SCHEDULER_LAG_US) {
+        model->next_sample_us = 0u;
+        return false;
+    }
+    *out = model->held;
+    out->sample_sequence = out->header.sequence = sequence;
+    out->header.timestamp_sample_us = model->next_sample_us;
+    out->header.timestamp_publish_us = now_us;
+    out->header.valid_until_us = now_us + 5000u;
+    model->next_sample_us += SIM_IMU_PERIOD_US;
     return true;
 }
 
@@ -358,6 +403,7 @@ static bool sim_receipt_valid(const ActuatorCommitReceipt *receipt, const Actuat
 static uint8_t sim_link_announced;
 
 static uint32_t sim_imu_injected;
+static uint32_t sim_imu_received;
 static uint32_t sim_imu_rejected;
 static uint32_t sim_baro_submitted;
 static uint32_t sim_baro_rejected;
@@ -382,6 +428,7 @@ static mavlink_hil_sensor_t sim_baro;
 static mavlink_hil_sensor_t sim_mag;
 static mavlink_hil_gps_t sim_gps;
 static sim_context_t sim_context;
+static sim_imu_model_t sim_imu_model;
 
 static uint64_t sim_last_baro_us;
 static uint64_t sim_last_mag_us;
@@ -482,29 +529,30 @@ static void sim_publish_mag(uint64_t now_us)
     sim_submit_measurement(&measurement, &sim_mag_submitted, &sim_mag_rejected);
 }
 
-/* One injected IMU sample per local millisecond while data is fresh. The local
- * cadence is what the estimator integrates; sim time is never the epoch. */
 static void sim_imu_tick(uint64_t now_us)
 {
     ImuSample sample;
+    while (sim_imu_model_take(&sim_imu_model, now_us, sim_sequence_imu + 1u, &sample)) {
+        sim_sequence_imu = sample.sample_sequence;
+        if (sensor_imu_inject(&sample, now_us) == STATUS_OK) {
+            ++sim_imu_injected;
+            (void)rt_sem_release(&runtime_data.imu_event);
+        } else {
+            ++sim_imu_rejected;
+        }
+    }
+}
+
+static void sim_imu_refresh(uint64_t now_us)
+{
     if (!sim_have_sensor)
-    {
         return;
-    }
     sim_have_sensor = 0u;
-    if (!sim_make_imu(&sim_sensor, &sim_context, sim_sequence_imu + 1u, now_us, &sample))
-    {
-        ++sim_imu_rejected;
-        return;
-    }
-    sim_sequence_imu = sample.sample_sequence;
-    if (sensor_imu_inject(&sample, now_us) == STATUS_OK)
-    {
-        ++sim_imu_injected;
-        (void)rt_sem_release(&runtime_data.imu_event);
-    }
-    else
-    {
+    ImuSample sample;
+    if (sim_make_imu(&sim_sensor, &sim_context, 0u, now_us, &sample)) {
+        sim_imu_model_store(&sim_imu_model, &sample, now_us);
+        ++sim_imu_received;
+    } else {
         ++sim_imu_rejected;
     }
 }
@@ -522,6 +570,7 @@ static bool sim_rx_frame(const mavlink_hil_frame_t *frame)
         if (sensor.fields_updated & MAVLINK_HIL_SENSOR_RESET)
         {
             sim_reset_received = true;
+            sim_imu_model.next_sample_us = 0u;
             sim_have_sensor = sim_have_baro = sim_have_mag = sim_have_gps = 0u;
             return false;
         }
@@ -568,7 +617,7 @@ static void sim_tx_actuator(uint64_t now_us)
     uint8_t mode = 0u;
     bool ready = false;
 
-    if (!sim_reset_received && runtime_data_lock(0))
+    if (!sim_reset_received && sim_imu_model_live(&sim_imu_model, now_us) && runtime_data_lock(0))
     {
         ready = runtime_data.bundle_ready != 0u;
         receipt = runtime_data.receipt;
@@ -603,8 +652,8 @@ static void sim_status(void)
                (unsigned)sim_gnss_rejected, (unsigned)sim_mag_submitted, (unsigned)sim_mag_rejected,
                (unsigned)sim_receipt_fresh,
                (unsigned)sensor_imu_injected_dropped());
-    rt_kprintf("  gps-coalesced=%u simulator-reset=%u\n",
-               (unsigned)sim_gps_coalesced,
+    rt_kprintf("  wire-imu=%u gps-coalesced=%u simulator-reset=%u\n",
+               (unsigned)sim_imu_received, (unsigned)sim_gps_coalesced,
                (unsigned)sim_reset_received);
     if (!hil_link_is_open())
     {
@@ -621,8 +670,10 @@ static void task_sim_step(uint64_t now_us, uint64_t *next_actuator_us,
     {
         return;
     }
-    hil_link_poll_receive(sim_rx_frame);
+    /* Publish due model times before applying a newly received wire sample. */
     sim_imu_tick(now_us);
+    hil_link_poll_receive(sim_rx_frame);
+    sim_imu_refresh(now_us);
     if (sim_have_gps)
     {
         sim_have_gps = 0u;
@@ -666,6 +717,7 @@ static void task_sim_entry(void *parameter)
     sim_sequence_imu = sim_sequence_baro = sim_sequence_mag = sim_sequence_gnss = 0u;
     sim_last_baro_us = sim_last_mag_us = 0u;
     memset(&sim_context, 0, sizeof(sim_context));
+    memset(&sim_imu_model, 0, sizeof(sim_imu_model));
     if (!clock_read(&clock))
     {
         sim_context.boot_id = clock.boot_id;

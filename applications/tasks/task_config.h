@@ -30,8 +30,9 @@ typedef struct {
 #define TASK_MPC_PRIORITY TASK_SLOW_SENSOR_PRIORITY
 /* UART4 decoding must receive a time slice even under sustained INS replay. */
 #define TASK_GNSS_PRIORITY TASK_SENSOR_PRIORITY
+/* The HIL model supplies the fast-loop samples ahead of slower mission work. */
+#define TASK_SIM_PRIORITY 10u
 #define TASK_MISSION_PRIORITY 12u
-#define TASK_SIM_PRIORITY 17u
 /* RC and transport service share the planning time slice. Continuous
  * guidance work must not starve the communication watchdog owner. */
 #define TASK_COMMUNICATION_PRIORITY TASK_MISSION_PRIORITY

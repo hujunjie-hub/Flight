@@ -5,6 +5,10 @@
 #include "board_device.h"
 #include "telemetry/sim/hil_serial.h"
 
+#ifndef EXPECTED_HIL_BAUD
+#define EXPECTED_HIL_BAUD 921600u
+#endif
+
 static struct rt_device device;
 static unsigned open_calls, close_calls, close_failures, device_open;
 static struct serial_configure config;
@@ -68,7 +72,7 @@ int main(void)
     device.ref_count = 0u;
     assert(hil_serial_open());
     assert(hil_serial_is_open() && device_open);
-    assert(open_calls == 1u && config.baud_rate == 921600u);
+    assert(open_calls == 1u && config.baud_rate == EXPECTED_HIL_BAUD);
     assert(config.rx_bufsz == 1024u && config.tx_bufsz == 1024u);
     assert(hil_serial_open() && open_calls == 1u);
 

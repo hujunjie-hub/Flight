@@ -77,7 +77,7 @@ build_and_run_runtime_service() {
 build_and_run_runtime_service
 
 build_and_run_hil_serial_ownership() {
-    cc -std=c99 -Wall -Wextra -Werror \
+    cc -std=c99 -Wall -Wextra -Werror "$@" \
         -I"$ROOT/tests/runtime/stubs" \
         -I"$ROOT/sensor_device" \
         "$ROOT/sensor_device/telemetry/sim/hil_serial.c" \
@@ -86,6 +86,7 @@ build_and_run_hil_serial_ownership() {
     "$BUILD_DIR/hil_serial_ownership"
 }
 build_and_run_hil_serial_ownership
+build_and_run_hil_serial_ownership -DFLIGHT_SIM_LINK_BAUD=460800u -DEXPECTED_HIL_BAUD=460800u
 
 build_and_run_sensor_imu_ownership() {
     cc -std=c99 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \

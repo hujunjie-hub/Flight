@@ -199,7 +199,7 @@ RT-Thread idle 线程执行。测试前必须拆除螺旋桨。
 | NMPC、ADRC、M6 控制 Port 及 FMS 反馈 | PASS（Host） | `sh tests/control/run_host_tests.sh` |
 | M3 数值回归及完整 SIL | PARTIAL | 已运行上游锁定数据集和 23,999 个历元的双引擎对照。整机 SIL/HIL 待验 |
 | H723 实机资源 | PARTIAL | 四路真实传感器、组合导航、FMS/制导、NMPC、ADRC/PID、M7 抑制输出和 NOR 并发，已采集 CPU、堆和栈水位。控制闭环、超时与剩余硬件验收见 09 |
-| 完整 HIL 与实机飞行 | BLOCKED | HIL 输入 Host 回归与 ARM 构建通过。USART1 双向链路和完整闭环待验，飞行放行待验 |
+| 完整 HIL 与实机飞行 | PARTIAL | USART1 在 460800 下已验证双向 HIL 和 M7 虚拟反馈。持续融合、完整场景和飞行放行待验 |
 
 当前飞行放行状态为 `FLIGHT_RELEASE_NOT_AUTHORIZED`。Host 测试通过不代表 ARM 完整构建、H723 硬件验收或实机飞行通过。
 

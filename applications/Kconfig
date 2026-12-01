@@ -38,9 +38,19 @@ config FLIGHT_SIM_LINK_DEVICE
     default "uart2"
     depends on FLIGHT_SIM_LINK
     help
-      Select uart1 for a carrier with USART1 wired to ST-Link VCP. Route
+      Select uart1 for a carrier with USART1 wired to the probe's VCP. Route
       RT_CONSOLE_DEVICE_NAME to another device in that HIL image so the
       console and FinSH do not open the binary port.
+
+config FLIGHT_SIM_LINK_BAUD
+    int "HIL UART baud rate"
+    default 921600
+    range 115200 921600
+    depends on FLIGHT_SIM_LINK
+    help
+      Use the same rate on the host and the flight controller. Select
+      460800 for a DAPLink VCP rated up to 460800. Choose a rate with
+      enough capacity for the configured simulation traffic.
 
 config FLIGHT_M3_NATIVE_FULL_RATE
     bool "Fuse native H723 aiding sources at their configured rates"
