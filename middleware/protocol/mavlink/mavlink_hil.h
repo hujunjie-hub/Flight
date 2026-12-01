@@ -9,6 +9,11 @@
 #define MAVLINK_HIL_MSG_ACTUATOR_CONTROLS 93u
 #define MAVLINK_HIL_MSG_SENSOR 107u
 #define MAVLINK_HIL_MSG_GPS 113u
+#define MAVLINK_HIL_SENSOR_IMU_MASK UINT32_C(0x003f)
+#define MAVLINK_HIL_SENSOR_MAG_MASK UINT32_C(0x01c0)
+#define MAVLINK_HIL_SENSOR_PRESSURE UINT32_C(0x0200)
+#define MAVLINK_HIL_SENSOR_TEMPERATURE UINT32_C(0x1000)
+#define MAVLINK_HIL_SENSOR_RESET UINT32_C(0x80000000)
 
 typedef struct {
     uint8_t data[MAVLINK_HIL_RX_CAPACITY];
@@ -32,6 +37,7 @@ typedef struct {
     float pressure_alt_m;
     float temperature_c;
     uint32_t fields_updated;
+    uint8_t sensor_id;
 } mavlink_hil_sensor_t;
 
 typedef struct {
@@ -44,6 +50,7 @@ typedef struct {
     float velocity_ned_mps[3];
     uint8_t fix_type;
     uint8_t satellites;
+    uint8_t gps_id;
 } mavlink_hil_gps_t;
 
 typedef struct {

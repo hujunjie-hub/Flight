@@ -30,7 +30,7 @@ static volatile uint8_t external_source;
 
 void sensor_imu_use_external_source(bool enable)
 {
-    if (!imu || !inject_queue_ready)
+    if (!inject_queue_ready)
         return;
     rt_enter_critical();
     (void)rt_mq_control(&inject_queue, RT_IPC_CMD_RESET, RT_NULL);
@@ -58,6 +58,7 @@ uint32_t sensor_imu_injected_dropped(void)
     return inject_dropped;
 }
 
+#ifndef FLIGHT_SIM_LINK
 static rt_err_t imu_ready(rt_device_t device, rt_size_t size)
 {
     void (*notify)(void) = imu_notify;
@@ -69,17 +70,17 @@ static rt_err_t imu_ready(rt_device_t device, rt_size_t size)
     }
     return RT_EOK;
 }
+#endif
 
 Status sensor_imu_start(void (*notify)(void))
 {
-    rt_device_t device;
-
     if (imu || inject_queue_ready)
     {
         return STATUS_NOT_READY;
     }
 
-    device = rt_device_find(IMU_DEVICE_NAME);
+#ifndef FLIGHT_SIM_LINK
+    rt_device_t device = rt_device_find(IMU_DEVICE_NAME);
     if (!device || rt_device_open(device, RT_DEVICE_OFLAG_RDONLY) != RT_EOK)
     {
         return STATUS_NOT_READY;
@@ -88,6 +89,7 @@ Status sensor_imu_start(void (*notify)(void))
     /* Record ownership immediately after OPEN. Every later failure is cleaned
      * through sensor_imu_stop(), which retains the handle if CLOSE fails. */
     imu = device;
+#endif
     if (rt_mq_init(&inject_queue, "hilimu", inject_pool, sizeof(InjectedImu),
                    sizeof(inject_pool), RT_IPC_FLAG_FIFO) != RT_EOK)
     {
@@ -96,15 +98,21 @@ Status sensor_imu_start(void (*notify)(void))
     }
     inject_queue_ready = 1u;
     inject_dropped = 0u;
-    external_source = 0u;
     imu_notify = notify;
 
+#ifdef FLIGHT_SIM_LINK
+    /* A silent simulator leaves the queue empty. There is no native
+     * producer or device callback in this build. */
+    external_source = 1u;
+#else
+    external_source = 0u;
     if (rt_device_set_rx_indicate(device, imu_ready) != RT_EOK)
     {
         imu_notify = NULL;
         (void)sensor_imu_stop();
         return STATUS_NOT_READY;
     }
+#endif
     return STATUS_OK;
 }
 

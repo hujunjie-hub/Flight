@@ -13,6 +13,7 @@ typedef rt_err_t (*rt_device_rx_indicate_t)(rt_device_t device, rt_size_t size);
 struct rt_device {
     unsigned marker;
     rt_device_rx_indicate_t rx_indicate;
+    uint8_t ref_count;
 };
 
 #define RT_DEVICE_OFLAG_RDONLY 0x01
@@ -31,6 +32,8 @@ struct rt_device {
 
 struct serial_configure {
     uint32_t baud_rate;
+    uint16_t rx_bufsz;
+    uint16_t tx_bufsz;
 };
 
 rt_device_t rt_device_find(const char *name);

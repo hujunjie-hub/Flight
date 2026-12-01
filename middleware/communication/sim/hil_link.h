@@ -15,8 +15,9 @@ const char *hil_link_device_name(void);
 Status hil_link_open(void);
 bool hil_link_is_open(void);
 Status hil_link_close(void);
-/* Delivers validated frames synchronously with a fixed UART read budget. */
-void hil_link_poll_receive(void (*handle_frame)(const mavlink_hil_frame_t *));
+/* The callback consumes the current frame and returns false to leave the
+ * remaining UART bytes queued until the next poll. */
+void hil_link_poll_receive(bool (*handle_frame)(const mavlink_hil_frame_t *));
 void hil_link_send_actuator(uint64_t now_us, const float controls[4], uint8_t mode);
 void hil_link_send_heartbeat(void);
 HilLinkStats hil_link_stats(void);

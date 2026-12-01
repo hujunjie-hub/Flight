@@ -35,22 +35,25 @@ Status hil_link_close(void)
     return STATUS_OK;
 }
 
-void hil_link_poll_receive(void (*handle_frame)(const mavlink_hil_frame_t *))
+void hil_link_poll_receive(bool (*handle_frame)(const mavlink_hil_frame_t *))
 {
     uint8_t chunk[HIL_RX_CHUNK];
-    for (unsigned round = 0; round < HIL_RX_READ_BUDGET; ++round)
+    mavlink_hil_frame_t frame;
+    for (unsigned round = 0; ; ++round)
     {
+        while (mavlink_hil_rx_next(&rx, &frame))
+        {
+            ++stats.rx_frames;
+            if (!handle_frame(&frame))
+                return;
+        }
+        if (round == HIL_RX_READ_BUDGET)
+            return;
         const size_t count = hil_serial_read(chunk, sizeof(chunk));
         if (count == 0u)
             break;
         stats.rx_bytes += (uint32_t)count;
         (void)mavlink_hil_rx_feed(&rx, chunk, (uint16_t)count);
-        mavlink_hil_frame_t frame;
-        while (mavlink_hil_rx_next(&rx, &frame))
-        {
-            ++stats.rx_frames;
-            handle_frame(&frame);
-        }
     }
 }
 

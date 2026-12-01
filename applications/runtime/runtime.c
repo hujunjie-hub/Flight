@@ -146,10 +146,8 @@ static void load_bench_config(RuntimeConfig *out)
     out->estimator.payload.initial_longitude_deg = 0;
     out->estimator.payload.initial_ellipsoid_height_m = 0;
     out->estimator.payload.aiding_mask &= ~PRODUCT_AIDING_MAG;
-#ifdef FLIGHT_HOST_SIL
-    /* SIL profile assumption: the bench has a calibrated magnetometer, so MAG
-     * aiding is enabled here and nowhere else. Without it NAV_VALID_HEADING can
-     * never be published and prearm item COMPASS_HEADING can never PASS. */
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_SIM_LINK)
+    /* Virtual sensors carry their own field in body FRD and model variance. */
     out->estimator.payload.aiding_mask |= PRODUCT_AIDING_MAG;
 #endif
 

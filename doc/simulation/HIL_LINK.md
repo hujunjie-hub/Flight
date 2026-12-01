@@ -6,25 +6,24 @@
 |---|---|---|
 | FMT-SIM SIH | 上游发送 MAVLink `HIL_STATE`，FMT-SIM 更新机体位姿 | 原安装的回环端口 14553 已验证画面跟随。本地位置为毫米，垂直分量为高度向上 |
 | FMT-SIM 原生 HIL | FMT-SIM 发送 `FMT_EXTERNAL_STATE`，Host SIL 回传守卫已提交的 `HIL_ACTUATOR_CONTROLS` | 隔离的 Ground 场景 14653 已双向联通，记录了真实机体离地和保护动作 |
-| Flight 标准串口 HIL | UDP 字节流经串口桥交给 `task_sim`，输入为 `HIL_SENSOR` 和 `HIL_GPS` | 编解码和桥接用例已通过，板端 UART 另行验证 |
+| Flight 标准串口 HIL | UDP 字节流经串口桥交给 `task_sim`，输入为 `HIL_SENSOR` 和 `HIL_GPS` | Host 输入回归和 H723 构建通过，板端双向链路待验 |
 
 ## 1. 标准串口 HIL 数据流
 
 | 方向 | 报文 | 进入/离开的层 | 说明 |
 |---|---|---|---|
-| 仿真 → 固件 | `HIL_SENSOR` | M2 标准样本出口 | `sensor_imu_inject()` 注入 IMU；气压计走 `runtime_submit_measurement()` |
+| 仿真 → 固件 | `HIL_SENSOR` | M2 标准样本出口 | 按字段更新标志选取惯性、磁场和气压数据，生成三个独立来源的样本 |
 | 仿真 → 固件 | `HIL_GPS` | M2 标准样本 | `runtime_submit_measurement()`，`PRODUCT_MEASUREMENT_GNSS` |
-| 固件 → 仿真 | `HIL_ACTUATOR_CONTROLS` | M6 `ActuatorDemand` | 用 M7 的推力上下限归一化到 0..1，**不是** M7 已提交的 DShot 帧 |
+| 固件 → 仿真 | `HIL_ACTUATOR_CONTROLS` | M7 干跑提交回执 | 有效回执按 M7 推力上下限归一化到 0..1。其余情况发送零值 |
 | 固件 → 仿真 | `HEARTBEAT` | 链路保活 | 1 Hz，`MAV_TYPE_QUADROTOR` |
 
 必须保持的边界（spec 01 PLANT、spec 02 §4.9、spec 05 §6.2）：
 
 - **不写**导航状态、估计器、Permit 或执行器帧：M3/M7 的唯一 Owner 不变；
-- 仿真时间**不作为**样本时戳。桥接有数毫秒抖动，样本用本地单调时钟打戳，
-  并声明 50 µs 的有界不确定度（`header_valid()` 要求 ≤ 100 µs）；
+- 样本使用飞控单调时钟。50 µs 是本地注入模型的时标偏移与声明不确定度。串口、USB 和主机调度的端到端延迟需要单独测量；
 - `PlantTruth` 与仿真真值不进入估计器；M2 的校准/质量元数据照常携带；
-- 输出策略仍是 `output_policy_id = 1`（BENCH_INHIBIT）：物理输出保持禁止，
-  **HIL 不会让电机转**，推力只送到仿真器。
+- 默认 `BENCH_INHIBIT` 发送零推力。闭环台架构建启用 M7 干跑适配器，核对回执有效期和许可代次后，才向仿真器回送推力。两种 HIL 构建均禁止物理输出；
+- 收到仿真器重置标志时停止注入并发送零推力。运行时重启后开始下一轮仿真。
 
 ## 2. 固件侧开关
 
@@ -34,27 +33,22 @@
 1. `task_sim` 加入任务表（优先级 17，周期 1 ms，栈 4096 B）；
 2. `runtime_initialize()` 调用 `telemetry_link_release_radio()`，M1 不再打开
    共享的数传 UART，ELRS UART 继续独立收帧；
-3. `task_communication` 停止原生 GNSS/气压/磁力计采集，避免真实与仿真测量混入同一估计器。
+3. IMU 使用注入队列启动，`task_communication` 停止原生 GNSS、气压和磁场测量轮询。
 
 `sensor_device/telemetry/sim/hil_serial.c` 通过 RT-Thread 独占 HIL UART。
 `middleware/communication/sim/hil_link.c` 管理有界收包、MAVLink 帧收发和统计。
 `task_sim.c` 负责标准样本注入和虚拟控制输出。
 
-默认串口取自板级 `TELEMETRY_UART_NAME`，当前为 `uart2`。
-可用 `-DFLIGHT_SIM_LINK_DEVICE` 覆盖设备名。波特率在 `hil_serial.c` 中设置。
+`FLIGHT_SIM_LINK_DEVICE` 默认为 `uart2`。使用接到 USART1 的 ST-Link VCP 时，在该 HIL 镜像选择 `uart1`，并把 `RT_CONSOLE_DEVICE_NAME` 设为其它设备，例如启用的 `vcom`。HIL 启动会拒绝占用已有所有者的 UART。H723 当前 USART1 引脚为 PA9 TX 和 PA10 RX。
 
 ```c
 #define FLIGHT_SIM_LINK_BAUD   921600u
 ```
 
-`uart2` 是首版载体唯一引到外部连接器的空闲口（uart1 控制台、uart3 RC、
-uart4 GNSS）。**2026-11-05 已由工程 Owner 确认该口可被 HIL 独占**，因此默认值
-不变；若后续硬件改版另有空闲口，改一行宏即可，不必动协议代码。
+UART3 由 RC 接收器拥有，UART4 用于实机 GNSS。HIL 构建仍保留 RC 接收。
 
 任务栈为 4096 B，包含串口收发、帧处理、样本注入及运行时锁调用。目标实测栈余量见发布门禁。
-**115200 不够**：250 Hz `HIL_SENSOR`（64 B）+ 250 Hz
-`HIL_ACTUATOR_CONTROLS`（81 B）≈ 58 kB/s，115200 只能到约 50 Hz。因此桥接与
-固件统一用 921600。
+串口使用 921600、8N1 和无流控。250 Hz 的 HIL 输入和响应在每个方向均可能超过 115200 串行链路的容量。
 
 ## 3. 标准串口 HIL 桥接
 
@@ -70,6 +64,8 @@ python middleware/communication/sim/fmt_sim_udp_bridge.py --port COM7 --udp-peer
 `HIL_STATE` 字节透传。
 
 ## 4. Host SIL 与原生 HIL 设置
+
+以下 FMT-SIM Host 命令与第 5 节的 Host 示例对应保留历史测试环境。当前 `main` 未随仓库提供 `tests/simulation/run_sil.ps1`。现行板端 HIL 验证使用第 3 节的串口入口。
 
 本轮使用隔离的 FMT-SIM 实例。它以 `/Game/Maps/MainMenu` 启动，读取
 `FMT_SIM/Content/Settings/settings.jason` 后进入 `Ground`。测试机体为
@@ -109,7 +105,7 @@ Host 从原生状态帧生成 IMU、磁、气压与 GNSS 样本，导航由 KF-G
 
 **H723 台架。** 默认 GNU Arm Release 用 USART2 发送 MAVLink 2，设备端为 115200 baud、8N1。将数传或 USB 转串口接到 USART2，在 QGroundControl 的应用设置 → Comm Links 添加 Serial 链路，选择实际 COM 号并设为 115200。系统 ID 和组件 ID 均为 1。板端可在控制台执行 `link_status` 查看收发计数。
 
-板载链路提供标准心跳、系统状态、有效姿态、本地 NED 位置和原始 GNSS，以及版本和公开参数读取。没有有效 GNSS 时报告无定位。板载参数仅包含 Profile、契约版本和台架状态。参数写入、任务修改和远程飞行命令受 `BENCH_INHIBIT` 与远程鉴权策略限制。板端当前没有融合全球位置或 Home 遥测，QGroundControl 的实机地图和返航点显示不在本次范围内。USART2 在启用板载 HIL 时转为 921600 baud 的 HIL 专用链路。
+板载链路提供标准心跳、系统状态、有效姿态、本地 NED 位置和原始 GNSS，以及版本和公开参数读取。没有有效 GNSS 时报告无定位。板载参数仅包含 Profile、契约版本和台架状态。参数写入、任务修改和远程飞行命令受 `BENCH_INHIBIT` 与远程鉴权策略限制。板端当前没有融合全球位置或 Home 遥测，QGroundControl 的实机地图和返航点显示不在本次范围内。HIL 使用 `FLIGHT_SIM_LINK_DEVICE` 指定的 921600 baud 专用链路。
 
 **本机台架。** 保持 QGroundControl 的 UDP 14550 监听，从 Flight 根目录运行。Windows Host 构建需要现有 MinGW 工具链和 Python 的 PyYAML。
 

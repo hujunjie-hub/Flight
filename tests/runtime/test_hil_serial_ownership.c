@@ -7,7 +7,7 @@
 
 static struct rt_device device;
 static unsigned open_calls, close_calls, close_failures, device_open;
-static uint32_t configured_baud;
+static struct serial_configure config;
 
 rt_device_t rt_device_find(const char *name)
 {
@@ -19,12 +19,12 @@ rt_err_t rt_device_control(rt_device_t dev, int command, void *argument)
     assert(dev == &device);
     if (command == RT_SERIAL_CTRL_GET_CONFIG)
     {
-        ((struct serial_configure *)argument)->baud_rate = configured_baud;
+        *(struct serial_configure *)argument = config;
         return RT_EOK;
     }
     if (command == RT_DEVICE_CTRL_CONFIG)
     {
-        configured_baud = ((struct serial_configure *)argument)->baud_rate;
+        config = *(struct serial_configure *)argument;
         return RT_EOK;
     }
     return RT_EINVAL;
@@ -35,6 +35,7 @@ rt_err_t rt_device_open(rt_device_t dev, int flags)
     assert((flags & RT_DEVICE_OFLAG_RDWR) == RT_DEVICE_OFLAG_RDWR);
     ++open_calls;
     device_open = 1u;
+    dev->ref_count = 1u;
     return RT_EOK;
 }
 rt_err_t rt_device_close(rt_device_t dev)
@@ -43,6 +44,7 @@ rt_err_t rt_device_close(rt_device_t dev)
     ++close_calls;
     if (close_failures) { --close_failures; return RT_EIO; }
     device_open = 0u;
+    dev->ref_count = 0u;
     return RT_EOK;
 }
 rt_err_t rt_device_set_rx_indicate(rt_device_t dev, rt_device_rx_indicate_t callback)
@@ -59,11 +61,15 @@ rt_err_t rt_device_register(rt_device_t dev, const char *name, int flags)
 int main(void)
 {
     uint8_t bytes[4] = {0};
-    configured_baud = 115200u;
+    config = (struct serial_configure){.baud_rate = 115200u, .rx_bufsz = 512u, .tx_bufsz = 0u};
     assert(!hil_serial_is_open());
+    device.ref_count = 1u; /* Existing console owner must keep its settings. */
+    assert(!hil_serial_open() && open_calls == 0u && config.baud_rate == 115200u);
+    device.ref_count = 0u;
     assert(hil_serial_open());
     assert(hil_serial_is_open() && device_open);
-    assert(open_calls == 1u && configured_baud == 921600u);
+    assert(open_calls == 1u && config.baud_rate == 921600u);
+    assert(config.rx_bufsz == 1024u && config.tx_bufsz == 1024u);
     assert(hil_serial_open() && open_calls == 1u);
 
     close_failures = 1u;

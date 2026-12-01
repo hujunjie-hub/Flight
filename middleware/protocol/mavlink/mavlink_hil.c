@@ -4,9 +4,9 @@
 
 #define HIL_HEARTBEAT_LEN 9u
 #define HIL_HEARTBEAT_CRC 50u
-#define HIL_SENSOR_LEN 64u
+#define HIL_SENSOR_LEN 65u
 #define HIL_SENSOR_CRC 108u
-#define HIL_GPS_MAX_LEN 37u
+#define HIL_GPS_MAX_LEN 39u
 #define HIL_GPS_CRC 124u
 #define HIL_ACTUATOR_LEN 81u
 #define HIL_ACTUATOR_CRC 47u
@@ -27,7 +27,8 @@ enum {
     HIL_SENSOR_DIFF_PRESSURE = 48,
     HIL_SENSOR_PRESSURE_ALT = 52,
     HIL_SENSOR_TEMPERATURE = 56,
-    HIL_SENSOR_FIELDS_UPDATED = 60
+    HIL_SENSOR_FIELDS_UPDATED = 60,
+    HIL_SENSOR_ID = 64
 };
 
 enum {
@@ -208,6 +209,7 @@ void mavlink_hil_decode_sensor(const mavlink_hil_frame_t *frame, mavlink_hil_sen
     out->pressure_alt_m = read_f32(frame->payload + HIL_SENSOR_PRESSURE_ALT);
     out->temperature_c = read_f32(frame->payload + HIL_SENSOR_TEMPERATURE);
     out->fields_updated = read_u32(frame->payload + HIL_SENSOR_FIELDS_UPDATED);
+    out->sensor_id = frame->payload[HIL_SENSOR_ID];
 }
 
 void mavlink_hil_decode_gps(const mavlink_hil_frame_t *frame, mavlink_hil_gps_t *out)
@@ -224,6 +226,7 @@ void mavlink_hil_decode_gps(const mavlink_hil_frame_t *frame, mavlink_hil_gps_t 
     out->velocity_ned_mps[2] = (float)read_i16(frame->payload + HIL_GPS_VD) * 0.01f;
     out->fix_type = frame->payload[HIL_GPS_FIX_TYPE];
     out->satellites = frame->payload[HIL_GPS_SATELLITES];
+    out->gps_id = frame->payload[HIL_GPS_ID];
 }
 
 /* FMT dialect, mavlink_msg_fmt_external_state.h. */

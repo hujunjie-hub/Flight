@@ -7,9 +7,9 @@
  * protocol codec:
  *
  *   RX  HIL_SENSOR -> M2 standard samples (IMU through sensor_imu_inject,
- *                     barometer through runtime_submit_measurement)
+ *                     barometer and magnetometer through runtime_submit_measurement)
  *       HIL_GPS    -> M2 GnssSample (runtime_submit_measurement)
- *   TX  HIL_ACTUATOR_CONTROLS <- the M6 ActuatorDemand, normalized per motor
+ *   TX  HIL_ACTUATOR_CONTROLS <- an applied M7 dry-run receipt, normalized
  *                              with the M7 thrust-curve limits
  *       HEARTBEAT  <- 1 Hz link keepalive for the simulator
  *
@@ -19,23 +19,21 @@
  *     actuator frame: M3 and M7 keep their single owners;
  *   - the communication layer handles framing and the HIL serial device owns
  *     the UART (spec 03 layering);
- *   - the uplink carries the M6 *demand*, not a committed DShot frame. With
- *     output_policy_id 1 (BENCH_INHIBIT) the physical outputs stay inhibited,
- *     so a HIL run cannot spin motors;
- *   - PlantTruth / sim time never enter the estimator: every injected sample
- *     is timestamped with the local monotonic capture time and carries the
- *     normal calibration/quality metadata of an M2 sample.
+ *   - a plain HIL image sends zero thrust. The dry-run acceptance image can
+ *     exercise the virtual M7 commit path without initializing physical DShot;
+ *   - Plant truth is not an estimator input. Reception timestamps are local;
+ *     the UART fixture cannot certify simulator-to-FCU acquisition delay.
  *
  * Wire details are MAVLink v2 (magic 0xFD, CRC-16/MCRF4XX over header[1..9] +
  * payload + CRC_EXTRA). The payload lengths and CRC_EXTRA values are the ones
  * in the generated common dialect of this project's upstream baseline
- * (HIL_SENSOR 64/108, HIL_GPS 36..37/124, HIL_ACTUATOR_CONTROLS 81/47,
- * HEARTBEAT 9/50).
+ * (HIL_SENSOR up to 65/108, HIL_GPS up to 39/124,
+ * HIL_ACTUATOR_CONTROLS 81/47, HEARTBEAT 9/50).
  *
  * Build switch: applications/Kconfig CONFIG_FLIGHT_SIM_LINK. When it is off,
  * this file is not compiled and no UART is taken from M1.
  *
- * Host test: tests/simulation links the protocol codec and builds the sample
+ * Host test: tests/sensors links the protocol codec and builds the sample
  * conversion below with -DFLIGHT_SIM_UNIT_TEST.
  */
 #include <math.h>
@@ -44,6 +42,7 @@
 #include <string.h>
 
 #include "base_types/common_base.h"
+#include "contract_checks/algorithm_checks.h"
 #include "messages/common_messages.h"
 #include "messages/message_ids.h"
 #include "product_contract/product_contract.h"
@@ -54,23 +53,13 @@
 /* Configuration                                                             */
 /* ------------------------------------------------------------------------- */
 
-/* The HIL link takes the telemetry UART: the first Flight carrier has no
- * spare UART routed to the console connector, and the same connector is what
- * a bench bridge needs. M1 then stops opening that device (see
- * telemetry_link_release_radio). 921600 carries 250 Hz HIL_SENSOR plus 250 Hz
- * HIL_ACTUATOR_CONTROLS (~115 B/frame, ~58 kB/s) with headroom; 115200 cannot:
- * it would cap the uplink at ~50 Hz. */
-/* Injected samples: 1 kHz IMU cadence, 50 Hz barometer, 5 Hz GNSS. Slower
- * rates only decimate; HIL_SENSOR usually arrives at the IMU rate. */
-#define SIM_IMU_PERIOD_US 1000u
+/* HIL_SENSOR is serviced once per RTOS tick. Pressure is limited to 50 Hz.
+ * GNSS follows the simulator rather than rounding each 10 Hz sample to a
+ * new local rate limit, which would discard normal transport jitter. */
 #define SIM_BARO_PERIOD_US 20000u
-#define SIM_GNSS_PERIOD_US 200000u
+#define SIM_MAG_PERIOD_US 30000u
 #define SIM_ACTUATOR_PERIOD_US 4000u
 #define SIM_HEARTBEAT_PERIOD_US 1000000u
-
-/* The demand is valid for 5 ms in M7; allow a little slack for a 250 Hz poll
- * but never forward a demand that M6 has already let expire. */
-#define SIM_DEMAND_MAX_AGE_US 10000u
 
 /* Local timestamp policy: the bridge adds several milliseconds of transport
  * jitter, so sim time is NOT used as a sample epoch. The sample is stamped
@@ -79,9 +68,9 @@
 #define SIM_STAMP_OFFSET_US 50u
 #define SIM_STAMP_UNCERTAINTY_US 50u
 
-/* MAV_MODE_FLAG_SAFETY_ARMED. The field says "this demand is live", not that
- * the firmware has armed or that M7 committed a frame. */
+/* MAV_MODE_FLAG_SAFETY_ARMED for the virtual actuator output. */
 #define SIM_HIL_ARMED_MODE 0x80u
+#define SIM_DRYRUN_OUTPUT_POLICY 2u
 
 /* ------------------------------------------------------------------------- */
 /* HIL sample adaptation                                                    */
@@ -146,9 +135,16 @@ static void sim_fill_identity(ContractHeader *header, const sim_context_t *conte
     header->time_epoch = context->time_epoch;
 }
 
-static void sim_make_imu(const mavlink_hil_sensor_t *sensor, const sim_context_t *context,
+static bool sim_make_imu(const mavlink_hil_sensor_t *sensor, const sim_context_t *context,
                          uint32_t sequence, uint64_t now_us, ImuSample *out)
 {
+    if (sensor->sensor_id != 0u ||
+        (sensor->fields_updated & (MAVLINK_HIL_SENSOR_RESET | MAVLINK_HIL_SENSOR_IMU_MASK)) !=
+            MAVLINK_HIL_SENSOR_IMU_MASK)
+        return false;
+    for (unsigned axis = 0; axis < 3; ++axis)
+        if (!isfinite(sensor->accel_mps2[axis]) || !isfinite(sensor->gyro_radps[axis]))
+            return false;
     uint64_t sample_us = now_us > SIM_STAMP_OFFSET_US ? now_us - SIM_STAMP_OFFSET_US : 0u;
     memset(out, 0, sizeof(*out));
     sim_header(&out->header, SOURCE_IMU, MSG_IMU_SAMPLE, sequence, sample_us,
@@ -159,9 +155,11 @@ static void sim_make_imu(const mavlink_hil_sensor_t *sensor, const sim_context_t
     out->sample_sequence = sequence;
     out->calibration_version = 1u;
     out->quality_flags = IMU_Q_GYRO_VALID | IMU_Q_ACCEL_VALID | IMU_Q_CALIBRATED;
-    if (isfinite(sensor->temperature_c))
+    if ((sensor->fields_updated & MAVLINK_HIL_SENSOR_TEMPERATURE) &&
+        isfinite(sensor->temperature_c))
     {
         out->quality_flags |= IMU_Q_TEMP_VALID;
+        out->temperature_c = sensor->temperature_c;
     }
     out->gyro_frd_radps[0] = sensor->gyro_radps[0];
     out->gyro_frd_radps[1] = sensor->gyro_radps[1];
@@ -169,7 +167,7 @@ static void sim_make_imu(const mavlink_hil_sensor_t *sensor, const sim_context_t
     out->accel_frd_mps2[0] = sensor->accel_mps2[0];
     out->accel_frd_mps2[1] = sensor->accel_mps2[1];
     out->accel_frd_mps2[2] = sensor->accel_mps2[2];
-    out->temperature_c = sensor->temperature_c;
+    return true;
 }
 
 /* HIL_SENSOR gives both a pressure and a pressure altitude. The public
@@ -181,7 +179,9 @@ static int sim_make_baro(const mavlink_hil_sensor_t *sensor, const sim_context_t
 {
     double pressure_pa;
     memset(out, 0, sizeof(*out));
-    if (!isfinite(sensor->abs_pressure_hpa) || sensor->abs_pressure_hpa <= 0.0f)
+    if (sensor->sensor_id != 0u || (sensor->fields_updated & MAVLINK_HIL_SENSOR_RESET) ||
+        !(sensor->fields_updated & MAVLINK_HIL_SENSOR_PRESSURE) ||
+        !isfinite(sensor->abs_pressure_hpa) || sensor->abs_pressure_hpa <= 0.0f)
     {
         return 0;
     }
@@ -204,6 +204,36 @@ static int sim_make_baro(const mavlink_hil_sensor_t *sensor, const sim_context_t
     return isfinite(out->altitude_m) ? 1 : 0;
 }
 
+static bool sim_make_mag(const mavlink_hil_sensor_t *sensor, const sim_context_t *context,
+                         uint32_t sequence, uint64_t now_us, MagSample *out)
+{
+    if (sensor->sensor_id != 0u ||
+        (sensor->fields_updated & (MAVLINK_HIL_SENSOR_RESET | MAVLINK_HIL_SENSOR_MAG_MASK)) !=
+            MAVLINK_HIL_SENSOR_MAG_MASK)
+        return false;
+    memset(out, 0, sizeof(*out));
+    float magnitude_squared = 0.0f;
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        const float field_ut = 100.0f * sensor->mag_gauss[axis];
+        if (!isfinite(field_ut))
+            return false;
+        out->field_frd_ut[axis] = field_ut;
+        out->variance_ut2[axis] = 1.0f; /* Configured synthetic sensor floor. */
+        magnitude_squared += field_ut * field_ut;
+    }
+    if (magnitude_squared < 100.0f || magnitude_squared > 10000.0f)
+        return false;
+    const uint64_t sample_us = now_us > SIM_STAMP_OFFSET_US ? now_us - SIM_STAMP_OFFSET_US : 0u;
+    sim_header(&out->header, SOURCE_MAG, MSG_MAG_SAMPLE, sequence, sample_us, now_us,
+               now_us + 200000u, SIM_STAMP_UNCERTAINTY_US, FRAME_BODY_FRD,
+               TIMESTAMP_QUALITY_SENSOR_MODEL_CORRECTED);
+    sim_fill_identity(&out->header, context);
+    out->sensor_instance_id = 2u;
+    out->calibration_version = 1u;
+    out->quality_flags = MAG_Q_FIELD_VALID | MAG_Q_CALIBRATED;
+    return true;
+}
+
 /* HIL_GPS carries no velocity accuracy, so a fixed 0.5 m/s sigma is declared.
  * Position/velocity validity stays independent (spec 02 section 1.6). */
 static int sim_make_gnss(const mavlink_hil_gps_t *gps, const sim_context_t *context,
@@ -214,7 +244,7 @@ static int sim_make_gnss(const mavlink_hil_gps_t *gps, const sim_context_t *cont
     memset(out, 0, sizeof(*out));
 
     fix = sim_map_fix_type(gps->fix_type);
-    if (fix == GNSS_FIX_NONE)
+    if (gps->gps_id != 0u || fix == GNSS_FIX_NONE)
     {
         return 0;
     }
@@ -226,7 +256,8 @@ static int sim_make_gnss(const mavlink_hil_gps_t *gps, const sim_context_t *cont
 
     sim_header(&out->header, SOURCE_GNSS, MSG_GNSS_SAMPLE, sequence,
                now_us > SIM_STAMP_OFFSET_US ? now_us - SIM_STAMP_OFFSET_US : 0u,
-               now_us, now_us + 200000u, SIM_STAMP_UNCERTAINTY_US, FRAME_WGS84_GEODETIC,
+               now_us, now_us + GNSS_EVENT_VALIDITY_US, SIM_STAMP_UNCERTAINTY_US,
+               FRAME_WGS84_GEODETIC,
                TIMESTAMP_QUALITY_SENSOR_MODEL_CORRECTED);
     sim_fill_identity(&out->header, context);
     out->sensor_instance_id = 4u;
@@ -287,6 +318,28 @@ static float sim_normalize_thrust(float thrust_n, float min_n, float max_n)
     return normalized;
 }
 
+static bool sim_receipt_valid(const ActuatorCommitReceipt *receipt, const ActuationPermit *permit,
+                              uint64_t now_us)
+{
+    return receipt->header.message_type == MSG_ACTUATOR_COMMIT_RECEIPT &&
+           receipt->result_code == ACTUATOR_RECEIPT_COMMITTED &&
+           receipt->applied_control_sequence != 0u &&
+           receipt->estimated_apply_time_us <= now_us &&
+           now_us < receipt->receipt_expires_at_us &&
+           receipt->committed_demand.valid_mask == 15u &&
+           receipt->output_policy_id == SIM_DRYRUN_OUTPUT_POLICY &&
+           permit->permit_flags == PERMIT_SCOPE_CONTROL_ACTIVE &&
+           permit->output_policy_id == SIM_DRYRUN_OUTPUT_POLICY &&
+           permit->header.boot_id == receipt->header.boot_id &&
+           permit->header.time_epoch == receipt->header.time_epoch &&
+           now_us < permit->permit_expires_at_us &&
+           permit->permit_epoch == receipt->permit_epoch &&
+           permit->directive_epoch == receipt->directive_epoch &&
+           permit->authority_epoch == receipt->authority_epoch &&
+           permit->state_epoch == receipt->state_epoch &&
+           permit->reference_epoch == receipt->reference_epoch;
+}
+
 #ifdef FLIGHT_SIM_UNIT_TEST
 /* The Host fixture exercises sample conversion without RT-Thread. */
 #else
@@ -310,21 +363,28 @@ static uint32_t sim_baro_submitted;
 static uint32_t sim_baro_rejected;
 static uint32_t sim_gnss_submitted;
 static uint32_t sim_gnss_rejected;
-static uint32_t sim_mag_seen;
-static uint32_t sim_demand_fresh;
+static uint32_t sim_mag_submitted, sim_mag_rejected;
+static uint32_t sim_receipt_fresh;
+static uint32_t sim_gps_coalesced;
 
 static uint32_t sim_sequence_imu;
 static uint32_t sim_sequence_baro;
+static uint32_t sim_sequence_mag;
 static uint32_t sim_sequence_gnss;
 
 static uint8_t sim_have_sensor;
+static uint8_t sim_have_baro;
+static uint8_t sim_have_mag;
 static uint8_t sim_have_gps;
+static bool sim_reset_received;
 static mavlink_hil_sensor_t sim_sensor;
+static mavlink_hil_sensor_t sim_baro;
+static mavlink_hil_sensor_t sim_mag;
 static mavlink_hil_gps_t sim_gps;
 static sim_context_t sim_context;
 
 static uint64_t sim_last_baro_us;
-static uint64_t sim_last_gnss_us;
+static uint64_t sim_last_mag_us;
 
 /* Announce once, so a silent wire is distinguishable from a closed one. */
 static void sim_announce_link(void)
@@ -374,7 +434,7 @@ static void sim_publish_baro(uint64_t now_us)
     {
         return;
     }
-    if (!sim_make_baro(&sim_sensor, &sim_context, ++sim_sequence_baro, now_us, &baro))
+    if (!sim_make_baro(&sim_baro, &sim_context, ++sim_sequence_baro, now_us, &baro))
     {
         ++sim_baro_rejected;
         return;
@@ -392,22 +452,34 @@ static void sim_publish_gnss(uint64_t now_us)
 {
     SensorMeasurement measurement;
     GnssSample gnss;
-    if (now_us - sim_last_gnss_us < SIM_GNSS_PERIOD_US)
-    {
-        return;
-    }
     if (!sim_make_gnss(&sim_gps, &sim_context, ++sim_sequence_gnss, now_us, &gnss))
     {
         ++sim_gnss_rejected;
         return;
     }
-    sim_last_gnss_us = now_us;
     memset(&measurement, 0, sizeof(measurement));
     measurement.header = gnss.header;
     measurement.sensor_instance_id = gnss.sensor_instance_id;
     measurement.measurement_kind = PRODUCT_MEASUREMENT_GNSS;
     measurement.payload.gnss = gnss;
     sim_submit_measurement(&measurement, &sim_gnss_submitted, &sim_gnss_rejected);
+}
+
+static void sim_publish_mag(uint64_t now_us)
+{
+    SensorMeasurement measurement;
+    memset(&measurement, 0, sizeof(measurement));
+    if (!sim_make_mag(&sim_mag, &sim_context, ++sim_sequence_mag, now_us,
+                      &measurement.payload.mag))
+    {
+        ++sim_mag_rejected;
+        return;
+    }
+    measurement.header = measurement.payload.mag.header;
+    measurement.sensor_instance_id = 2u;
+    measurement.measurement_kind = PRODUCT_MEASUREMENT_MAG;
+    sim_last_mag_us = now_us;
+    sim_submit_measurement(&measurement, &sim_mag_submitted, &sim_mag_rejected);
 }
 
 /* One injected IMU sample per local millisecond while data is fresh. The local
@@ -420,7 +492,12 @@ static void sim_imu_tick(uint64_t now_us)
         return;
     }
     sim_have_sensor = 0u;
-    sim_make_imu(&sim_sensor, &sim_context, ++sim_sequence_imu, now_us, &sample);
+    if (!sim_make_imu(&sim_sensor, &sim_context, sim_sequence_imu + 1u, now_us, &sample))
+    {
+        ++sim_imu_rejected;
+        return;
+    }
+    sim_sequence_imu = sample.sample_sequence;
     if (sensor_imu_inject(&sample, now_us) == STATUS_OK)
     {
         ++sim_imu_injected;
@@ -430,58 +507,85 @@ static void sim_imu_tick(uint64_t now_us)
     {
         ++sim_imu_rejected;
     }
-    sim_publish_baro(now_us);
 }
 
-static void sim_rx_frame(const mavlink_hil_frame_t *frame)
+static bool sim_rx_frame(const mavlink_hil_frame_t *frame)
 {
+    if (sim_reset_received)
+        return true;
     if (mavlink_hil_frame_is_sensor(frame))
     {
-        mavlink_hil_decode_sensor(frame, &sim_sensor);
-        sim_have_sensor = 1u;
-        /* The magnetometer is decoded for the link statistics only: this
-         * product keeps MAG aiding disabled and has no verified BMM350 scale,
-         * so publishing a MagSample here would fake calibration evidence. */
-        if (sim_sensor.mag_gauss[0] != 0.0f || sim_sensor.mag_gauss[1] != 0.0f ||
-            sim_sensor.mag_gauss[2] != 0.0f)
+        mavlink_hil_sensor_t sensor;
+        mavlink_hil_decode_sensor(frame, &sensor);
+        if (sensor.sensor_id != 0u)
+            return true;
+        if (sensor.fields_updated & MAVLINK_HIL_SENSOR_RESET)
         {
-            ++sim_mag_seen;
+            sim_reset_received = true;
+            sim_have_sensor = sim_have_baro = sim_have_mag = sim_have_gps = 0u;
+            return false;
         }
-        return;
+        if ((sensor.fields_updated & MAVLINK_HIL_SENSOR_IMU_MASK) ==
+            MAVLINK_HIL_SENSOR_IMU_MASK)
+        {
+            sim_sensor = sensor;
+            sim_have_sensor = 1u;
+        }
+        else if (sensor.fields_updated & MAVLINK_HIL_SENSOR_IMU_MASK)
+            ++sim_imu_rejected;
+        if (sensor.fields_updated & MAVLINK_HIL_SENSOR_PRESSURE)
+        {
+            sim_baro = sensor;
+            sim_have_baro = 1u;
+        }
+        if ((sensor.fields_updated & MAVLINK_HIL_SENSOR_MAG_MASK) == MAVLINK_HIL_SENSOR_MAG_MASK)
+        {
+            sim_mag = sensor;
+            sim_have_mag = 1u;
+        }
+        return !sim_have_sensor;
     }
     if (mavlink_hil_frame_is_gps(frame))
     {
-        mavlink_hil_decode_gps(frame, &sim_gps);
+        mavlink_hil_gps_t gps;
+        mavlink_hil_decode_gps(frame, &gps);
+        if (gps.gps_id != 0u)
+            return true;
+        if (sim_have_gps)
+            ++sim_gps_coalesced;
+        sim_gps = gps;
         sim_have_gps = 1u;
-        return;
     }
+    return true;
 }
 
 static void sim_tx_actuator(uint64_t now_us)
 {
-    ControlCapability capability;
-    ControlHealth health;
-    ActuatorDemand demand;
-    uint32_t reference = 0u;
+    ActuatorCommitReceipt receipt;
+    ActuationPermit permit;
     float limits_min[4], limits_max[4];
     float controls[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     uint8_t mode = 0u;
+    bool ready = false;
 
-    if (runtime_get_control(&capability, &health, &demand, &reference) == STATUS_OK &&
-        demand.control_sequence != 0u && now_us < demand.demand_expires_at_us &&
-        now_us >= demand.header.timestamp_publish_us &&
-        now_us - demand.header.timestamp_publish_us <= SIM_DEMAND_MAX_AGE_US &&
-        (demand.valid_channel_mask & 15u) == 15u && (demand.demand.valid_mask & 15u) == 15u &&
+    if (!sim_reset_received && runtime_data_lock(0))
+    {
+        ready = runtime_data.bundle_ready != 0u;
+        receipt = runtime_data.receipt;
+        permit = runtime_data.bundle.permit;
+        runtime_data_unlock();
+    }
+    if (ready && sim_receipt_valid(&receipt, &permit, now_us) &&
         actuator_guard_get_thrust_limits(limits_min, limits_max) == STATUS_OK)
     {
         unsigned motor;
         for (motor = 0; motor < 4u; ++motor)
         {
-            controls[motor] = sim_normalize_thrust(demand.demand.motor_thrust_n[motor],
+            controls[motor] = sim_normalize_thrust(receipt.committed_demand.motor_thrust_n[motor],
                                                    limits_min[motor], limits_max[motor]);
         }
         mode = SIM_HIL_ARMED_MODE;
-        ++sim_demand_fresh;
+        ++sim_receipt_fresh;
     }
     hil_link_send_actuator(now_us, controls, mode);
 }
@@ -493,11 +597,15 @@ static void sim_status(void)
                hil_link_is_open() ? hil_link_device_name() : "closed", (unsigned)stats.rx_frames,
                (unsigned)stats.rx_bytes, (unsigned)stats.discarded_bytes, (unsigned)stats.tx_frames,
                (unsigned)stats.tx_dropped);
-    rt_kprintf("  imu=%u/%u baro=%u/%u gnss=%u/%u mag-seen=%u fresh-demand=%u imu-fifo-drop=%u\n",
+    rt_kprintf("  imu=%u/%u baro=%u/%u gnss=%u/%u mag=%u/%u fresh-receipt=%u imu-fifo-drop=%u\n",
                (unsigned)sim_imu_injected, (unsigned)sim_imu_rejected, (unsigned)sim_baro_submitted,
                (unsigned)sim_baro_rejected, (unsigned)sim_gnss_submitted,
-               (unsigned)sim_gnss_rejected, (unsigned)sim_mag_seen, (unsigned)sim_demand_fresh,
+               (unsigned)sim_gnss_rejected, (unsigned)sim_mag_submitted, (unsigned)sim_mag_rejected,
+               (unsigned)sim_receipt_fresh,
                (unsigned)sensor_imu_injected_dropped());
+    rt_kprintf("  gps-coalesced=%u simulator-reset=%u\n",
+               (unsigned)sim_gps_coalesced,
+               (unsigned)sim_reset_received);
     if (!hil_link_is_open())
     {
         rt_kprintf("  link not open: %s is missing, busy or has another owner\n",
@@ -506,7 +614,7 @@ static void sim_status(void)
 }
 MSH_CMD_EXPORT(sim_status, HIL sim-link statistics);
 
-static void task_sim_step(uint64_t now_us, uint64_t *next_imu_us, uint64_t *next_actuator_us,
+static void task_sim_step(uint64_t now_us, uint64_t *next_actuator_us,
                           uint64_t *next_heartbeat_us)
 {
     if (!hil_link_is_open() && !sim_link_open())
@@ -514,19 +622,25 @@ static void task_sim_step(uint64_t now_us, uint64_t *next_imu_us, uint64_t *next
         return;
     }
     hil_link_poll_receive(sim_rx_frame);
-    if (now_us >= *next_imu_us)
-    {
-        sim_imu_tick(now_us);
-        *next_imu_us = now_us + SIM_IMU_PERIOD_US;
-    }
+    sim_imu_tick(now_us);
     if (sim_have_gps)
     {
         sim_have_gps = 0u;
         sim_publish_gnss(now_us);
     }
+    if (sim_have_baro && now_us - sim_last_baro_us >= SIM_BARO_PERIOD_US)
+    {
+        sim_have_baro = 0u;
+        sim_publish_baro(now_us);
+    }
+    if (sim_have_mag && now_us - sim_last_mag_us >= SIM_MAG_PERIOD_US)
+    {
+        sim_have_mag = 0u;
+        sim_publish_mag(now_us);
+    }
     if (now_us >= *next_actuator_us)
     {
-        sim_tx_actuator(now_us);
+        sim_tx_actuator(runtime_now_us());
         *next_actuator_us = now_us + SIM_ACTUATOR_PERIOD_US;
     }
     if (now_us >= *next_heartbeat_us)
@@ -542,12 +656,15 @@ static uint8_t task_sim_stack[4096] __attribute__((aligned(8)));
 static void task_sim_entry(void *parameter)
 {
     rt_tick_t last = rt_tick_get();
-    uint64_t next_imu_us = 0u;
     uint64_t next_actuator_us = 0u;
     uint64_t next_heartbeat_us = 0u;
     ClockInstant clock;
 
     (void)parameter;
+    sim_have_sensor = sim_have_baro = sim_have_mag = sim_have_gps = 0u;
+    sim_reset_received = false;
+    sim_sequence_imu = sim_sequence_baro = sim_sequence_mag = sim_sequence_gnss = 0u;
+    sim_last_baro_us = sim_last_mag_us = 0u;
     memset(&sim_context, 0, sizeof(sim_context));
     if (!clock_read(&clock))
     {
@@ -560,7 +677,7 @@ static void task_sim_entry(void *parameter)
         /* Marked before any blocking read: a stalled wire must not stop the
          * supervisor heartbeat check from seeing a live task. */
         runtime_data_mark_heartbeat(RUNTIME_OWNER_SIM, now_us);
-        task_sim_step(now_us, &next_imu_us, &next_actuator_us, &next_heartbeat_us);
+        task_sim_step(now_us, &next_actuator_us, &next_heartbeat_us);
         rt_thread_delay_until(&last, rt_tick_from_millisecond(TASK_SIM_PERIOD_MS));
     }
 

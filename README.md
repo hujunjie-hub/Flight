@@ -175,7 +175,7 @@ scons -Q -j8
 
 `build_support/rtt_package_lock.json` 固定 RT-Thread 5.3.0 所需的 CMSIS-Core、STM32H7 HAL 和 STM32H7 CMSIS 源码提交，并记录 STM32H723 startup 汇编文件的本地 EABI 属性补丁。Kconfig 中的 `latest` 是 Env 包索引的选择名。SCons 构建前核对 Git SHA、origin 和允许的补丁差异。HAL-SDK 源码按 RT-Thread Env 的共享 `libraries/` 布局安装，`packages/` 中保留生成的 SCons bridge。ARM 构建核对链接对象与最终 ELF 的枚举约定。公共契约枚举显式固定为 32 位，其布局由 `python tests/abi/abi_report.py` 验证。
 
-Host CI 运行 Runtime 生命周期故障矩阵、NMPC/ADRC/FMS 反馈回归和 M7 Guard。当前配置未启用板载 UTest。
+Host CI 运行 Runtime 生命周期故障矩阵、NMPC/ADRC/FMS 反馈回归、M7 Guard、传感器时序和 MAVLink HIL 输入回归。当前配置未启用板载 UTest。
 
 ### 5.2 当前配置
 
@@ -195,11 +195,11 @@ RT-Thread idle 线程执行。测试前必须拆除螺旋桨。
 |---|---|---|
 | Runtime / Task Manager / Startup 与 Shutdown 故障矩阵 | PASS | [Runtime CI](https://github.com/hujunjie-hub/Flight/actions/runs/46287148014) |
 | M7 Guard Host + ASan/UBSan | PASS | [M7 CI](https://github.com/hujunjie-hub/Flight/actions/runs/46287147921) |
-| 完整 SCons / Cortex-M7 固件链接 | LINKED | 本地生成 ELF、map 和 bin。CubeCLT 最终 ELF 枚举属性校验仍未通过 |
+| 完整 SCons / Cortex-M7 固件链接 | PASS | Cortex-M7 目标 ELF 与实际装载对象的 ARM EABI 检查通过 |
 | NMPC、ADRC、M6 控制 Port 及 FMS 反馈 | PASS（Host） | `sh tests/control/run_host_tests.sh` |
 | M3 数值回归及完整 SIL | PARTIAL | 已运行上游锁定数据集和 23,999 个历元的双引擎对照。整机 SIL/HIL 待验 |
 | H723 实机资源 | PARTIAL | 四路真实传感器、组合导航、FMS/制导、NMPC、ADRC/PID、M7 抑制输出和 NOR 并发，已采集 CPU、堆和栈水位。控制闭环、超时与剩余硬件验收见 09 |
-| 完整 HIL 与实机飞行 | NOT_RUN | 尚无完整闭环与飞行放行证据 |
+| 完整 HIL 与实机飞行 | BLOCKED | HIL 输入 Host 回归与 ARM 构建通过。USART1 双向链路和完整闭环待验，飞行放行待验 |
 
 当前飞行放行状态为 `FLIGHT_RELEASE_NOT_AUTHORIZED`。Host 测试通过不代表 ARM 完整构建、H723 硬件验收或实机飞行通过。
 

@@ -30,8 +30,17 @@ config FLIGHT_SIM_LINK
       as the PC-side serial-to-UDP bridge. The HIL serial driver takes the
       shared radio UART, while the ELRS UART remains independent. Native
       GNSS/baro/mag acquisition stops in HIL. Physical output stays inhibited
-      (output_policy_id 1): the uplink carries the M6 demand, never an M7
-      committed frame, so no motor can spin.
+      (output_policy_id 1). An explicit closed-loop dry-run build can return
+      virtual M7 commit receipts without initializing physical DShot.
+
+config FLIGHT_SIM_LINK_DEVICE
+    string "UART device for the HIL binary stream"
+    default "uart2"
+    depends on FLIGHT_SIM_LINK
+    help
+      Select uart1 for a carrier with USART1 wired to ST-Link VCP. Route
+      RT_CONSOLE_DEVICE_NAME to another device in that HIL image so the
+      console and FinSH do not open the binary port.
 
 config FLIGHT_M3_NATIVE_FULL_RATE
     bool "Fuse native H723 aiding sources at their configured rates"

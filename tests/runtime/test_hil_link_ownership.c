@@ -57,7 +57,7 @@ size_t mavlink_hil_build_heartbeat(uint8_t sequence, uint8_t *out, size_t capaci
     return 0u;
 }
 
-static void ignore_frame(const mavlink_hil_frame_t *frame) { (void)frame; }
+static bool ignore_frame(const mavlink_hil_frame_t *frame) { (void)frame; return true; }
 
 int main(void)
 {

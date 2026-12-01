@@ -1,6 +1,6 @@
 #!/bin/sh
 # Host tests for the sensor layer: ADIS16505 payload codec, calibration
-# service, BMP585 capture-tick bracketing and M3 replay checkpoint boundary.
+# service, capture-tick bracketing, replay boundaries and MAVLink HIL ingress.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
@@ -8,6 +8,15 @@ CC=${CC:-cc}
 CXX=${CXX:-c++}
 OUT="$ROOT/build/validation/sensors"
 mkdir -p "$OUT"
+: > "$OUT/test.log"
+
+run_test()
+{
+    local_status=0
+    "$OUT/$1" > "$OUT/$1.log" 2>&1 || local_status=$?
+    tee -a "$OUT/test.log" < "$OUT/$1.log"
+    return "$local_status"
+}
 
 CFLAGS="-std=c11 -Wall -Wextra -Werror"
 CXXFLAGS="-std=c++14 -Wall -Wextra -Werror"
@@ -51,14 +60,26 @@ $CXX $CXXFLAGS -DFLIGHT_M3_FULL_RATE_AIDING \
     "$INS"/trimmed_core/src/*.cpp \
     -lm -o "$OUT/test_replay_checkpoint_boundary"
 
-"$OUT/test_adis16505_codec" | tee "$OUT/test.log"
-"$OUT/test_calibration_service" | tee -a "$OUT/test.log"
-"$OUT/test_bmp585_timing" | tee -a "$OUT/test.log"
-"$OUT/test_replay_checkpoint_boundary" | tee -a "$OUT/test.log"
+run_test test_adis16505_codec
+run_test test_calibration_service
+run_test test_bmp585_timing
+run_test test_replay_checkpoint_boundary
 
 # shellcheck disable=SC2086
 $CC $CFLAGS -I"$ROOT/middleware/sensor" \
     "$ROOT/middleware/sensor/source_health/sensor_integrity.c" \
     "$ROOT/tests/sensors/test_sensor_integrity_cadence.c" \
     -o "$OUT/test_sensor_integrity_cadence"
-"$OUT/test_sensor_integrity_cadence" | tee -a "$OUT/test.log"
+run_test test_sensor_integrity_cadence
+
+# shellcheck disable=SC2086
+$CC $CFLAGS -ffunction-sections -fdata-sections \
+    -I"$ROOT/middleware/sensor" -I"$ROOT/middleware/contracts" \
+    -I"$ROOT/middleware/protocol" -I"$ROOT/middleware/communication" -I"$ROOT/sensor_device" \
+    "$ROOT/tests/sensors/test_hil_ingress.c" \
+    "$ROOT/middleware/communication/sim/hil_link.c" \
+    "$ROOT/middleware/protocol/mavlink/mavlink_hil.c" \
+    "$ROOT/middleware/protocol/mavlink/mavlink_frame.c" \
+    "$ROOT/middleware/sensor/sample_normalization/sensor_sample.c" \
+    -Wl,--gc-sections -lm -o "$OUT/test_hil_ingress"
+run_test test_hil_ingress

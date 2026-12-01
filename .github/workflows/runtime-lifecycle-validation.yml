@@ -24,16 +24,5 @@ jobs:
         run: sh tests/runtime/run_task_manager_tests.sh
       - name: Exercise NMPC, ADRC and FMS feedback
         run: sh tests/control/run_host_tests.sh
-      - name: Check BMP585 timing fallback and contract validation
-        run: |
-          cc -std=c99 -Wall -Wextra -Werror -I middleware/contracts tests/sensors/test_bmp585_timing.c -lm -o /tmp/flight-bmp585-timing
-          /tmp/flight-bmp585-timing
-      - name: Check observation replay boundary
-        run: |
-          ins=middleware/model/ins/kf_gins
-          c++ -std=c++14 -O2 -Wall -Wextra -Werror -DFLIGHT_M3_FULL_RATE_AIDING \
-            -I "$ins" -I "$ins/trimmed_core/include" -I middleware/contracts \
-            tests/sensors/test_replay_checkpoint_boundary.cpp "$ins/observation_replay/ins_replay.cpp" \
-            "$ins/observation_replay/ins_observation.cpp" "$ins"/trimmed_core/src/*.cpp \
-            -o /tmp/flight-replay-boundary
-          /tmp/flight-replay-boundary
+      - name: Exercise sensors, observation replay and MAVLink HIL ingress
+        run: EXTRA_CFLAGS=-O2 sh tests/sensors/run_host_tests.sh
