@@ -26,7 +26,7 @@
  *   488..511 0xFF
  *
  * CRC32C uses the reflected polynomial 0x82F63B78 with init/xorout 0xFFFFFFFF
- * (spec/08 §12).
+ * (spec 08 §3).
  */
 enum {
     CAL_JOURNAL_SLOT_COUNT = 2,

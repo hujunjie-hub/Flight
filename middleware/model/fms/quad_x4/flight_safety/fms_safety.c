@@ -2,7 +2,7 @@
  * M4-04 HomeManager, M4-05 GeofenceManager, M4-06 PreArmManager and
  * M4-07 LandDetector.
  *
- * LandDetector follows 06 §7.1: the Host/SIL fixture (explicit ground-contact
+ * LandDetector follows 06 §2: the Host/SIL fixture (explicit ground-contact
  * evidence + 2 s stable dwell) is the only source of LANDED here; the real
  * airframe has no verified contact sensor, so without the product extension
  * the state stays UNKNOWN and Disarm/AUTO_LAND completion never becomes true.

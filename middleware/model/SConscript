@@ -1,6 +1,7 @@
 """Select one implementation per firmware model interface."""
 import os
 from building import *
+from build_support.flight_options import navigation_compile_flags
 
 cwd = GetCurrentDir()
 paths = [os.path.join(cwd, folder) for folder in ('../contracts', 'ins', 'fms', 'control')]
@@ -33,22 +34,13 @@ models = [
 ]
 
 group = []
+estimator_flags = ' -DFLIGHT_NAV_DTCM' + navigation_compile_flags(GetDepend, os.environ)['estimator']
 for name, dependency, sources, includes in models:
-    placement = ' -DFLIGHT_NAV_DTCM' if name == 'Navigation' else ''
-    # TEMPORARY H723 bring-up time probe (see kf_gins_ins.cpp); opt-in only so
-    # normal and CI builds never include the diagnostic.
-    probe = (' -DFLIGHT_M3_COST_PROBE'
-             if name == 'Navigation' and os.environ.get('FLIGHT_M3_COST_PROBE') else '')
-    if name == 'Navigation':
-        if os.environ.get('FLIGHT_M3_BENCH_ALL_AIDING') == '1':
-            placement += ' -DFLIGHT_M3_BENCH_ALL_AIDING'
-        elif (os.environ.get('FLIGHT_M3_FULL_RATE_AIDING') == '1' or
-                (GetDepend('FLIGHT_M3_NATIVE_FULL_RATE') and not GetDepend('FLIGHT_SIM_LINK'))):
-            placement += ' -DFLIGHT_M3_FULL_RATE_AIDING'
     group.extend(DefineGroup(name, sources, depend=[dependency], CPPPATH=paths,
         LOCAL_CPPPATH=[os.path.join(cwd, folder) for folder in includes],
         LOCAL_CFLAGS=' -std=c99',
-        LOCAL_CXXFLAGS=' -std=c++14 -fno-exceptions -fno-rtti -fno-threadsafe-statics' + placement + probe,
+        LOCAL_CXXFLAGS=' -std=c++14 -fno-exceptions -fno-rtti -fno-threadsafe-statics' +
+        (estimator_flags if name == 'Navigation' else ''),
         LIBS=['m']))
 
 if GetDepend('FMS_ENABLE') or GetDepend('GUIDANCE_ENABLE'):

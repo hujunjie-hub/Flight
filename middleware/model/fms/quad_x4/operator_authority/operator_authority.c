@@ -3,7 +3,7 @@
  *
  * Authority is only granted by an explicit, authenticated edge with fresh RC;
  * stick centring, link recovery and mode-switch changes never grant or release
- * authority by themselves (00 §5.2/§5.3, 06 §7.3).
+ * authority by themselves (06 §2).
  */
 #include <string.h>
 #include "flight_state_machine/fms_internal.h"
@@ -65,7 +65,7 @@ static uint8_t fms_mode_legal(const FmsEngine *e, uint8_t mode, uint8_t internal
     return (uint8_t)(mode == FLIGHT_MODE_NONE);
   }
   if (mode == FLIGHT_MODE_NONE) {
-    return 0u; /* ARMED requires a non-NONE mode (00 §5.2) */
+    return 0u; /* ARMED requires a non-NONE mode (06 §2) */
   }
   if (mode == FLIGHT_MODE_AUTO_MISSION &&
       e->mission.state != MISSION_STATE_RUNNING &&

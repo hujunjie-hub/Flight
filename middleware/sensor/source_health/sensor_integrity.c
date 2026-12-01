@@ -1,5 +1,5 @@
 /*
- * Sensor Integrity Manager implementation (spec 05 §8, spec 09 REQ-FDIR-*).
+ * Sensor Integrity Manager implementation (spec 05 §8).
  *
  * Plain C11, no RTOS or HAL dependency, no heap.
  */

@@ -8,8 +8,6 @@
  */
 #include "runtime_internal.h"
 
-#include <string.h>
-
 /* Telemetry may miss a publication under contention. An optional snapshot
  * must not hold the RC and radio owner indefinitely. */
 static int lock_snapshot(void)
@@ -170,28 +168,44 @@ Status runtime_get_control(ControlCapability *capability, ControlHealth *health,
     return STATUS_OK;
 }
 
-void runtime_data_controller_input(const ControlBundle *bundle, ControllerInput *input,
-                                  uint64_t now)
+/* Called under the data lock. The control owners refresh live navigation and
+ * actuator state separately, so copy only the plan fields used by M6. */
+void runtime_data_copy_control_plan(ControlBundle *out, const ControlBundle *plan)
 {
-    if (!input) {
+    out->guidance.reference = plan->guidance.reference;
+    out->guidance.pilot_control_reference = plan->guidance.pilot_control_reference;
+    out->guidance.guidance_status = plan->guidance.guidance_status;
+    out->directive = plan->directive;
+    out->envelope = plan->envelope;
+    out->authority = plan->authority;
+    out->permit = plan->permit;
+    out->model = plan->model;
+}
+
+void runtime_data_controller_input(const ControlBundle *bundle, ControllerInput *input,
+                                   uint64_t now)
+{
+    if (!input)
+        return;
+    if (!bundle)
+    {
+        *input = (ControllerInput){0};
         return;
     }
-    memset(input, 0, sizeof(*input));
-    if (!bundle) {
-        return;
-    }
-    input->navigation = &bundle->nav;
-    input->reference = &bundle->guidance.reference;
-    input->pilot_control_reference = &bundle->guidance.pilot_control_reference;
-    input->guidance_status = &bundle->guidance.guidance_status;
-    input->directive = &bundle->directive;
-    input->safety_envelope = &bundle->envelope;
-    input->authority_status = &bundle->authority;
-    input->actuation_permit = &bundle->permit;
-    input->actuator_status = &bundle->actuator;
-    input->actuator_capability = &bundle->actuator_cap;
-    input->actuator_commit_receipt = &bundle->receipt;
-    input->control_model_view = &bundle->model;
-    input->control_time_us = bundle->nav.header.timestamp_sample_us;
-    input->evaluation_time_us = now;
+    *input = (ControllerInput){
+        .navigation = &bundle->nav,
+        .reference = &bundle->guidance.reference,
+        .pilot_control_reference = &bundle->guidance.pilot_control_reference,
+        .guidance_status = &bundle->guidance.guidance_status,
+        .directive = &bundle->directive,
+        .safety_envelope = &bundle->envelope,
+        .authority_status = &bundle->authority,
+        .actuation_permit = &bundle->permit,
+        .actuator_status = &bundle->actuator,
+        .actuator_capability = &bundle->actuator_cap,
+        .actuator_commit_receipt = &bundle->receipt,
+        .control_model_view = &bundle->model,
+        .control_time_us = bundle->nav.header.timestamp_sample_us,
+        .evaluation_time_us = now,
+    };
 }

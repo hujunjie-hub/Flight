@@ -31,7 +31,7 @@ constexpr std::size_t covarianceUpperDiagonalIndex(std::size_t row) {
 }
 
 /*
- * 2304-byte checkpoint on the delta_x = 0 boundary (spec 05 §5.2, spec 07 §6).
+ * 2304-byte checkpoint on the delta_x = 0 boundary (spec 05 §5.2, spec 07 §4).
  *
  * Layout: 32 B header + 7 doubles of the previous compensated IMU increment
  * (the coning/sculling "previous value") + 23 doubles of nominal state
@@ -90,7 +90,7 @@ static_assert(sizeof(QuadCheckpoint) == kQuadCheckpointBytes,
 /*
  * Interval-start state subset used by buildPhi()/propagateCovariance(). Only
  * these fields are read, so the accumulator does not need a full QuadNominal
- * (keeps QuadCore inside the 14 KiB active arena of spec 07 §6.4).
+ * (keeps QuadCore inside the 14 KiB active arena of spec 07 §4).
  */
 struct CovarianceIntervalStart {
     Vec3 pos; /* geodetic LLH at the interval start */
@@ -217,7 +217,7 @@ private:
          * P H^T (22x3) and H P (3x22) are 66 doubles each and are never live at
          * the same time inside applyUpdate(): P H^T is consumed into ks before
          * H P is formed, and the buffer is reused for K*S afterwards. Sharing
-         * the storage keeps the core within the 14 KiB arena (spec 07 §6.4)
+         * the storage keeps the core within the 14 KiB arena (spec 07 §4)
          * without any dynamic allocation.
          */
         union GainBuffer {
@@ -267,7 +267,7 @@ private:
 };
 
 /*
- * Fixed-memory budget (spec 07 §6.4): one QuadCore (nominal state + P + the
+ * Fixed-memory budget (spec 07 §4): one QuadCore (nominal state + P + the
  * numeric scratch workspace) must fit the 14,104 B per-instance core budget of
  * the M3 active/shadow estimator arenas. The ARM compile check in
  * tests/navigation/run_host_tests.ps1 compiles this header for Cortex-M7, so
@@ -275,7 +275,7 @@ private:
  */
 constexpr std::size_t kQuadCoreBudgetBytes = 14104u;
 static_assert(sizeof(QuadCore) <= kQuadCoreBudgetBytes,
-              "QuadCore exceeds the spec 07 §6.4 M3 core arena budget");
+              "QuadCore exceeds the spec 07 §4 M3 core arena budget");
 
 } // namespace kfg
 

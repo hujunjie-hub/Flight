@@ -47,9 +47,7 @@ static void task_mpc_step(uint32_t *last_plan_revision)
         if (ready)
         {
             *last_plan_revision = runtime_data.plan_revision;
-            worker_bundle = runtime_data.bundle;
-            /* The planning bundle owns policy and reference. The timestamped
-             * plant state and actuator views are refreshed by faster owners. */
+            runtime_data_copy_control_plan(&worker_bundle, &runtime_data.bundle);
             worker_bundle.nav = runtime_data.nav;
             worker_bundle.actuator = runtime_data.actuator;
             worker_bundle.actuator_cap = runtime_data.actuator_cap;
@@ -103,13 +101,13 @@ static uint8_t task_mpc_stack[3072] __attribute__((aligned(8)));
 static void task_mpc_entry(void *parameter)
 {
     uint32_t last_plan_revision = 0u;
+    const rt_tick_t period = rt_tick_from_millisecond(TASK_MPC_PERIOD_MS);
     pending_feedback.job_sequence = 0u;
     runtime_set_mpc_replay_window(0u);
     mpc_note_worker(runtime_now_us(), 2);
     (void)parameter;
     while (runtime_running()) {
-        (void)rt_sem_take(&runtime_data.mpc_event,
-                          rt_tick_from_millisecond(TASK_MPC_PERIOD_MS));
+        (void)rt_sem_take(&runtime_data.mpc_event, period);
         if (runtime_running())
             task_mpc_step(&last_plan_revision);
     }

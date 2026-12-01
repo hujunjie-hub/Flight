@@ -11,7 +11,7 @@
 
 #include "ports/port_api.h"    /* common base -> product contract -> messages -> Ports */
 #include "messages/message_ids.h" /* MSG_* registry values */
-/* ArmState (06 §7.1). */
+/* ArmState (06 §2). */
 enum {
   ARM_STATE_DISARMED = 0,
   ARM_STATE_ARMING = 1,
@@ -25,7 +25,7 @@ enum {
 #define FMS_PERMIT_REVOKE_REASON_COMMAND_DISARM 20u
 #define FMS_DECISION_REASON_FIRST_REFERENCE_GROUND_DISARM 6u
 
-/* FlightMode (06 §7.1; NONE only while disarmed). */
+/* FlightMode (06 §2; NONE only while disarmed). */
 enum {
   FLIGHT_MODE_NONE = 0,
   FLIGHT_MODE_MANUAL_RATE = 1,
@@ -46,7 +46,7 @@ enum {
   AUTHORITY_GCS_SUPERVISED = 3
 };
 
-/* FailsafeLevel (06 §7.1). */
+/* FailsafeLevel (06 §2). */
 enum {
   FAILSAFE_NORMAL = 0,
   FAILSAFE_DEGRADED = 1,
@@ -54,7 +54,7 @@ enum {
   FAILSAFE_TERMINAL = 3
 };
 
-/* MissionState (06 §7.1). */
+/* MissionState (06 §2). */
 enum {
   MISSION_STATE_IDLE = 0,
   MISSION_STATE_LOADED = 1,

@@ -5,7 +5,7 @@
  * commit 8291a93e49de513fe9d21f819500d39082ded611, GPL-3.0).
  * See ../../MODIFICATIONS.md for the controlled modifications.
  *
- * Design constraints (spec 05 §5.4 / §6.2, spec 07 §6):
+ * Design constraints (spec 05 §5.4 / §6.2, spec 07 §4):
  *   - compile-time fixed dimensions, no dynamic resize;
  *   - no heap, no exceptions, no RTTI, no iostream;
  *   - double precision internal baseline;

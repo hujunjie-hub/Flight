@@ -1,31 +1,8 @@
-# 传感器采集时间基准、GNSS丢失降级与KF-GINS导航适配设计（V1.9.1）
+# 传感器时间基准与组合导航
 
-> **跨文件边界：** 本文件唯一维护M2/M3测量时刻语义、GNSS/PPS时钟映射和KF-GINS_QUAD内部算法；公共字段见02，驱动/Time Service实现见03，M5/M6/M7算法见04，M1/M4策略见06，资源数值见07，Profile/参数见08，验收状态见09。
+M2 在 `middleware/sensor`，M3 在 `middleware/model/ins`。ADIS16505-2 由 TIM2_CH4 捕获 DRDY 后启动 SPI DMA；M2 应用标定、安装旋转和内部延迟补偿。BMP585 与 BMM350 关联各自 DRDY；读取完成时刻用于诊断延迟。UM982 的 PPS 由 TIM2_CH3 捕获，RECTIMEA 建立外部时间映射，BESTNAVA 提供位置和速度。
 
-> **硬件基线：** UM982 GNSS是主要且必装的器件，UART4/DMA/PPS固定接入。本文所说的无GNSS运行仅指有效观测在启动获星前或运动中暂不可用，不表示可以不安装或裁剪GNSS。
-
-> **规范性：** 本文件是传感器采集时间、GNSS/PPS时间语义、M2/M3导航数据链及QUAD_X4首版KF-GINS适配设计的唯一详细来源。KF-GINS内部实现细节、观测模型、初始化、延迟融合和资源约束以本文件为准；公共接口仍以02号ICD为准。
-
-
-## 项目落位与官方资料入口
-
-M2 语义在 `middleware/sensor/`，M3 调度/状态发布在 `middleware/model/ins/`，项目 KF-GINS Port/适配在 `middleware/model/ins/kf_gins/`，Sensor Integrity 在 `middleware/sensor/`。KF-GINS 的上游锁和修改记录位于其实现目录；器件原厂 SensorAPI 内联进 `sensor_device/` 对应驱动文件。板级共享 HAL/RT-Thread 代码复用 `libraries/HAL_Drivers/` 和 `rt-thread/`；当前 main 不存在根 `packages/`。采集不重新生成 SPI/I2C/UART/Timer/DMA 驱动。目录/构建唯一见03 §0，以下路径均相对 Flight 根。
-
-### 当前实现落位
-
-- KF-GINS 上游锁、修改清单、裁剪核心、QUAD_X4 adapter 和数据集工具位于 `middleware/model/ins/kf_gins/`；来源锁仅证明上游来源，不代表数值回归或目标板验收通过。
-- `sensor_imu.c`、`sensor_gnss.c`、`sensor_baro_mag.c` 通过 RT-Thread 原生设备接口读取样本；ADIS DMA descriptor 是驱动内部对象，不是公共 ICD 类型。
-- 当前 H723 配置使用 30 ms Baro/Mag 辅助观测最小间隔和 800 µs/5 ms M3 replay 默认预算；台架 `FLIGHT_M3_BENCH_ALL_AIDING` 不属于生产默认。
-- 具体线程拆分见本文件 §8 和 07 §2.1.1；WCET、时间误差、融合准入和数据完整性以 09 当前验证台账为准。
-
-| 设备/输入 | 本地官方资料或用例 | 后续接入边界 |
-|---|---|---|
-| 硬件清单 | [`doc/Flight.xlsx`](../doc/Flight.xlsx) | 与现有 `.ioc`、初始化、驱动配置和07核对，不改写工作簿 |
-| ADIS16505 | [数据手册](../doc/ADIS16505/adis16505.pdf)、[no-OS 器件逻辑](../doc/ADIS16505/no-OS/drivers/imu/adis1650x.c)、[官方用例](../doc/ADIS16505/no-OS/projects/eval-adis1650x/) | 按实际型号核对寄存器/Burst/时序；实际驱动为 `sensor_device/imu/adis16505.c`，传输回调适配现有 SPI，DRDY/TIM2/DMA 资源归板级驱动 |
-| BMM350 | [数据手册](../doc/BMM350/BMM350.pdf) | 原厂 SensorAPI 已内联进 `sensor_device/mag/bmm350.c`（保留 `LICENSE`）；复用现有 I2C 设备链路，寄存器事务归驱动，单位/安装旋转归M2 |
-| BMP585 | [数据手册](../doc/BMP585/bst-bmp585-ds003.pdf) | 原厂 SensorAPI 已内联进 `sensor_device/barometer/bmp585.c`（保留 `LICENSE`）；按实际配置接入已有总线，采样时序/补偿与标定边界分清；不重新生成总线驱动 |
-
-`doc/` 保持资料/用例属性，不直接编译 no-OS 全工程或运行其中 STM32/CubeMX 生成脚本。当前 UM982 等未列本地官方资料的设备应显式补齐来源，不把其他型号资料当作等价依据。
+本地 TIM2 单调时间独立于 GNSS。外部时间映射、PVT 有效性和定位质量分别判断。GNSS 暂失时保留本地计时与惯导，M4 按导航能力决定模式。[时间服务](../sensor_device/time_base/README.md) · [09 实测状态](09_需求验证实施与发布管理.md)
 
 ## KF-GINS_QUAD 导航估计器（规范性）
 
@@ -49,21 +26,9 @@ QUAD_X4首版M3导航估计器采用**KF-GINS为算法基础的工程化适配�
 6. 光流、测距、VIO/外部里程计等保留02号ICD的扩展入口，但不列入当前Flight.xlsx首版已安装传感器，也不在当前Profile中假设存在。
 7. 上游KF-GINS目前要求外部提供完整初始导航状态/初始协方差，不提供本项目需要的自动静态对准流程；QUAD_X4必须实现自己的Alignment/Initialization层，完成后再调用KF-GINS核心初始化。
 
-#### 1.2.1 上游源码能力边界与禁止原样移植项
+#### 1.2.1 上游与项目扩展
 
-本节按官方`gi_engine.h`、`gi_engine.cpp`当前公开实现核对；固定commit导入后仍需重新执行源码审查：
-
-| 上游实现事实 | QUAD_X4适配决议 |
-|---|---|
-| `RANK=21`、`NOISERANK=18`；StateID为P/V/PHI/BG/BA/SG/SA，NoiseID为VRW/ARW/BGSTD/BASTD/SGSTD/SASTD | 保留原21维状态顺序和18维噪声顺序；扩展项只追加为state[21]/noise[18] |
-| `GIEngine`初始化要求外部传入完整`initstate`和`initstate_std` | 项目自建Alignment/Initialization，输出完整初值和协方差后再初始化算法核心 |
-| 上游`newImuProcess()`使用单个GNSS数据槽，并在IMU处理路径中判断更新时刻 | 项目使用有界异步观测队列、sample-time排序、epoch门控和独立shadow replay；不复用单槽GNSS缓存模型 |
-| 上游`gnssUpdate()`只执行GNSS位置更新，包含天线位置杆臂 | 项目新增GNSS速度更新，并单独推导天线速度杆臂和NED旋转项；不宣称上游已实现 |
-| 上游`imuInterpolate()`按时间比例线性拆分角增量/速度增量，并明确备注变采样间隔不严格满足INSMech假设 | 不把线性拆分视为严格等价；区间内观测必须使用验证过的变dt/子样处理，否则拒绝或按明确时间误差降级 |
-| 上游使用Eigen动态矩阵、`temp.inverse()`；`checkCov()`只检查负对角并通过`std::exit()`终止；含控制台输出 | H723改为固定矩阵、SPD求解、有限值/对称/正定检查、状态回滚和EstimatorHealth错误上报；不得在实时任务退出进程或打印控制台 |
-| 上游EKFUpdate采用Joseph型协方差更新 | 保留Joseph更新思想，并补充数值稳定检查；不将上游动态分配和显式求逆实现带入固件 |
-
-上述差异是本项目适配范围，不得通过改写README或仅更换类名宣称已经具备GNSS速度、Baro、Mag、自动对准、异步队列或飞控实时性。
+源提交和本地修改见 [KF-GINS 实现目录](../middleware/model/ins/kf_gins/)。项目增加静态对准、NED 速度观测、气压偏置、磁航向和固定容量异步回放。实时实现使用固定矩阵及 SPD 求解，失败回滚并发布健康证据。
 
 #### 1.3 算法与工程边界
 
@@ -251,32 +216,21 @@ M3与M6之间的时序契约：
 
 #### 5.1 主传播与观测解耦
 
-IMU传播由1kHz有效IMU样本驱动，绝不等待GNSS、气压计或磁力计。GNSS接收机输出约10Hz；BMP585/BMM350传感器ODR约100Hz，均按`timestamp_sample_us`作为异步候选测量排序。当前 H723 非 bench-all-aiding 配置对 Baro/Mag 施加30ms最小准入间隔（每源最多约33.3Hz），MAG aiding 默认关闭；ODR不等于实际融合率。DMA完成时间、解析完成时间和任务到达时间只用于测量处理延迟，不用于替代测量历元。
+有效 IMU 以约 1 kHz 推进。辅助观测按测量时刻排序。接收、DMA 完成和解析时刻用于延迟诊断。BMM350 完成校准且通过质量门控后参与航向融合。
 
-#### 5.2 固定滞后历史与观测日志
+#### 5.2 固定历史与观测日志
 
-首版保留256个IMU delta槽（32B/槽），24个checkpoint（2304B/个，每8ms一次）；首末checkpoint保证约184ms跨度，而不是把24个时刻误算为24个间隔。最大入队观测age=20ms；184ms是回放与压力测试物理窗口，不能放宽接纳age。额外保存64个320B ObservationJournalRecord；全部历史/日志/索引静态预算88KiB，唯一分项见07。每个进入数值门控的观测（包括前次门控拒绝的观测）都进入日志，缺少日志的区间不得重放。
-
-日志记录固定measurement_id=(boot_id,source_id,source_sequence,measurement_kind)、sample time、原始标准SensorMeasurement、policy_epoch/noise_profile/calibration/mapping版本、原处理结果及journal_sequence。320B槽由264B标准测量加不超过56B元数据组成；实际sizeof检查，禁止另存一份无预算的待处理payload。日志按(sample_time,source_id,source_sequence,measurement_kind)确定性排序；重复ID只处理一次。到达队列和已处理索引均引用同一日志槽，payload不复制成第二份。
-
-Checkpoint只在feedback/reset完成、δx=0的边界保存名义状态与完整22维P上三角，不另存22维误差向量；保存、必要的双子样前值/IMU历史索引、boot/time/state/origin、fusion_revision和journal_cursor。位置/速度/姿态、噪声策略、杆臂和延迟模型必须可复现。日志槽只有在所有有效checkpoint和活动replay都不再引用时才可回收；满时拒绝新的辅助观测并降级能力，不覆盖IMU或仍被引用的日志。
+当前 H723 启用原生全速率辅助观测，气压和磁场保持采集频率，GNSS 使用 PPS 映射后的观测历元。紧凑配置才对原生 Baro/Mag 使用 30 ms 最小间隔；标准串口 HIL 保留模拟器的来源节奏。容量和预算见 [07](07_实时调度与板级硬件资源设计.md)。
 
 #### 5.3 延迟观测处理和提交协议
 
-1. 校验age≤20ms、sample time/epoch/frame/方差/源策略及连续IMU历史。未验证的非均匀IMU区间拆分拒绝，不伪造当前时刻观测。
-2. 选择不晚于该观测且处于当前fusion_revision有效链的checkpoint。建立shadow，记录base_fusion_revision、base_checkpoint_id、journal_high_watermark、base_imu_sequence及所有适用epoch。
-3. 从checkpoint至目标IMU边界合并IMU区间与**全部日志观测**，按固定时间顺序重新传播、重新门控并融合；前次拒绝的观测也重新门控，不能只插入新观测后丢掉此前Baro/Mag/GNSS修正。同一观测在候选链上最多应用一次。历史policy/noise版本用于复现；不把新policy追溯应用到旧观测。
-4. replay期间新观测进入同一有界日志；目标区间内新日志必须纳入候选或使候选失效重建。P4处理第N个IMU前提交已到上一已完成边界N-1、journal闭合且base_fusion_revision匹配的候选，然后用正常预算传播N；不要求P9追到尚未发布的N，也不让P4额外补一段追赶。另一个候选先提交、Origin/Time/Calibration/策略语义变化时旧候选拒绝。
-5. 提交后fusion_revision递增，但正常观测修正不递增state_epoch。所有覆盖修正起点以后、由旧revision产生的checkpoint用generation下界O(1)失效；新checkpoint由P4后续每8ms重建。不能从未包含本次修正的旧checkpoint启动下一次replay。尚未重建足够历史时，拒绝需要无效checkpoint的新job并报告HISTORY_REBUILDING。
-6. 状态/P和checkpoint引用通过固定arena指针/版本交换提交，临界区仅交换小型元数据；不得在关中断临界区复制22×22矩阵或整个历史。失败原子性保留，P9不直接写活动状态。
+1. 校验消息来源、时刻、校准、映射版本与使用策略。队列满、超龄、无有效检查点或跨度超限时分别计数。
+2. 由检查点启动影子回放。观测纳入有界日志，以已传播的 IMU 边界为目标。导航任务在同一所有者内分段推进；任务规划或 NMPC 保留窗口可推迟非紧急回放。
+3. 回放期间到达的新观测进入同一日志。若观测顺序跨过当前游标，回放重新选择基点，避免漏用观测。
+4. 候选抵达最后完成的 IMU 边界后，复核时钟、导航原点、融合版本和日志闭合，通过后才覆盖活动解。
+5. 全速率回放提交时替换路径中已覆盖的检查点，并使受修正影响的旧检查点失效。
 
-replay采用07定义的16%预算server和事前接纳：每5ms最多800µs、每个不可分数值工作单元≤60µs，job墙钟deadline=60ms。它不再无条件承诺“任何输入2×实时/20ms追赶”；接纳前按剩余server供给、checkpoint起点、日志数量和实测WCET上界证明可追到当前IMU。参考设计成本：每IMU重传播≤30µs，Baro/Mag每条≤60µs，GNSS P/V每条合计≤200µs，恢复/提交元数据≤100µs；这些均为目标预算，尚未板测。Profile在目标RTA/WCET未证明或持续拒绝导致能力不新鲜时，不得宣称位置自动模式可用。
-
-数值预算反例/接纳依据：在20ms入队age、最旧checkpoint额外8ms、60ms job窗口内，回放跨度≤88ms；按IMU最小间隔950µs最多93步，Baro/Mag最小间隔9ms各最多10条，GNSS最小间隔90ms最多1条，成本≤93×30+20×60+200+100=4290µs。扣一个5ms供给抖动窗口后，11×800=8800µs设计供给相对4290µs估算成本有4510µs算术余量（尚非RTA供给证明）。真实arrival jitter、超限ODR、额外源、RTA干扰或更慢内核必须重新接纳/CR，不能套用此参考算式。逾期/日志满/无法追赶拒绝本观测并更新NavigationCapability/EstimatorHealth，不破坏活动惯导传播。
-
-首版区间内观测采用最近IMU端点量测时间量化，偏差≤550us；按该偏差及已验证运动上界向R加入时间误差。无保守运动界或加误差后不满足门控则拒绝；不在线拆分双子样，不修改原始Header.sample time。
-
-NIS置信水平固定99%，χ²门限dof1=6.6348966、3=11.3448667、6=16.8118938；Baro/Mag各1，GNSS位置/速度分开各3。更新使用SPD求解、不显式求逆，失败不提交；checkpoint只在δx=0时保存。
+入口拒绝、创新拒绝、到期丢弃和换代注销分别统计。对齐数据、隔离源影子检验与已融合数据也分别判定。
 
 #### 5.4 数值稳定性
 
@@ -325,14 +279,14 @@ middleware/model/ins/
 | IMU接纳 | 校验序号/时间/质量，构造有界IMU增量并写入历史 | `kfg::ImuIncrementBuilder::push()`、`ins::InsHistory::pushImu()`（经 `estimator_push_imu()`） | M3 IMU主路径；固定容量、无heap |
 | 传播 | 对一个连续IMU区间执行机械编排和协方差预测 | `kfg::QuadCore::propagate()`（经 `estimator_update()`） | 1kHz主传播任务；不得等待异步观测 |
 | 观测入队 | 时间映射校验、排序、去重并入有界观测队列 | `ins::acceptGnssSample()` 等、`ins::InsHistory::acceptObservation()`（经 `estimator_push_measurement()`） | 异步观测入口；队列满必须拒绝并计数 |
-| 回放分片 | 在独立shadow workspace执行延迟观测回放 | `ins::ReplayEngine` + `estimator_update()` + `ins_set_replay_budget()` | P9分片任务；不得持有主状态长锁 |
+| 回放分片 | 在影子工作区执行延迟观测回放 | `ins::ReplayEngine`、`ins_update_with_replay_deferred()` 和 `ins_set_replay_budget()` | 由 `sensor` 任务分段推进，不持有运行时数据长锁 |
 | 提交回放候选 | 在IMU边界核对epoch/序号后提交回放候选 | `ins::ReplayCandidate` 提交守卫 | 由主状态唯一Owner执行；过期候选拒绝 |
 | 发布快照 | 发布双缓冲NavigationSnapshot/Capability/Health | `estimator_get_snapshot()`、`estimator_get_capability()`、`estimator_get_health()` | 只读快照；消费者不得访问内部状态/P |
 | 重置Origin | 重置本地Origin/Home气压基准并管理state_epoch | `estimator_reset()`、`ins_take_reset_event()`、`ins_get_pending_origin()` | 仅受控状态转换调用；发布StateResetEvent |
 
 观测模型入口为 `kfg::QuadCore::updateGnssPosition()`、`updateGnssVelocity()`、`updateBaro()`、`updateHeading()`；checkpoint 为 `saveCheckpoint()`/`restoreCheckpoint()`。这些符号属插件私有，不进入公共头。
 
-**单写者规则：** 活动导航名义状态和协方差只允许`M3InsPredictTask`写入。Delayed Fusion任务只读活动状态的checkpoint，并在独立shadow workspace中计算`ReplayCandidate`，不能直接覆盖活动PVA/P。候选携带boot/time/source-mapping/origin/state、base_imu_sequence、base_fusion_revision和journal水位。P4仅在IMU边界、观测日志闭合、revision/epoch仍匹配且候选到上一已完成边界N-1时、正常传播N之前提交；未追上则继续接纳判断或拒绝。快照通过03双槽pin协议发布，禁止跨模块长锁和读到半更新状态。
+**单写者规则。** `sensor` 任务独占活动导航状态和协方差。影子回放从检查点构造候选，提交条件见 5.3 节。发布后由 Runtime 在短锁内复制导航快照。
 
 **失败原子性：** 初始化失败、IMU时间断裂、矩阵分解失败、观测更新失败或回放失败，均不得把部分写入的状态发布为有效导航快照。所有候选更新先在工作副本完成，检查有限值、协方差对称性/分解状态和epoch，再原子提交；失败时保留最后有效状态并递增对应诊断计数。
 
@@ -398,7 +352,7 @@ GNSS恢复不得自动清除FMS failsafe、自动恢复旧任务或改变Authori
 
 ### 9. 首版实时与内存预算约束
 
-- IMU主传播目标1kHz；GNSS接收机输出目标约10Hz；BMP585/BMM350传感器ODR目标100Hz。当前非 bench-all-aiding 配置的 Baro/Mag 融合准入间隔为30ms，即每源最多约33.3Hz，且 H723 默认关闭 MAG aiding。
+- 采集和融合节奏见第 5.2 节，硬件资源见 07。
 - M3主传播独立于异步观测任务；滤波观测和replay不得持有跨模块长锁；同一数值内核成本和资源接纳必须满足07。传感器 ODR、任务 poll 周期和估计器实际融合率必须分别报告，不得把100Hz ODR写成100Hz融合。
 - 22×22 double协方差单矩阵约3.8KiB；矩阵/分解/临时workspace全部静态分配，M3活动与shadow固定工作区合计目标上限30KiB（DTCM独立active/shadow arena各15,360B=14,104B workspace+1,256B per-instance固定开销，禁止并发复用同一scratch，最终按linker map核验）。
 - 固定滞后历史按07号预算：256×32B IMU增量8KiB、24×2304B checkpoint 54KiB、64×320B观测日志20KiB、索引/版本/对齐6KiB，合计88KiB AXI SRAM。IMU delta slot采用6个float增量（24B）+dt_us（4B）+sequence（4B）；ring保存base_sample_time_us并由dt_us累积重建每个采样时刻。若真实结构sizeof超出预算，必须调整07号唯一内存表，不得静默超配。

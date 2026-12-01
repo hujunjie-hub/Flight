@@ -115,10 +115,11 @@ static uint8_t task_actuator_stack[2048] __attribute__((aligned(8)));
 static void task_actuator_entry(void *parameter)
 {
     rt_tick_t last = rt_tick_get();
+    const rt_tick_t period = rt_tick_from_millisecond(TASK_ACTUATOR_PERIOD_MS);
     (void)parameter;
     while (runtime_running()) {
         task_actuator_step();
-        rt_thread_delay_until(&last, rt_tick_from_millisecond(TASK_ACTUATOR_PERIOD_MS));
+        rt_thread_delay_until(&last, period);
     }
 }
 

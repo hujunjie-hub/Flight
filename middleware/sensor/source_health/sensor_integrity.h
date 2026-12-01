@@ -1,8 +1,7 @@
 /*
  * Sensor Integrity Manager (FDIR) - source-level isolation and recovery.
  *
- * Owner: Agent B.  Authority: spec 05 §8, spec 03 §5 and spec 09 REQ-FDIR-001
- * .. REQ-FDIR-005.
+ * Spec 05 §8 defines the source health and recovery policy.
  *
  * Contract:
  *   - This module owns the per-source health state, the source use policy and

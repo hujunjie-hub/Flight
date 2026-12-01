@@ -784,7 +784,7 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
     ++m3_cursor_probe[4];
 #endif
     if(target<time_) return kfg::kErrTimeDiscontinuity;
-    /* Spec 05 §5.3 step 4: observations that arrive while the replay is in
+    /* Spec 05 §5.3 step 3: observations that arrive while the replay is in
      * flight must be merged into the candidate, not silently dropped. The
      * active cursor therefore absorbs new journal records whose quantized IMU
      * endpoint is still in the future; an observation whose epoch has already

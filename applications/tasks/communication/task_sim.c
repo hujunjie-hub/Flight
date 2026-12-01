@@ -710,6 +710,7 @@ static uint8_t task_sim_stack[4096] __attribute__((aligned(8)));
 static void task_sim_entry(void *parameter)
 {
     rt_tick_t last = rt_tick_get();
+    const rt_tick_t period = rt_tick_from_millisecond(TASK_SIM_PERIOD_MS);
     uint64_t next_actuator_us = 0u;
     uint64_t next_heartbeat_us = 0u;
     ClockInstant clock;
@@ -731,7 +732,7 @@ static void task_sim_entry(void *parameter)
          * supervisor heartbeat check from seeing a live task. */
         runtime_data_mark_heartbeat(RUNTIME_OWNER_SIM, now_us);
         task_sim_step(now_us, &next_actuator_us, &next_heartbeat_us);
-        rt_thread_delay_until(&last, rt_tick_from_millisecond(TASK_SIM_PERIOD_MS));
+        rt_thread_delay_until(&last, period);
     }
 
     /* The HIL task owns the UART and external-source selection. Release both

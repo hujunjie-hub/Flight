@@ -1,15 +1,10 @@
-/* I/O polling tasks for telemetry and native GNSS.
- * Only drains transport and semantic queues; no control decision is made. */
+/* Periodic service for the RC and ground-station transports. */
 #include <rtthread.h>
 #include "task_comm.h"
 #include "task_config.h"
 #include "runtime_internal.h"
 #include "sample_acquisition/sensor_input.h"
 #include "telemetry_link/telemetry_link.h"
-#if !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
-#include "bmp585.h"
-#include "bmm350.h"
-#endif
 
 #ifdef FLIGHT_M3_COST_PROBE
 /* Loop starts, completed stages, most recent stage, maximum start gap. */
@@ -61,6 +56,7 @@ static uint8_t task_communication_stack[3584] __attribute__((aligned(8)));
 static void task_communication_entry(void *parameter)
 {
     rt_tick_t last = rt_tick_get();
+    const rt_tick_t period = rt_tick_from_millisecond(TASK_COMMUNICATION_PERIOD_MS);
 #ifdef FLIGHT_M3_COST_PROBE
     rt_tick_t previous_start = last;
 #endif
@@ -75,7 +71,7 @@ static void task_communication_entry(void *parameter)
         record_communication_stage(0);
 #endif
         task_communication_step();
-        rt_thread_delay_until(&last, rt_tick_from_millisecond(TASK_COMMUNICATION_PERIOD_MS));
+        rt_thread_delay_until(&last, period);
     }
 }
 
@@ -86,55 +82,3 @@ const TaskDescriptor task_communication = {
     sizeof(task_communication_stack),
     TASK_COMMUNICATION_PRIORITY,
 };
-
-#if !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
-#define SLOW_SENSOR_POLL_MS 2u
-
-static void task_gnss_entry(void *parameter)
-{
-    rt_tick_t release = rt_tick_get();
-    const rt_tick_t period = rt_tick_from_millisecond(TASK_GNSS_PERIOD_MS);
-    (void)parameter;
-    while (runtime_running()) {
-        sensor_gnss_poll(runtime_now_us(), runtime_submit_measurement);
-        rt_thread_delay_until(&release, period);
-    }
-}
-
-static void task_barometer_entry(void *parameter)
-{
-    (void)parameter;
-    while (runtime_running()) {
-        sensor_baro_poll(runtime_now_us(), runtime_submit_measurement);
-        bmp585_wait_data_ready(rt_tick_from_millisecond(SLOW_SENSOR_POLL_MS));
-    }
-}
-
-static void task_magnetometer_entry(void *parameter)
-{
-    (void)parameter;
-    while (runtime_running()) {
-        sensor_mag_poll(runtime_now_us(), runtime_submit_measurement);
-        bmm350_wait_data_ready(rt_tick_from_millisecond(SLOW_SENSOR_POLL_MS));
-    }
-}
-
-static uint8_t barometer_stack[1536] __attribute__((aligned(8)));
-static uint8_t magnetometer_stack[2048] __attribute__((aligned(8)));
-static uint8_t task_gnss_stack[3072] __attribute__((aligned(8)));
-
-const TaskDescriptor task_gnss = {
-    "gnss", task_gnss_entry, task_gnss_stack,
-    sizeof(task_gnss_stack), TASK_GNSS_PRIORITY,
-};
-
-const TaskDescriptor task_barometer = {
-    "baro_poll", task_barometer_entry, barometer_stack,
-    sizeof(barometer_stack), TASK_SLOW_SENSOR_PRIORITY,
-};
-
-const TaskDescriptor task_magnetometer = {
-    "mag_poll", task_magnetometer_entry, magnetometer_stack,
-    sizeof(magnetometer_stack), TASK_SLOW_SENSOR_PRIORITY,
-};
-#endif

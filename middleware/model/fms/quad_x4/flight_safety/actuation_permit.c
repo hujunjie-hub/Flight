@@ -2,7 +2,7 @@
  * M4-08 FailsafePermitManager (permit half): ActuationPermit issuance,
  * renewal, revocation watermark and the READY -> Permit -> ACTIVE handshake.
  *
- * Handshake rule (02 §9, 00 §4.6): a READY candidate reference plus a matching
+ * Handshake rule (02 §9): a READY candidate reference plus a matching
  * Feasibility is enough for M4 to sign the CONTROL_ACTIVE permit; M4 never
  * waits for the later ACTIVE confirmation. Renewal with unchanged semantics
  * keeps permit_epoch; new/revoked/scope/policy/reference binding changes bump

@@ -20,4 +20,7 @@ $CC $CFLAGS \
     "$ROOT/tests/actuation/test_actuator_guard.c" \
     -lm -o "$OUT/test_actuator_guard"
 
-"$OUT/test_actuator_guard" | tee "$OUT/test.log"
+status=0
+"$OUT/test_actuator_guard" > "$OUT/test.log" 2>&1 || status=$?
+cat "$OUT/test.log"
+exit "$status"

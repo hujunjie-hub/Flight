@@ -37,24 +37,17 @@ static uint64_t last_calibration_tick_us;
 volatile int32_t flight_bench_sensor_probe[8];
 volatile uint32_t flight_bench_control_status[12];
 #endif
-/* HIL frames already carry the simulator's source cadence. The native
- * compact profile admits one Baro/Mag sample per 30 ms. */
+/* HIL and native full-rate builds preserve the source cadence. The compact
+ * profile admits one barometer or magnetometer sample per source per 30 ms. */
 #if defined(FLIGHT_SIM_LINK) || defined(FLIGHT_M3_BENCH_ALL_AIDING) || defined(FLIGHT_M3_FULL_RATE_AIDING)
 #define AIDING_MIN_INTERVAL_US 0u
 #else
 #define AIDING_MIN_INTERVAL_US 30000u
 #endif
-/* Replay budget is a token bucket over a 5 ms accounting period.
- * Production defaults to 800 us; the bench all-aiding profile defaults to
- * 3600 us. Overrides must remain within the 5 ms period and be justified by
- * measured replay cost and target scheduling evidence. */
+/* Replay uses a 5 ms accounting period. Full-rate aiding has a larger
+ * budget for the deeper history and mapped GNSS latency. */
 #ifndef FLIGHT_M3_REPLAY_BUDGET_US
 #if defined(FLIGHT_M3_BENCH_ALL_AIDING) || defined(FLIGHT_M3_FULL_RATE_AIDING)
-/* Bench four-source profile: full-rate BARO+MAG+GNSS admission plus mapped
- * GNSS observations whose replay base is ~130-200 ms behind the live state.
- * 3600 us / 5 ms (72% token-bucket ceiling, burst-capped) keeps every admitted
- * batch inside the extended bench job window; measured usage stays far below
- * the ceiling. Production remains 800 us / 5 ms. */
 #define FLIGHT_M3_REPLAY_BUDGET_US 3600u
 #else
 #define FLIGHT_M3_REPLAY_BUDGET_US 800u
@@ -438,10 +431,7 @@ static void task_sensor_step(void) {
         if(runtime_data.bundle_ready && fast_bundle_revision != runtime_data.bundle_revision) {
           /* Preserve the just-propagated state when copying the slower
            * decision/reference bundle; never extrapolate M3 at M6. */
-          fast_bundle.guidance=runtime_data.bundle.guidance;
-          fast_bundle.directive=runtime_data.bundle.directive; fast_bundle.envelope=runtime_data.bundle.envelope;
-          fast_bundle.authority=runtime_data.bundle.authority; fast_bundle.permit=runtime_data.bundle.permit;
-          fast_bundle.model=runtime_data.bundle.model;
+          runtime_data_copy_control_plan(&fast_bundle, &runtime_data.bundle);
           fast_bundle_revision=runtime_data.bundle_revision;
         }
         fast_bundle.actuator=runtime_data.actuator; fast_bundle.actuator_cap=runtime_data.actuator_cap;
@@ -505,10 +495,10 @@ static uint8_t task_sensor_stack[7168] __attribute__((aligned(8)));
 
 static void task_sensor_entry(void *parameter)
 {
+    const rt_tick_t period = rt_tick_from_millisecond(TASK_SENSOR_PERIOD_MS);
     (void)parameter;
     while (runtime_running()) {
-        (void)rt_sem_take(&runtime_data.imu_event,
-                          rt_tick_from_millisecond(TASK_SENSOR_PERIOD_MS));
+        (void)rt_sem_take(&runtime_data.imu_event, period);
         task_sensor_step();
     }
 }

@@ -1,6 +1,7 @@
 """Build the middleware services and the model layer."""
 import os
 from building import *
+from build_support.flight_options import navigation_compile_flags
 import rtconfig
 
 cwd = GetCurrentDir()
@@ -38,24 +39,15 @@ modules = [
 ]
 
 group = []
+navigation_flags = navigation_compile_flags(GetDepend, os.environ)
+sensor_flags = {
+    'SensorAcquisition': navigation_flags['acquisition'],
+    'SensorIntegrity': navigation_flags['integrity'],
+}
 for name, dependency, directory, filenames in modules:
     sources = [os.path.join(directory, filename) for filename in filenames]
-    # TEMPORARY H723 bring-up time probe (see sensor_imu.c); opt-in only.
-    probe = (' -DFLIGHT_M3_COST_PROBE'
-             if name in ('SensorAcquisition', 'SensorIntegrity')
-             and os.environ.get('FLIGHT_M3_COST_PROBE') else '')
-    if name == 'SensorAcquisition' and (os.environ.get('FLIGHT_MAG_AIDING_UNCALIBRATED')
-            or os.environ.get('FLIGHT_M3_BENCH_ALL_AIDING') == '1'):
-        probe += ' -DFLIGHT_MAG_AIDING_UNCALIBRATED'
-    if name == 'SensorAcquisition' and os.environ.get('FLIGHT_M3_BENCH_ALL_AIDING') == '1':
-        # Bench-only receive-time fallback for a slow sensor whose DRDY edge
-        # could not be attributed (BMP585/BMM350 at full rate). Production
-        # keeps refusing such samples; the bench profile admits them with a
-        # declared bounded estimate so no valid conversion is dropped before
-        # M3. The application/model groups already receive this define.
-        probe += ' -DFLIGHT_M3_BENCH_ALL_AIDING'
     group.extend(DefineGroup(name, sources, depend=[dependency], CPPPATH=paths,
-        LOCAL_CFLAGS=' -std=c99' + probe,
+        LOCAL_CFLAGS=' -std=c99' + sensor_flags.get(name, ''),
         LIBS=['m']))
 
 group.extend(SConscript('model/SConscript'))

@@ -1,8 +1,8 @@
 /*
  * M3 INS history, observation journal and shadow replay.
  *
- * Owner: Agent B.  Authority: spec 05 §5.2/§5.3 (fixed-lag history, journal,
- * checkpoint and P4 atomic commit) and spec 07 §6.4 (memory).
+ * Spec 05 §5.2/§5.3 defines history, journal and checkpoint commit.
+ * Spec 07 §4 defines the memory budget.
  *
  * Design boundaries:
  *   - The active filter state is written by the prediction path only.  This
@@ -14,9 +14,8 @@
  *   - A replayed observation is applied at most once, in deterministic
  *     (sample_time, source_id, source_sequence, kind) order.
  *
- * Memory (spec 07 §6.4, reduced by CR M3-MEM-01): 128 x 32 B IMU slots,
- * 12 x 2304 B checkpoints,
- * 32 x 320 B journal slots. The rings are static members: no heap.
+ * The rings are statically allocated. Their slot counts follow the selected
+ * aiding profile below.
  */
 
 #ifndef INS_REPLAY_HPP
@@ -30,15 +29,11 @@
 namespace ins {
 
 #if defined(FLIGHT_M3_BENCH_ALL_AIDING) || defined(FLIGHT_M3_FULL_RATE_AIDING)
-/* The four full-rate streams use the larger fixed history during measurement.
- * The default target keeps the reduced arena. */
+/* Native H723 full-rate aiding and the bench override use the larger history. */
 constexpr std::uint32_t kImuSlots = 256u;
 constexpr std::uint32_t kCheckpointSlots = 24u;
-/* Bench four-source profile: 200 observation records/s over a 240 ms replay
- * horizon plus deferred/pending records can approach the old 64-slot ring and
- * produce a transient kJournalFull push reject (H723 2026-11-29: 2 rejects in
- * 300 s). 128 slots (41 KB, bench RAM still inside the 320 KB region) gives
- * ~640 ms of journal headroom; production keeps 32 slots. */
+/* At roughly 220 records/s, a 240 ms replay span retains about 53 records.
+ * Reserve additional slots for observations submitted while a job is pending. */
 constexpr std::uint32_t kJournalSlots = 128u;
 #else
 constexpr std::uint32_t kImuSlots = 128u;
@@ -50,7 +45,7 @@ constexpr std::uint64_t kMaxObservationAgeUs = 20000u;
 constexpr std::uint64_t kCheckpointIntervalUs = 8000u;
 
 /* Fixed 32-byte IMU slot: six float increments + dt_us + sequence.  The sample
- * time is reconstructed from the ring base time (spec 07 §6.4). */
+ * time is reconstructed from the ring base time (spec 07 §4). */
 struct ImuSlot {
     float dtheta[3];
     float dvel[3];

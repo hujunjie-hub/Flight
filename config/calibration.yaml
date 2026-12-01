@@ -4,14 +4,10 @@
 # tuning values, but they are not part of ProductControllerConfig.  The sensor
 # calibration service applies them to the IMU / magnetometer / RC pipeline.
 #
-# Defaults describe "no correction" (zero bias, unit scale).  A value becomes
-# meaningful only after the corresponding QGC calibration page completed and
-# set the matching CAL_*_OK flag.  Values are session-only; a reboot restores
-# the defaults and runs the bench with the compiled identity calibration.
-#
-# The magnetometer is currently diagnostic-only (MAG_AIDING is disabled on the
-# flight image).  Its calibration is still stored so the heading can be checked
-# on the bench and enabling aiding later does not require a new parameter set.
+# Defaults describe zero bias and unit scale. The calibration service sets
+# the matching CAL_*_OK flags. Inhibited native firmware can save a board-bound
+# calibration to NOR and restore it on boot. Native magnetic aiding requires
+# valid calibration and measurement quality.
 
 schema_version: 1
 profile: QUAD_X4

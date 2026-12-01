@@ -101,6 +101,7 @@ bool runtime_nor_writes_allowed(void);
 int runtime_data_header_is_current(const ContractHeader *header, uint64_t now);
 unsigned runtime_data_take_requests(OperationRequest *out);
 bool runtime_data_take_measurement(SensorMeasurement *out);
+void runtime_data_copy_control_plan(ControlBundle *out, const ControlBundle *plan);
 void runtime_data_controller_input(const ControlBundle *bundle, ControllerInput *input,
                                   uint64_t now);
 

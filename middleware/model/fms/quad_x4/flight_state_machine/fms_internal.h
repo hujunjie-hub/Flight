@@ -5,7 +5,7 @@
  * updated by one serialized, non-blocking entry point (fms_policy_update).
  * No dynamic allocation, no recursion, no floating-point traps, fixed
  * capacity. Other modules never write these states; they only submit requests
- * or read snapshots (06 §7.1, 02 §21).
+ * or read snapshots (06 §2, 02 §21).
  */
 #ifndef FMS_INTERNAL_H
 #define FMS_INTERNAL_H

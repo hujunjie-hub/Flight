@@ -1,6 +1,7 @@
 """Build the entry point, application tasks and runtime."""
 import os
 from building import *
+from build_support.flight_options import navigation_compile_flags
 
 cwd = GetCurrentDir()
 paths = [cwd, cwd + '/runtime', cwd + '/tasks']
@@ -8,26 +9,7 @@ tasks = Glob('tasks/task_manager.c') + [
     source for source in Glob('tasks/*/*.c')
     if source.name != 'task_sim.c' and source.dir.name not in ('logger', 'flash')]
 group = []
-# TEMPORARY H723 bring-up FDIR recovery probe (env opt-in; see task_sensor.c).
-probe = " -DFLIGHT_M3_COST_PROBE" if os.environ.get("FLIGHT_M3_COST_PROBE") else ""
-budget = os.environ.get("FLIGHT_M3_REPLAY_BUDGET_US")
-if budget:
-    probe += " -DFLIGHT_M3_REPLAY_BUDGET_US=%su" % budget
-bench_all_aiding = os.environ.get("FLIGHT_M3_BENCH_ALL_AIDING") == "1"
-full_rate_requested = os.environ.get("FLIGHT_M3_FULL_RATE_AIDING") == "1"
-full_rate_aiding = full_rate_requested or (
-    GetDepend("FLIGHT_M3_NATIVE_FULL_RATE") and not bench_all_aiding and not GetDepend("FLIGHT_SIM_LINK")
-)
-if full_rate_aiding and (bench_all_aiding or os.environ.get("FLIGHT_MAG_AIDING_UNCALIBRATED")):
-    raise RuntimeError("Strict full-rate aiding cannot be combined with bench measurement overrides")
-if bench_all_aiding or os.environ.get("FLIGHT_MAG_AIDING_UNCALIBRATED"):
-    if not GetDepend(['SOC_STM32H723ZG', 'BSP_USING_FLIGHT_DRIVERS']) or GetDepend('FLIGHT_SIM_LINK'):
-        raise RuntimeError("Uncalibrated magnetic aiding requires the physical H723 bench")
-    probe += " -DFLIGHT_MAG_AIDING_UNCALIBRATED"
-if bench_all_aiding:
-    probe += " -DFLIGHT_M3_BENCH_ALL_AIDING"
-if full_rate_aiding:
-    probe += " -DFLIGHT_M3_FULL_RATE_AIDING"
+application_flags = navigation_compile_flags(GetDepend, os.environ)["application"]
 runtime_sources = [
     source for source in Glob('runtime/*.c')
     if source.name != 'runtime_target_validation.c'
@@ -51,7 +33,7 @@ if os.environ.get('FLIGHT_NMPC_LOAD_TEST') == '1':
     if not GetDepend(['SOC_STM32H723ZG', 'BSP_USING_FLIGHT_DRIVERS']) or GetDepend('FLIGHT_SIM_LINK'):
         raise RuntimeError('The NMPC load test requires an inhibited native H723 build')
     tasks += Glob('../tests/control/target_nmpc_load.c')
-    probe += ' -DFLIGHT_NMPC_LOAD_TEST'
+    application_flags += ' -DFLIGHT_NMPC_LOAD_TEST'
 # Bench closed-loop acceptance fixture (FLIGHT_BENCH_CLOSED_LOOP=1): injects
 # the synthetic operator input and enables the M4 disarmed test path. The
 # macro itself is defined globally in SConstruct; this only adds the source.
@@ -61,7 +43,7 @@ group.extend(DefineGroup('Applications', ['main.c'], depend=[''], CPPPATH=paths,
     LOCAL_CFLAGS=' -std=c99' + runtime_validation_flags))
 group.extend(DefineGroup('FlightApplication', tasks + runtime_sources,
     depend=['FLIGHT_RUNTIME_ENABLE'], CPPPATH=paths + runtime_validation_paths,
-    LOCAL_CFLAGS=' -std=c99' + probe + runtime_validation_flags))
+    LOCAL_CFLAGS=' -std=c99' + application_flags + runtime_validation_flags))
 group.extend(DefineGroup('FlightSimulation', ['tasks/communication/task_sim.c'],
     depend=['FLIGHT_SIM_LINK'], CPPPATH=paths, LOCAL_CFLAGS=' -std=c99'))
 group.extend(DefineGroup('FlightLogger', Glob('tasks/logger/*.c'),

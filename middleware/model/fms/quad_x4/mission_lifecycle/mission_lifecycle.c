@@ -1,6 +1,6 @@
 /*
  * M4-01 MissionManager: unique owner of mission storage, current item,
- * execution token, MissionState and MissionStatus (02 §8/§21, 06 §7.1).
+ * execution token, MissionState and MissionStatus (02 §8/§21, 06 §2).
  *
  * CR-V191-C01: MISSION_START/PAUSE/RESUME/ABORT/CLEAR carry the current
  * mission_epoch in ProductOperationPayload (valid bit 8). The epoch is
