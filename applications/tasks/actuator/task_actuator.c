@@ -49,7 +49,7 @@ static void task_actuator_step(void)
     {
         if (runtime_data.bundle_ready)
         {
-            ground_stop = runtime_data.bundle.ground_stop_certificate;
+            ground_stop = runtime_data.ground_stop_certificate;
             have_ground_stop =
                 ground_stop.header.message_type == MSG_GROUND_STOP_CERTIFICATE &&
                 ground_stop.certificate_expires_at_us > now_us;
@@ -57,7 +57,7 @@ static void task_actuator_step(void)
         if (runtime_data.have_demand)
         {
             demand = runtime_data.demand;
-            permit = runtime_data.bundle.permit;
+            permit = runtime_data.control_plan.permit;
             runtime_data.have_demand = 0u;
             have_demand = 1;
         }

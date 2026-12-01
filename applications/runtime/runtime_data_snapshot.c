@@ -168,20 +168,6 @@ Status runtime_get_control(ControlCapability *capability, ControlHealth *health,
     return STATUS_OK;
 }
 
-/* Called under the data lock. The control owners refresh live navigation and
- * actuator state separately, so copy only the plan fields used by M6. */
-void runtime_data_copy_control_plan(ControlBundle *out, const ControlBundle *plan)
-{
-    out->guidance.reference = plan->guidance.reference;
-    out->guidance.pilot_control_reference = plan->guidance.pilot_control_reference;
-    out->guidance.guidance_status = plan->guidance.guidance_status;
-    out->directive = plan->directive;
-    out->envelope = plan->envelope;
-    out->authority = plan->authority;
-    out->permit = plan->permit;
-    out->model = plan->model;
-}
-
 void runtime_data_controller_input(const ControlBundle *bundle, ControllerInput *input,
                                    uint64_t now)
 {
@@ -194,17 +180,17 @@ void runtime_data_controller_input(const ControlBundle *bundle, ControllerInput 
     }
     *input = (ControllerInput){
         .navigation = &bundle->nav,
-        .reference = &bundle->guidance.reference,
-        .pilot_control_reference = &bundle->guidance.pilot_control_reference,
-        .guidance_status = &bundle->guidance.guidance_status,
-        .directive = &bundle->directive,
-        .safety_envelope = &bundle->envelope,
-        .authority_status = &bundle->authority,
-        .actuation_permit = &bundle->permit,
+        .reference = &bundle->plan.reference,
+        .pilot_control_reference = &bundle->plan.pilot_control_reference,
+        .guidance_status = &bundle->plan.guidance_status,
+        .directive = &bundle->plan.directive,
+        .safety_envelope = &bundle->plan.envelope,
+        .authority_status = &bundle->plan.authority,
+        .actuation_permit = &bundle->plan.permit,
         .actuator_status = &bundle->actuator,
         .actuator_capability = &bundle->actuator_cap,
         .actuator_commit_receipt = &bundle->receipt,
-        .control_model_view = &bundle->model,
+        .control_model_view = &bundle->plan.model,
         .control_time_us = bundle->nav.header.timestamp_sample_us,
         .evaluation_time_us = now,
     };

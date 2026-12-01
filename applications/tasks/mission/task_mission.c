@@ -7,7 +7,12 @@
 #include <math.h>
 #include <string.h>
 
-static ControlBundle plan_bundle;
+static NavigationSnapshot planning_nav;
+static ActuatorStatus planning_actuator;
+static ActuatorCapability planning_actuator_cap;
+static GuidanceOutput guidance_output;
+static ControlModelView control_model;
+static GroundStopCertificate ground_stop_certificate;
 static FmsOutputView fms_output;
 static volatile rt_tick_t planning_release_tick;
 static volatile bool planning_reservation_enabled;
@@ -40,7 +45,7 @@ static void publish_permit_before_guidance(const ActuationPermit *permit,
   if (!runtime_data_lock(RT_WAITING_FOREVER))
     return;
   if (runtime_data.bundle_ready) {
-    ActuationPermit *current = &runtime_data.bundle.permit;
+    ActuationPermit *current = &runtime_data.control_plan.permit;
     if (!guard_accepted || permit->permit_flags != PERMIT_SCOPE_CONTROL_ACTIVE) {
       /* Withdraw the prior demand authority as soon as M4 or M7 does. */
       memset(current, 0, sizeof(*current));
@@ -67,34 +72,33 @@ static void publish_permit_before_guidance(const ActuationPermit *permit,
   runtime_data_unlock();
 }
 
-static Status task_mission_update_ground_stop_certificate(const FmsOutputView *output,
-                                                    uint64_t now, int output_current)
+#ifndef FLIGHT_BENCH_CLOSED_LOOP
+static void update_ground_stop_certificate(const FmsOutputView *output, uint64_t now,
+                                           bool output_current)
 {
   GroundStopCertificate certificate;
-  Status status = STATUS_NOT_READY;
 
   if (output_current) {
-    status = output ? fms_build_ground_stop_certificate(output, now, &certificate)
-                    : STATUS_INVALID_ARGUMENT;
-    if (status == STATUS_OK) {
-      plan_bundle.ground_stop_certificate = certificate;
+    if (fms_build_ground_stop_certificate(output, now, &certificate) == STATUS_OK) {
+      ground_stop_certificate = certificate;
     } else {
       /* A current FMS decision that is not ground-disarm eligible supersedes
        * the cached decision immediately. Never let an old LANDED certificate
        * survive a newer IN_AIR/ARMED/otherwise-ineligible output. */
-      memset(&plan_bundle.ground_stop_certificate, 0,
-             sizeof(plan_bundle.ground_stop_certificate));
+      memset(&ground_stop_certificate, 0,
+             sizeof(ground_stop_certificate));
     }
-  } else if (plan_bundle.ground_stop_certificate.certificate_expires_at_us <= now) {
+  } else if (ground_stop_certificate.certificate_expires_at_us <= now) {
     /* If the FMS owner has no current output, retain only within the original
      * certificate lease; the M7 guard still validates the certificate header. */
-    memset(&plan_bundle.ground_stop_certificate, 0,
-           sizeof(plan_bundle.ground_stop_certificate));
+    memset(&ground_stop_certificate, 0,
+           sizeof(ground_stop_certificate));
   }
-  return status;
 }
+#endif
 
-static void task_mission_step(void) {
+/* Returns whether the current FMS decision reserved the next planning slice. */
+static bool task_mission_step(void) {
   /* Large port aggregates live in static storage (spec 07 arena rule), not on
    * the 4 KiB mission stack: the bench closed-loop output had reached 92.5%
    * of the product stack before this change. */
@@ -127,24 +131,24 @@ static void task_mission_step(void) {
   now=runtime_now_us();
   runtime_data_mark_heartbeat(RUNTIME_OWNER_MISSION,now);
   memset(&input,0,sizeof(input));
-  if (!runtime_data_lock(RT_WAITING_FOREVER)) return;
-  plan_bundle.nav = runtime_data.nav;
+  if (!runtime_data_lock(RT_WAITING_FOREVER)) return planning_reservation_enabled;
+  planning_nav = runtime_data.nav;
   nav_cap = runtime_data.nav_cap;
-  plan_bundle.actuator=runtime_data.actuator; plan_bundle.actuator_cap=runtime_data.actuator_cap;
-  plan_bundle.receipt=runtime_data.receipt; control=runtime_data.control_cap;
+  planning_actuator=runtime_data.actuator; planning_actuator_cap=runtime_data.actuator_cap;
+  control = runtime_data.control_cap;
   nmpc_feedback = runtime_data.nmpc_feedback;
   origin=runtime_data.origin_candidate; next_origin=runtime_data.next_origin_id;
   count=runtime_data_take_requests(requests);
   op=runtime_data.operator_input; have_op=runtime_data.have_operator;
   input.mission_candidate = runtime_data_claim_mission();
   runtime_data_unlock();
-  input.navigation = &plan_bundle.nav;
+  input.navigation = &planning_nav;
   input.navigation_capability = &nav_cap;
-  input.actuator_status=&plan_bundle.actuator; input.actuator_capability=&plan_bundle.actuator_cap;
+  input.actuator_status=&planning_actuator; input.actuator_capability=&planning_actuator_cap;
   /* FMS consumes the previous guidance result before M5 refreshes it. */
   input.control_capability = &control;
-  input.guidance_status = &plan_bundle.guidance.guidance_status;
-  input.guidance_feasibility = &plan_bundle.guidance.feasibility;
+  input.guidance_status = &guidance_output.guidance_status;
+  input.guidance_feasibility = &guidance_output.feasibility;
   input.pending_requests=requests; input.pending_request_count=(uint16_t)count;
   input.operator_input=have_op ? &op : 0;
   input.presence_mask=FMS_INPUT_HAS_NAV|FMS_INPUT_HAS_NAV_CAPABILITY|FMS_INPUT_HAS_ACTUATOR|
@@ -173,8 +177,8 @@ static void task_mission_step(void) {
   input.product_extension.header.message_type=MSG_PRODUCT_FMS_INPUT_EXTENSION;
   input.product_extension.header.source_id=SOURCE_COMPANION;
   input.product_extension.header.profile_id=PRODUCT_PROFILE_ID;
-  input.product_extension.header.boot_id=plan_bundle.nav.header.boot_id;
-  input.product_extension.header.time_epoch=plan_bundle.nav.header.time_epoch;
+  input.product_extension.header.boot_id=planning_nav.header.boot_id;
+  input.product_extension.header.time_epoch=planning_nav.header.time_epoch;
   input.product_extension.header.validity_flags=VALIDITY_PAYLOAD_VALID|VALIDITY_TIME_VALID;
   input.product_extension.header.timestamp_sample_us=now;
   input.product_extension.header.timestamp_publish_us=now;
@@ -215,11 +219,12 @@ static void task_mission_step(void) {
    * mission thread stack. Clear it before every call so a failed policy update
    * cannot leak the previous cycle's directive, permit or authority snapshot. */
   memset(&fms_output, 0, sizeof(fms_output));
-  runtime_stats.planning_status = fms_policy_update(&input, &fms_output);
+  const Status planning_status = fms_policy_update(&input, &fms_output);
+  runtime_stats.planning_status = planning_status;
   runtime_stats.planning_updates++;
   bool guard_accepted = false;
   /* Revoke/renew directly before doing any more planning work. */
-  if (runtime_stats.planning_status == STATUS_OK)
+  if (planning_status == STATUS_OK)
   {
     const Status permit_status =
         actuator_update_permit(&fms_output.actuation_permit, runtime_now_us());
@@ -250,10 +255,9 @@ static void task_mission_step(void) {
    * a ground-stop latch would only terminate the acceptance run, and no physical
    * output exists to stop. The executor path is otherwise identical. */
 #ifndef FLIGHT_BENCH_CLOSED_LOOP
-  task_mission_update_ground_stop_certificate(
-      &fms_output, runtime_now_us(), runtime_stats.planning_status == STATUS_OK);
+  update_ground_stop_certificate(&fms_output, runtime_now_us(), planning_status == STATUS_OK);
 #endif
-  if(!runtime_stats.planning_status && next_origin) {
+  if (planning_status == STATUS_OK && next_origin) {
     EstimatorResetRequest reset;
     if (!fms_authorize_origin_reset(&origin,next_origin,&reset)) {
       int reset_queued = 0;
@@ -278,29 +282,23 @@ static void task_mission_step(void) {
     }
   }
   memset(&gin,0,sizeof(gin));
-  gin.navigation = &plan_bundle.nav;
+  gin.navigation = &planning_nav;
   gin.navigation_capability = &nav_cap;
   gin.directive=&fms_output.directive; gin.safety_envelope=&fms_output.safety_envelope;
   gin.landed_state=&fms_output.landed_state; gin.authorized_operator_input=&fms_output.authorized_operator_input;
   gin.authority_status=&fms_output.authority_status; gin.authorized_mission=&fms_output.authorized_mission;
   gin.active_permit=&fms_output.actuation_permit; gin.geofences=fms_output.geofences;
-  gin.geofence_count=fms_output.geofence_count; gin.control_time_us=plan_bundle.nav.header.timestamp_sample_us;
+  gin.geofence_count=fms_output.geofence_count; gin.control_time_us=planning_nav.header.timestamp_sample_us;
   gin.evaluation_time_us=runtime_now_us();
-  if (runtime_stats.planning_status == STATUS_OK) {
-    const Status guidance_status = guidance_update(&gin, &plan_bundle.guidance);
+  if (planning_status == STATUS_OK) {
+    const Status guidance_status = guidance_update(&gin, &guidance_output);
     if (guidance_status != STATUS_OK) {
       runtime_stats.last_error = guidance_status;
-      memset(&plan_bundle.guidance, 0, sizeof(plan_bundle.guidance));
+      memset(&guidance_output, 0, sizeof(guidance_output));
     }
   } else {
-    memset(&plan_bundle.guidance, 0, sizeof(plan_bundle.guidance));
+    memset(&guidance_output, 0, sizeof(guidance_output));
   }
-  plan_bundle.directive = fms_output.directive;
-  plan_bundle.envelope=fms_output.safety_envelope; plan_bundle.authority=fms_output.authority_status;
-  if (guard_accepted)
-    plan_bundle.permit = fms_output.actuation_permit;
-  else
-    memset(&plan_bundle.permit, 0, sizeof(plan_bundle.permit));
 #ifdef FLIGHT_BENCH_CLOSED_LOOP
   flight_bench_fms_probe[0] = fms_output.state_snapshot.arm_state;
   flight_bench_fms_probe[1] = fms_output.state_snapshot.flight_mode;
@@ -309,30 +307,44 @@ static void task_mission_step(void) {
   flight_bench_fms_probe[4] = (int32_t)fms_output.actuation_permit.permit_epoch;
   flight_bench_fms_probe[5] = fms_output.directive.operation_code;
   flight_bench_fms_probe[6] = fms_output.directive.guidance_mode_code;
-  flight_bench_fms_probe[7] = plan_bundle.guidance.guidance_status.guidance_state;
-  flight_bench_fms_probe[8] = (int32_t)plan_bundle.guidance.feasibility.feasible;
+  flight_bench_fms_probe[7] = guidance_output.guidance_status.guidance_state;
+  flight_bench_fms_probe[8] = (int32_t)guidance_output.feasibility.feasible;
   flight_bench_fms_probe[9] = fms_output.state_snapshot.authority;
-  flight_bench_fms_probe[10] = (int32_t)runtime_stats.planning_status;
+  flight_bench_fms_probe[10] = (int32_t)planning_status;
   flight_bench_fms_probe[11] = (int32_t)runtime_stats.last_error;
 #endif
   {
     OperatingPoint point; memset(&point,0,sizeof(point));
-    memcpy(point.state.state,plan_bundle.nav.core.position_ned_m,3*sizeof(float));
-    memcpy(point.state.state+3,plan_bundle.nav.core.velocity_ned_mps,3*sizeof(float));
+    memcpy(point.state.state,planning_nav.core.position_ned_m,3*sizeof(float));
+    memcpy(point.state.state+3,planning_nav.core.velocity_ned_mps,3*sizeof(float));
     point.operating_speed_mps = hypotf(hypotf(point.state.state[3], point.state.state[4]),
                                        point.state.state[5]);
 #ifdef FLIGHT_HOST_SIL
     point.operating_voltage_v = 16.0f; /* Simulation supply, no battery device. */
 #endif
-    if (control_model_get_view(&point,.02f,&plan_bundle.envelope,&plan_bundle.model) != STATUS_OK)
-      memset(&plan_bundle.model,0,sizeof(plan_bundle.model));
+    if (control_model_get_view(&point,.02f,&fms_output.safety_envelope,&control_model) != STATUS_OK)
+      memset(&control_model,0,sizeof(control_model));
   }
+  const bool control_active = guard_accepted &&
+      fms_output.actuation_permit.permit_flags == PERMIT_SCOPE_CONTROL_ACTIVE;
   if (!runtime_data_lock(RT_WAITING_FOREVER))
   {
     runtime_stats.last_error = STATUS_NOT_READY;
-    return;
+    return control_active;
   }
-  runtime_data.bundle = plan_bundle;
+  ControlPlan *plan = &runtime_data.control_plan;
+  plan->reference = guidance_output.reference;
+  plan->pilot_control_reference = guidance_output.pilot_control_reference;
+  plan->guidance_status = guidance_output.guidance_status;
+  plan->directive = fms_output.directive;
+  plan->envelope = fms_output.safety_envelope;
+  plan->authority = fms_output.authority_status;
+  if (guard_accepted)
+    plan->permit = fms_output.actuation_permit;
+  else
+    memset(&plan->permit, 0, sizeof(plan->permit));
+  plan->model = control_model;
+  runtime_data.ground_stop_certificate = ground_stop_certificate;
   runtime_data.bundle_ready = 1u;
   ++runtime_data.bundle_revision;
   ++runtime_data.plan_revision;
@@ -360,6 +372,7 @@ static void task_mission_step(void) {
   if (planning_us > flight_bench_plan_timing[2])
     flight_bench_plan_timing[2] = planning_us;
 #endif
+  return control_active;
 }
 
 /* The bench closed-loop image adds the operator/link fixture and the full FMS
@@ -379,6 +392,8 @@ static void task_mission_entry(void *parameter)
     const rt_tick_t period = rt_tick_from_millisecond(TASK_MISSION_PERIOD_MS);
     rt_tick_t release = rt_tick_get() + period;
     planning_reservation_enabled = false;
+    memset(&guidance_output, 0, sizeof(guidance_output));
+    memset(&ground_stop_certificate, 0, sizeof(ground_stop_certificate));
     while (runtime_running()) {
         rt_tick_t now = rt_tick_get();
         const rt_int32_t remaining = (rt_int32_t)(release - now);
@@ -391,10 +406,9 @@ static void task_mission_entry(void *parameter)
          * A relative 20 ms wait after planning consumed the Permit margin. */
         if ((rt_int32_t)(now - release) >= 0)
             release += ((now - release) / period + 1u) * period;
-        task_mission_step();
+        const bool control_active = task_mission_step();
         planning_release_tick = release;
-        planning_reservation_enabled =
-            plan_bundle.permit.permit_flags == PERMIT_SCOPE_CONTROL_ACTIVE;
+        planning_reservation_enabled = control_active;
     }
     planning_reservation_enabled = false;
 }

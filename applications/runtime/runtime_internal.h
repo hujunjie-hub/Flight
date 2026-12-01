@@ -22,20 +22,24 @@ enum {
     RUNTIME_MEASUREMENT_CAPACITY = 8
 };
 
-/* Task snapshots are copied under the data mutex. Workspaces belong to the
- * tasks and algorithm calls run outside the mutex. */
+/* Mission publishes this plan under the data mutex. Navigation and actuator
+ * evidence come from their respective owners. */
 typedef struct {
-  NavigationSnapshot nav;
-  GuidanceOutput guidance;
+  MotionReference reference;
+  PilotControlReference pilot_control_reference;
+  GuidanceStatus guidance_status;
   VehicleDirective directive;
   SafetyEnvelope envelope;
   AuthorityStatus authority;
   ActuationPermit permit;
-  GroundStopCertificate ground_stop_certificate;
+  ControlModelView model;
+} ControlPlan;
+typedef struct {
+  ControlPlan plan;
+  NavigationSnapshot nav;
   ActuatorStatus actuator;
   ActuatorCapability actuator_cap;
   ActuatorCommitReceipt receipt;
-  ControlModelView model;
 } ControlBundle;
 typedef struct {
   struct rt_mutex mutex;
@@ -61,7 +65,8 @@ typedef struct {
   RuntimeSensorHealth sensors[RUNTIME_SENSOR_COUNT];
   RuntimeSensorMetrics metrics;
   uint64_t metrics_gnss_updated_us;
-  ControlBundle bundle;
+  ControlPlan control_plan;
+  GroundStopCertificate ground_stop_certificate;
   uint32_t bundle_revision;
   uint32_t plan_revision;
   ActuatorDemand demand;
@@ -101,7 +106,6 @@ bool runtime_nor_writes_allowed(void);
 int runtime_data_header_is_current(const ContractHeader *header, uint64_t now);
 unsigned runtime_data_take_requests(OperationRequest *out);
 bool runtime_data_take_measurement(SensorMeasurement *out);
-void runtime_data_copy_control_plan(ControlBundle *out, const ControlBundle *plan);
 void runtime_data_controller_input(const ControlBundle *bundle, ControllerInput *input,
                                   uint64_t now);
 

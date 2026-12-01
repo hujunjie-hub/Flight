@@ -41,7 +41,6 @@ constexpr std::uint32_t kCheckpointSlots = 12u;
 constexpr std::uint32_t kJournalSlots = 32u;
 #endif
 constexpr std::uint32_t kJournalSlotBytes = 320u;
-constexpr std::uint64_t kMaxObservationAgeUs = 20000u;
 constexpr std::uint64_t kCheckpointIntervalUs = 8000u;
 
 /* Fixed 32-byte IMU slot: six float increments + dt_us + sequence.  The sample
@@ -165,18 +164,11 @@ public:
                         std::uint32_t origin_id, std::uint32_t state_epoch,
                         std::uint64_t sample_time_us, std::uint32_t imu_sequence);
 
-    /* Journal insertion with validation and de-duplication.  A rejected
-     * observation is not stored: this is the arrival-side gate (age, epoch,
-     * payload validity).  'now_us' is the arrival time used only for age.
-     * 'max_age_us' is the producer-declared event TTL for this source: an
-     * EXTERNAL_MAPPED observation (GNSS) reaches the FCU after the receiver
-     * Output Delay, so its intrinsic event age already exceeds the 20 ms
-     * native-sample budget. The TTL is per source (spec 05 section 11 /
-     * CR-GNSS-TIME-01), never a second private 20 ms gate for every source. */
+    /* Check age, mapping epoch, duplicate identity and capacity on insert.
+     * The estimator supplies the observation age limit for each source. */
     AcceptStatus acceptObservation(const ObservationRecord &observation, std::uint64_t arrival_us,
-                                   std::uint32_t current_policy_epoch,
                                    std::uint32_t current_mapping_epoch,
-                                   std::uint32_t max_age_us = kMaxObservationAgeUs);
+                                   std::uint32_t max_age_us);
 
     std::uint32_t imuCount() const { return imu_count_; }
     std::uint32_t checkpointCount() const { return checkpoint_count_; }
@@ -222,7 +214,7 @@ private:
     static constexpr std::uint32_t kImuTimeStride = 16u;
     static_assert(kImuSlots % kImuTimeStride == 0u, "IMU time index must fit the ring");
     void advanceCheckpoint();
-    bool hasObservation(const ObservationId &id, std::uint64_t sample_time_us) const;
+    bool hasObservation(const ObservationId &id) const;
 
     ImuSlot imu_[kImuSlots];
     /* Keep one absolute epoch per physical block. Other times are reconstructed

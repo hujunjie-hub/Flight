@@ -56,7 +56,6 @@ $CXX $CXXFLAGS -DFLIGHT_M3_FULL_RATE_AIDING \
     -I"$INS" -I"$INS/trimmed_core/include" -I"$ROOT/middleware/contracts" \
     "$ROOT/tests/sensors/test_replay_checkpoint_boundary.cpp" \
     "$INS/observation_replay/ins_replay.cpp" \
-    "$INS/observation_replay/ins_observation.cpp" \
     "$INS"/trimmed_core/src/*.cpp \
     -lm -o "$OUT/test_replay_checkpoint_boundary"
 

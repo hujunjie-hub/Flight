@@ -4,6 +4,7 @@
 
 #include "task_config.h"
 #include "runtime_internal.h"
+#include "messages/message_ids.h"
 
 RuntimeData runtime_data;
 RuntimeStats runtime_stats;
@@ -17,6 +18,8 @@ static unsigned event_calls;
 static unsigned watchdog_calls;
 static unsigned frame_boundary_calls;
 static unsigned apply_calls;
+static uint32_t applied_permit;
+static uint32_t accepted_certificate;
 static unsigned poll_calls;
 static unsigned capability_calls;
 static unsigned receipt_calls;
@@ -51,12 +54,18 @@ Status actuator_device_inhibit_checked(void) { ++inhibit_calls; return STATUS_OK
 void actuator_device_inhibit(void) { ++inhibit_calls; }
 Status actuator_guard_ground_stop(const GroundStopCertificate *certificate, uint64_t now_us)
 {
-    (void)certificate; (void)now_us; return STATUS_OK;
+    (void)now_us;
+    accepted_certificate = certificate->placeholder;
+    return STATUS_OK;
 }
 Status actuator_apply(const ActuatorDemand *demand, const ActuationPermit *permit,
                       ActuatorStatus *status)
 {
-    (void)demand; (void)permit; (void)status; ++apply_calls; return STATUS_OK;
+    (void)demand;
+    (void)status;
+    applied_permit = permit->placeholder;
+    ++apply_calls;
+    return STATUS_OK;
 }
 Status actuator_guard_frame_boundary(uint64_t now_us)
 {
@@ -111,6 +120,8 @@ static void reset_state(void)
     watchdog_calls = 0u;
     frame_boundary_calls = 0u;
     apply_calls = 0u;
+    applied_permit = 0u;
+    accepted_certificate = 0u;
     poll_calls = 0u;
     capability_calls = 0u;
     receipt_calls = 0u;
@@ -166,11 +177,35 @@ static void test_normal_operation_does_not_trip_unexpected_exit_path(void)
     assert(watchdog_calls == 1u);
 }
 
+static void test_actuator_reads_current_permit_and_ground_stop(void)
+{
+    for (unsigned expired = 0u; expired <= 1u; ++expired)
+    {
+        reset_state();
+        runtime_data.bundle_ready = 1u;
+        runtime_data.have_demand = 1u;
+        runtime_data.control_plan.permit.placeholder = 42u;
+        runtime_data.ground_stop_certificate = (GroundStopCertificate){
+            .header.message_type = MSG_GROUND_STOP_CERTIFICATE,
+            .certificate_expires_at_us = expired ? fake_now_us : fake_now_us + 1u,
+            .placeholder = 17u,
+        };
+
+        task_actuator.entry(NULL);
+
+        assert(!runtime_data.have_demand);
+        assert(apply_calls == expired);
+        assert(applied_permit == (expired ? 42u : 0u));
+        assert(accepted_certificate == (expired ? 0u : 17u));
+    }
+}
+
 int main(void)
 {
     test_actuator_owner_fails_closed_on_unexpected_exit();
     test_supervisor_is_fallback_if_actuator_owner_exits();
     test_normal_operation_does_not_trip_unexpected_exit_path();
+    test_actuator_reads_current_permit_and_ground_stop();
     puts("task owner fail-closed tests: PASS");
     return 0;
 }

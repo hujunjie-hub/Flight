@@ -272,7 +272,7 @@ void comm_gcs_publish_standard_navigation(uint64_t now)
   const bool snapshot = runtime_running() && runtime_data_lock(1);
   if (snapshot) {
     nav = runtime_data.nav;
-    home = runtime_data.bundle.directive.payload.home;
+    home = runtime_data.control_plan.directive.payload.home;
     runtime_data_unlock();
   }
   const bool fresh = snapshot && runtime_data_header_is_current(&nav.header, now);

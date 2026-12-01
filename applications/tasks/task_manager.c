@@ -42,10 +42,12 @@ enum {
 
 static struct rt_thread g_threads[TASK_COUNT];
 static struct rt_semaphore g_cleanup_sem;
-static uint8_t g_thread_initialized[TASK_COUNT];
-static uint8_t g_thread_started[TASK_COUNT];
-static uint8_t g_thread_detach_requested[TASK_COUNT];
-static uint8_t g_thread_cleanup_done[TASK_COUNT];
+static struct {
+    uint8_t initialized;
+    uint8_t started;
+    uint8_t detach_requested;
+    uint8_t cleanup_done;
+} g_thread_state[TASK_COUNT];
 static volatile unsigned g_initialized_count;
 static volatile unsigned g_cleanup_count;
 static volatile uint8_t g_cleanup_sem_ready;
@@ -58,12 +60,18 @@ static volatile rt_uint32_t g_target_cleanup_idle;
 static volatile rt_uint32_t g_target_cleanup_non_idle;
 #endif
 
+/* Called with interrupts masked by either start-state reader. */
+static int task_manager_is_idle(void)
+{
+    return g_manager_state == TASK_MANAGER_STOPPED &&
+           !g_cleanup_sem_ready && !g_stop_in_progress &&
+           g_initialized_count == 0u && g_cleanup_count == 0u;
+}
+
 static int task_manager_begin_start(void)
 {
     rt_base_t level = rt_hw_interrupt_disable();
-    const int ready = g_manager_state == TASK_MANAGER_STOPPED &&
-                      !g_cleanup_sem_ready && !g_stop_in_progress &&
-                      g_initialized_count == 0u && g_cleanup_count == 0u;
+    const int ready = task_manager_is_idle();
 
     if (ready)
     {
@@ -97,8 +105,8 @@ static int task_manager_mark_running(void)
             g_cleanup_count == 0u;
     for (i = 0; ready && i < TASK_COUNT; ++i)
     {
-        ready = g_thread_initialized[i] && g_thread_started[i] &&
-                !g_thread_cleanup_done[i];
+        ready = g_thread_state[i].initialized && g_thread_state[i].started &&
+                !g_thread_state[i].cleanup_done;
     }
 
     if (ready)
@@ -125,7 +133,7 @@ static void task_thread_cleanup(struct rt_thread *thread)
     {
         if (thread == &g_threads[i])
         {
-            if (g_thread_initialized[i] && !g_thread_cleanup_done[i])
+            if (g_thread_state[i].initialized && !g_thread_state[i].cleanup_done)
             {
 #ifdef FLIGHT_RUNTIME_TARGET_VALIDATION
                 ++g_target_cleanup_total;
@@ -142,11 +150,11 @@ static void task_thread_cleanup(struct rt_thread *thread)
                  * are RUNNING is a fault, not a normal join acknowledgement.
                  * The output owner/supervisor consume this latch in task context. */
                 if (g_manager_state == TASK_MANAGER_RUNNING &&
-                    g_thread_started[i] && runtime_running())
+                    g_thread_state[i].started && runtime_running())
                 {
                     g_unexpected_exit = 1u;
                 }
-                g_thread_cleanup_done[i] = 1u;
+                g_thread_state[i].cleanup_done = 1u;
                 ++g_cleanup_count;
                 if (g_cleanup_sem_ready)
                 {
@@ -196,9 +204,7 @@ int task_manager_unexpected_exit(void)
 int task_manager_can_start(void)
 {
     rt_base_t level = rt_hw_interrupt_disable();
-    const int ready = g_manager_state == TASK_MANAGER_STOPPED &&
-                      !g_cleanup_sem_ready && !g_stop_in_progress &&
-                      g_initialized_count == 0u && g_cleanup_count == 0u;
+    const int ready = task_manager_is_idle();
     rt_hw_interrupt_enable(level);
     return ready;
 }
@@ -262,7 +268,7 @@ Status task_manager_stop(void)
     self = rt_thread_self();
     for (i = 0; i < TASK_COUNT; ++i)
     {
-        if (g_thread_started[i] && self == &g_threads[i])
+        if (g_thread_state[i].started && self == &g_threads[i])
         {
             status = STATUS_NOT_PERMITTED;
             goto stop_deferred;
@@ -275,15 +281,15 @@ Status task_manager_stop(void)
     rt_enter_critical();
     for (i = 0; i < TASK_COUNT; ++i)
     {
-        if (g_thread_initialized[i] && !g_thread_started[i] &&
-            !g_thread_detach_requested[i])
+        if (g_thread_state[i].initialized && !g_thread_state[i].started &&
+            !g_thread_state[i].detach_requested)
         {
             if (rt_thread_detach(&g_threads[i]) != RT_EOK)
             {
                 status = STATUS_NOT_READY;
                 break;
             }
-            g_thread_detach_requested[i] = 1u;
+            g_thread_state[i].detach_requested = 1u;
         }
     }
     rt_exit_critical();
@@ -331,10 +337,7 @@ cleanup_complete:
         goto stop_deferred;
     }
 
-    memset(g_thread_initialized, 0, sizeof(g_thread_initialized));
-    memset(g_thread_started, 0, sizeof(g_thread_started));
-    memset(g_thread_detach_requested, 0, sizeof(g_thread_detach_requested));
-    memset(g_thread_cleanup_done, 0, sizeof(g_thread_cleanup_done));
+    memset(g_thread_state, 0, sizeof(g_thread_state));
     g_initialized_count = 0u;
     g_cleanup_count = 0u;
     g_cleanup_sem_ready = 0u;
@@ -413,12 +416,6 @@ int runtime_start(void)
     {
         return task_manager_rollback_start(result);
     }
-    memset(g_thread_initialized, 0, sizeof(g_thread_initialized));
-    memset(g_thread_started, 0, sizeof(g_thread_started));
-    memset(g_thread_detach_requested, 0, sizeof(g_thread_detach_requested));
-    memset(g_thread_cleanup_done, 0, sizeof(g_thread_cleanup_done));
-    g_initialized_count = 0u;
-    g_cleanup_count = 0u;
     g_cleanup_sem_ready = 1u;
 
     if (runtime_start_cancelled())
@@ -443,7 +440,7 @@ int runtime_start(void)
         }
 
         g_threads[i].cleanup = task_thread_cleanup;
-        g_thread_initialized[i] = 1u;
+        g_thread_state[i].initialized = 1u;
         ++g_initialized_count;
 
         /* A stop request may arrive while the RTOS initializes a static TCB.
@@ -471,7 +468,7 @@ int runtime_start(void)
             runtime_request_stop();
             break;
         }
-        g_thread_started[i] = 1u;
+        g_thread_state[i].started = 1u;
         if (runtime_start_cancelled())
         {
             result = -RT_EBUSY;

@@ -47,7 +47,7 @@ static void task_mpc_step(uint32_t *last_plan_revision)
         if (ready)
         {
             *last_plan_revision = runtime_data.plan_revision;
-            runtime_data_copy_control_plan(&worker_bundle, &runtime_data.bundle);
+            worker_bundle.plan = runtime_data.control_plan;
             worker_bundle.nav = runtime_data.nav;
             worker_bundle.actuator = runtime_data.actuator;
             worker_bundle.actuator_cap = runtime_data.actuator_cap;

@@ -11,7 +11,6 @@
 #include "ins_interface.h"
 #include "messages/message_ids.h"
 #include "task_sensor_metrics.h"
-#include <math.h>
 #include <string.h>
 
 static const sensor_imu_config_t *imu_config;
@@ -21,11 +20,14 @@ static uint32_t fast_bundle_revision;
 static NavigationCapability fast_nav_cap;
 static ControllerOutput controller_output;
 static si_manager_t integrity;
-static SensorUsePolicy policies[4];
-static uint32_t consistency_sequence[4];
-static uint16_t consistency_count[4], consistency_rejected[4], consistency_accepted[4];
+static SensorUsePolicy policies[RUNTIME_SENSOR_COUNT];
+static uint32_t consistency_sequence[RUNTIME_SENSOR_COUNT];
+static uint16_t consistency_count[RUNTIME_SENSOR_COUNT];
+static uint16_t consistency_rejected[RUNTIME_SENSOR_COUNT];
+static uint16_t consistency_accepted[RUNTIME_SENSOR_COUNT];
 static uint32_t consistency_state_epoch;
-static uint32_t sensor_rejects[4], sensor_gaps[4];
+static uint32_t sensor_rejects[RUNTIME_SENSOR_COUNT];
+static uint32_t sensor_gaps[RUNTIME_SENSOR_COUNT];
 static sensor_context_t imu_context;
 static uint64_t policy_refresh;
 static uint64_t last_calibration_tick_us;
@@ -59,7 +61,9 @@ volatile uint32_t flight_bench_control_status[12];
 #if FLIGHT_M3_REPLAY_BUDGET_US > 5000u
 #error "INS replay budget must not exceed its 5 ms accounting period"
 #endif
+#if AIDING_MIN_INTERVAL_US > 0u
 static uint64_t last_aiding_us[2];
+#endif
 #if defined(FLIGHT_M3_COST_PROBE)
 /* TEMPORARY bench diagnostic: sensor admission accounting.
  * [0] baro decimation skips [1] mag decimation skips
@@ -93,10 +97,10 @@ static void local_header(ContractHeader *h,unsigned source,unsigned type,uint64_
   h->timestamp_flags=TIMESTAMP_FLAG_UNCERTAINTY_BOUNDED;
 }
 static void refresh_policies(uint64_t now) {
-  unsigned i; si_state_t previous[4];
-  for(i=0;i<4;++i) previous[i]=si_state(&integrity,i+1);
+  unsigned i; si_state_t previous[RUNTIME_SENSOR_COUNT];
+  for(i=0;i<RUNTIME_SENSOR_COUNT;++i) previous[i]=si_state(&integrity,i+1);
   (void)si_tick(&integrity,now);
-  for(i=0;i<4;++i) {
+  for(i=0;i<RUNTIME_SENSOR_COUNT;++i) {
     SensorUsePolicy *p=&policies[i];
     si_policy_t state=si_policy(&integrity,i+1);
     if(previous[i]!=SI_SOURCE_ISOLATED && si_state(&integrity,i+1)==SI_SOURCE_ISOLATED)
@@ -147,6 +151,9 @@ static void publish_sensor_health(uint64_t now) {
 }
 static void consume_consistency(uint64_t now) {
   unsigned i;
+  const uint32_t required_evidence = SENSOR_EVIDENCE_TIME_READY |
+      SENSOR_EVIDENCE_CALIBRATION_READY | SENSOR_EVIDENCE_NUMERIC_READY |
+      SENSOR_EVIDENCE_CONSISTENCY_READY;
   /* A new estimator state epoch voids every prior consistency conclusion: an
    * origin/state reset legitimately changes the navigation reference. Hand
    * isolated sources back to probation on that transition so the shadow path
@@ -165,7 +172,7 @@ static void consume_consistency(uint64_t now) {
       consistency_rejected[i] = consistency_accepted[i] = 0;
     }
   }
-  for(i=1;i<4;++i) {
+  for(i=1;i<RUNTIME_SENSOR_COUNT;++i) {
     SensorConsistencyEvidence e;
     uint16_t old_rejected=consistency_rejected[i],old_accepted=consistency_accepted[i];
 #if defined(FLIGHT_M3_COST_PROBE)
@@ -175,7 +182,7 @@ static void consume_consistency(uint64_t now) {
        !runtime_data_header_is_current(&e.header,now) || e.policy_epoch!=policies[i].policy_epoch ||
        e.state_epoch!=fast_bundle.nav.state_epoch ||
        e.calibration_version!=estimator_config->calibration_version ||
-       e.evidence_expires_at_us<=now || (e.evidence_flags&15u)!=15u) {
+       e.evidence_expires_at_us<=now || (e.evidence_flags & required_evidence) != required_evidence) {
 #if defined(FLIGHT_M3_COST_PROBE)
       ++si_diag_probe[1];
       si_diag_probe[6] = 1;
@@ -242,7 +249,9 @@ Status task_sensor_prepare(const sensor_imu_config_t *imu,
     memset(&imu_context, 0, sizeof(imu_context));
     consistency_state_epoch = 0u;
     task_sensor_metrics_reset();
-    last_aiding_us[0] = last_aiding_us[1] = 0u;
+#if AIDING_MIN_INTERVAL_US > 0u
+    memset(last_aiding_us, 0, sizeof(last_aiding_us));
+#endif
     if (si_init(&integrity, &integrity_config) != SI_OK) {
         return STATUS_INVALID_ARGUMENT;
     }
@@ -278,25 +287,29 @@ Status task_sensor_prepare(const sensor_imu_config_t *imu,
     return STATUS_OK;
 }
 
-static void task_sensor_step(void) {
-  unsigned budget; uint64_t now;
-
-  now=runtime_now_us();
-  runtime_data_mark_heartbeat(RUNTIME_OWNER_SENSOR,now);
-  {
-    EstimatorResetRequest reset; int have=0;
-    if(runtime_data_lock(0)) {
-      if(runtime_data.have_origin_reset) { reset=runtime_data.origin_reset; runtime_data.have_origin_reset=0; have=1; }
-      runtime_data_unlock();
-    }
-    if(have) {
-      runtime_stats.last_error=estimator_reset(&reset);
-      runtime_data_record_event(SOURCE_M3,0,runtime_stats.last_error ? (unsigned)-runtime_stats.last_error : 13,
-          runtime_stats.last_error ? 1 : 0,now);
-    }
+static void apply_pending_origin_reset(uint64_t now)
+{
+  EstimatorResetRequest reset;
+  if (!runtime_data_lock(0))
+    return;
+  const bool pending = runtime_data.have_origin_reset != 0u;
+  if (pending) {
+    reset = runtime_data.origin_reset;
+    runtime_data.have_origin_reset = 0u;
   }
-  if(now-policy_refresh>=10000) { refresh_policies(now); policy_refresh=now; }
-  for(budget=0;budget<RUNTIME_MEASUREMENT_CAPACITY;++budget) {
+  runtime_data_unlock();
+
+  if (pending) {
+    const Status status = estimator_reset(&reset);
+    runtime_stats.last_error = status;
+    runtime_data_record_event(SOURCE_M3, 0u, status == STATUS_OK ? 13u : (unsigned)-status,
+                              status == STATUS_OK ? 0u : 1u, now);
+  }
+}
+
+static void process_aiding_measurements(uint64_t now)
+{
+  for (unsigned count = 0; count < RUNTIME_MEASUREMENT_CAPACITY; ++count) {
     SensorMeasurement m;
     if(!runtime_data_take_measurement(&m)) break;
     task_sensor_metrics_measurement(&m, &fast_bundle.nav, now);
@@ -306,7 +319,7 @@ static void task_sensor_step(void) {
      * the rest of the run because shadow evidence is sparse. */
     {
       const uint32_t instance = m.sensor_instance_id;
-      if (instance >= 2u && instance <= 4u &&
+      if (instance >= 2u && instance <= RUNTIME_SENSOR_COUNT &&
           si_state(&integrity, instance) == SI_SOURCE_ISOLATED) {
         (void)si_report(&integrity, instance, SI_EVIDENCE_RECEPTION_RESTORED, now);
       }
@@ -319,14 +332,12 @@ static void task_sensor_step(void) {
       if(last_aiding_us[k] && sample_us>=last_aiding_us[k] &&
          sample_us-last_aiding_us[k]<AIDING_MIN_INTERVAL_US) {
 #if defined(FLIGHT_M3_COST_PROBE)
-        ++task_diag_probe[m.measurement_kind==PRODUCT_MEASUREMENT_BARO ? 0 : 1];
+        ++task_diag_probe[k];
 #endif
         runtime_stats.measurement_rejected++; continue;
       }
       last_aiding_us[k]=sample_us;
     }
-#else
-    (void)last_aiding_us;
 #endif
     const Status push_status = estimator_push_measurement(&m);
     if(push_status) {
@@ -334,7 +345,7 @@ static void task_sensor_step(void) {
       {
         const unsigned instance = m.sensor_instance_id;
         const unsigned code = (unsigned)(-push_status);
-        if (instance >= 1u && instance <= 4u && code >= 1u && code < 16u)
+        if (instance >= 1u && instance <= RUNTIME_SENSOR_COUNT && code >= 1u && code < 16u)
           ++m3_push_reject_hist[(instance - 1u) * 16u + code];
       }
       if (m.measurement_kind == PRODUCT_MEASUREMENT_BARO) ++task_diag_probe[2];
@@ -351,9 +362,13 @@ static void task_sensor_step(void) {
     /* Queue admission is not NIS/shadow recovery evidence. An isolated
      * source cannot be promoted by decoding a packet successfully. */
   }
-  for(budget=0;budget<4;++budget) {
+}
+
+static void process_imu_batch(uint64_t *now)
+{
+  for (unsigned count = 0; count < 4u; ++count) {
     ImuSample sample;
-    Status r=sensor_imu_read(imu_config,&imu_context,&sample,&now);
+    Status r=sensor_imu_read(imu_config, &imu_context, &sample, now);
     int decoded=r==STATUS_OK;
     if(r==STATUS_NOT_READY) break;
     runtime_stats.imu_batches++;
@@ -391,7 +406,7 @@ static void task_sensor_step(void) {
     }
     /* Physical transport evidence never promotes a quarantined source. */
     if(si_state(&integrity,1)==SI_SOURCE_OK || si_state(&integrity,1)==SI_SOURCE_SUSPECT)
-      (void)si_report(&integrity,1,decoded ? SI_EVIDENCE_SAMPLE_ACCEPTED : SI_EVIDENCE_SAMPLE_REJECTED,now);
+      (void)si_report(&integrity,1,decoded ? SI_EVIDENCE_SAMPLE_ACCEPTED : SI_EVIDENCE_SAMPLE_REJECTED, *now);
     if(r==STATUS_NOT_READY) {
       EstimatorHealth health;
 #if defined(FLIGHT_BENCH_CLOSED_LOOP)
@@ -431,57 +446,82 @@ static void task_sensor_step(void) {
         if(runtime_data.bundle_ready && fast_bundle_revision != runtime_data.bundle_revision) {
           /* Preserve the just-propagated state when copying the slower
            * decision/reference bundle; never extrapolate M3 at M6. */
-          runtime_data_copy_control_plan(&fast_bundle, &runtime_data.bundle);
+          fast_bundle.plan = runtime_data.control_plan;
           fast_bundle_revision=runtime_data.bundle_revision;
         }
         fast_bundle.actuator=runtime_data.actuator; fast_bundle.actuator_cap=runtime_data.actuator_cap;
         fast_bundle.receipt=runtime_data.receipt; runtime_data_unlock();
       }
       runtime_data_controller_input(&fast_bundle,&in,runtime_now_us());
-      runtime_stats.control_status=controller_update(&in,&controller_output);
+      const Status control_status = controller_update(&in, &controller_output);
+      runtime_stats.control_status = control_status;
 #if defined(FLIGHT_BENCH_CLOSED_LOOP)
-      if (runtime_stats.control_status <= STATUS_OK &&
-          runtime_stats.control_status >= STATUS_NOT_PERMITTED)
-        ++flight_bench_control_status[-runtime_stats.control_status];
+      if (control_status <= STATUS_OK &&
+          control_status >= STATUS_NOT_PERMITTED)
+        ++flight_bench_control_status[-control_status];
       const int32_t control_us = (int32_t)(runtime_now_us() - in.evaluation_time_us);
       flight_bench_sensor_probe[6] = control_us;
       if (control_us > flight_bench_sensor_probe[7])
         flight_bench_sensor_probe[7] = control_us;
 #endif
-      if(runtime_stats.control_status) runtime_stats.control_rejected++; else runtime_stats.control_updates++;
+      if (control_status == STATUS_OK)
+        ++runtime_stats.control_updates;
+      else
+        ++runtime_stats.control_rejected;
       if(runtime_data_lock(0)) {
         runtime_data.control_cap=controller_output.capability;
         runtime_data.control_health=controller_output.health;
-        if(!runtime_stats.control_status) {
+        if (control_status == STATUS_OK) {
           runtime_data.demand=controller_output.actuator_demand;runtime_data.have_demand=1;
-          runtime_data.control_reference_id=fast_bundle.guidance.guidance_status.reference_id;
+          runtime_data.control_reference_id=fast_bundle.plan.guidance_status.reference_id;
         }
         runtime_data_unlock();
       }
     }
   }
-  {
-    ContractHeader candidate; uint32_t next=0; int signal=0;
-    Status result=ins_get_pending_origin(&candidate,&next);
-    if(runtime_data_lock(0)) {
-      if(!result) {
-        signal=!result && (candidate.sequence!=runtime_data.origin_candidate.sequence ||
-          candidate.timestamp_sample_us!=runtime_data.origin_candidate.timestamp_sample_us);
-        runtime_data.origin_candidate=candidate; runtime_data.next_origin_id=next;
-      } else if(runtime_data.next_origin_id &&
-                !(now<runtime_data.origin_candidate.valid_until_us)) {
-        /* F4: drop the retained candidate once its own header TTL expires. A
-         * transient M3 NOT_READY (mapping epoch, policy refresh) must not
-         * erase a candidate before the lower-priority planning task consumes
-         * it; M4 re-validates valid_until/epoch/quality/uncertainty on every
-         * authorization, so a retained candidate can never bypass a gate. */
-        memset(&runtime_data.origin_candidate,0,sizeof(runtime_data.origin_candidate));
-        runtime_data.next_origin_id=0;
-      }
-      runtime_data_unlock();
-    }
-    if(signal) (void)rt_sem_release(&runtime_data.plan_event);
+}
+
+static void publish_origin_candidate(uint64_t now)
+{
+  ContractHeader candidate;
+  uint32_t next_origin = 0u;
+  bool changed = false;
+  const Status status = ins_get_pending_origin(&candidate, &next_origin);
+
+  if (!runtime_data_lock(0))
+    return;
+  if (status == STATUS_OK) {
+    const ContractHeader *previous = &runtime_data.origin_candidate;
+    changed = candidate.sequence != previous->sequence ||
+              candidate.timestamp_sample_us != previous->timestamp_sample_us ||
+              next_origin != runtime_data.next_origin_id;
+    runtime_data.origin_candidate = candidate;
+    runtime_data.next_origin_id = next_origin;
+  } else if (runtime_data.next_origin_id &&
+             now >= runtime_data.origin_candidate.valid_until_us) {
+    /* Keep a pending candidate through transient estimator stalls, up to
+     * the original lease. M4 validates the candidate before authorization. */
+    memset(&runtime_data.origin_candidate, 0, sizeof(runtime_data.origin_candidate));
+    runtime_data.next_origin_id = 0u;
   }
+  runtime_data_unlock();
+  if (changed)
+    (void)rt_sem_release(&runtime_data.plan_event);
+}
+
+static void task_sensor_step(void)
+{
+  uint64_t now = runtime_now_us();
+  runtime_data_mark_heartbeat(RUNTIME_OWNER_SENSOR, now);
+  apply_pending_origin_reset(now);
+  if (now - policy_refresh >= 10000u) {
+    refresh_policies(now);
+    policy_refresh = now;
+  }
+  process_aiding_measurements(now);
+  process_imu_batch(&now);
+  publish_origin_candidate(now);
+
   const uint64_t publish_us = runtime_now_us();
   if (publish_us - last_calibration_tick_us >= 20000u) {
     last_calibration_tick_us = publish_us;
@@ -499,7 +539,8 @@ static void task_sensor_entry(void *parameter)
     (void)parameter;
     while (runtime_running()) {
         (void)rt_sem_take(&runtime_data.imu_event, period);
-        task_sensor_step();
+        if (runtime_running())
+            task_sensor_step();
     }
 }
 

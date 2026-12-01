@@ -97,7 +97,9 @@ int main()
             assert(history.pushCheckpoint(active, 0, 1, 1, time, tick));
     }
     const auto historical = baro_observation(base + 150u, 1u);
-    assert(history.acceptObservation(historical, target, 0, 0, 100000) == AcceptStatus::kAccepted);
+    assert(history.acceptObservation(historical, target, 0, 100000) == AcceptStatus::kAccepted);
+    const auto retransmitted = baro_observation(base + 151u, 1u);
+    assert(history.acceptObservation(retransmitted, target, 0, 100000) == AcceptStatus::kDuplicate);
     assert(history.finishReplayThrough(base + 150u, true).earliest_sample_us == UINT64_MAX);
     std::uint32_t checkpoint;
     assert(history.findCheckpoint(base, &checkpoint));
@@ -110,7 +112,7 @@ int main()
     assert(candidate.intermediate_written >= 2u);
     assert(candidate.applied_observations == 0u);
     const auto pending = baro_observation(base + 250u, 2u);
-    assert(history.acceptObservation(pending, target, 0, 0, 100000) == AcceptStatus::kAccepted);
+    assert(history.acceptObservation(pending, target, 0, 100000) == AcceptStatus::kAccepted);
     assert(cursor.begin(history, checkpoint, 0, shadow, nullptr, 0, target) == kErrTimeDiscontinuity);
     std::puts("PASS: replay reused committed boundary and rebuilt intermediate checkpoints");
     return 0;

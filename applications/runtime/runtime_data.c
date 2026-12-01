@@ -87,12 +87,6 @@ int runtime_data_init(uint64_t start_us)
     memset(&runtime_stats, 0, sizeof(runtime_stats));
     event_sequence = 0u;
     event_authority = event_directive = event_permit = 0u;
-#ifdef FLIGHT_LOGGER_ENABLE
-    log_event_queue_ready = 0u;
-#endif
-#ifdef FLIGHT_NOR_LOG_ENABLE
-    critical_queue_ready = 0u;
-#endif
     for (unsigned owner = 0; owner < RUNTIME_OWNER_COUNT; ++owner)
     {
         heartbeats[owner] = start_us;
@@ -148,14 +142,22 @@ int runtime_data_init(uint64_t start_us)
     measurement_queue_ready = 1u;
 
 #ifdef FLIGHT_LOGGER_ENABLE
-    log_event_queue_ready = rt_mq_init(&log_event_queue, "log_event", log_event_pool,
-                                       sizeof(RuntimeEvent), sizeof(log_event_pool),
-                                       RT_IPC_FLAG_FIFO) == RT_EOK;
+    result = rt_mq_init(&log_event_queue, "log_event", log_event_pool,
+                        sizeof(RuntimeEvent), sizeof(log_event_pool), RT_IPC_FLAG_FIFO);
+    if (result != RT_EOK)
+    {
+        goto init_failed;
+    }
+    log_event_queue_ready = true;
 #endif
 #ifdef FLIGHT_NOR_LOG_ENABLE
-    critical_queue_ready = rt_mq_init(&critical_queue, "nor_event", critical_pool,
-                                      sizeof(RuntimeEvent), sizeof(critical_pool),
-                                      RT_IPC_FLAG_FIFO) == RT_EOK;
+    result = rt_mq_init(&critical_queue, "nor_event", critical_pool,
+                        sizeof(RuntimeEvent), sizeof(critical_pool), RT_IPC_FLAG_FIFO);
+    if (result != RT_EOK)
+    {
+        goto init_failed;
+    }
+    critical_queue_ready = true;
 #endif
 
     return RT_EOK;

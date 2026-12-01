@@ -14,7 +14,7 @@ models = [
     ('Navigation', 'INS_REPLAY_ENABLE',
      ['ins/ins_interface.c'] + [kf_gins + '/' + file for file in (
          'navigation_estimator/kf_gins_ins.cpp', 'navigation_estimator/quad_x4_estimator_sim_config.cpp',
-         'observation_replay/ins_observation.cpp', 'observation_replay/ins_replay.cpp')],
+         'observation_replay/ins_replay.cpp')],
      [kf_gins, kf_gins + '/trimmed_core/include']),
     ('FlightManagement', 'FMS_ENABLE',
      ['fms/fms_interface.c'] + [fms + '/' + file for file in (

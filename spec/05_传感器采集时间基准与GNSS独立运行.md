@@ -278,7 +278,7 @@ middleware/model/ins/
 | 初始化 | 校验静态配置、初始化名义状态/P/Origin/epoch | `kfg::QuadCore::initialize()`（经 `estimator_init()`） | 初始化阶段；不得在ISR调用 |
 | IMU接纳 | 校验序号/时间/质量，构造有界IMU增量并写入历史 | `kfg::ImuIncrementBuilder::push()`、`ins::InsHistory::pushImu()`（经 `estimator_push_imu()`） | M3 IMU主路径；固定容量、无heap |
 | 传播 | 对一个连续IMU区间执行机械编排和协方差预测 | `kfg::QuadCore::propagate()`（经 `estimator_update()`） | 1kHz主传播任务；不得等待异步观测 |
-| 观测入队 | 时间映射校验、排序、去重并入有界观测队列 | `ins::acceptGnssSample()` 等、`ins::InsHistory::acceptObservation()`（经 `estimator_push_measurement()`） | 异步观测入口；队列满必须拒绝并计数 |
+| 观测入队 | 按源校验时效和时间映射，去重并检查容量 | `estimator_push_measurement()` → `InsHistory::acceptObservation()` | 回放按观测时刻排序，队列满时计数 |
 | 回放分片 | 在影子工作区执行延迟观测回放 | `ins::ReplayEngine`、`ins_update_with_replay_deferred()` 和 `ins_set_replay_budget()` | 由 `sensor` 任务分段推进，不持有运行时数据长锁 |
 | 提交回放候选 | 在IMU边界核对epoch/序号后提交回放候选 | `ins::ReplayCandidate` 提交守卫 | 由主状态唯一Owner执行；过期候选拒绝 |
 | 发布快照 | 发布双缓冲NavigationSnapshot/Capability/Health | `estimator_get_snapshot()`、`estimator_get_capability()`、`estimator_get_health()` | 只读快照；消费者不得访问内部状态/P |

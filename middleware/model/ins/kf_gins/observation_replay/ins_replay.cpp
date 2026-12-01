@@ -312,8 +312,7 @@ const ObservationRecord &InsHistory::journal(std::uint32_t index) const {
     return journal_[slot];
 }
 
-bool InsHistory::hasObservation(const ObservationId &id, std::uint64_t sample_time_us) const {
-    (void)sample_time_us;
+bool InsHistory::hasObservation(const ObservationId &id) const {
     for (std::uint32_t i = 0; i < journal_count_; ++i) {
         const ObservationRecord &record = journal(i);
         if (sameId(record.id, id)) {
@@ -325,11 +324,8 @@ bool InsHistory::hasObservation(const ObservationId &id, std::uint64_t sample_ti
 
 AcceptStatus InsHistory::acceptObservation(const ObservationRecord &observation,
                                            std::uint64_t arrival_us,
-                                           std::uint32_t current_policy_epoch,
                                            std::uint32_t current_mapping_epoch,
                                            std::uint32_t max_age_us) {
-    (void)current_policy_epoch; /* policy is stored per record, not compared */
-
     if (observation.sample_time_us == 0u) {
         return AcceptStatus::kInvalidArgument;
     }
@@ -344,7 +340,7 @@ AcceptStatus InsHistory::acceptObservation(const ObservationRecord &observation,
     if ((observation.mapping_epoch != 0u) && (observation.mapping_epoch != current_mapping_epoch)) {
         return AcceptStatus::kInvalidArgument;
     }
-    if (hasObservation(observation.id, observation.sample_time_us)) {
+    if (hasObservation(observation.id)) {
         return AcceptStatus::kDuplicate;
     }
     if (journal_count_ >= kJournalSlots) {

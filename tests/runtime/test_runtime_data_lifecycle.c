@@ -5,6 +5,7 @@
 
 typedef struct { const char *name; unsigned active; } ResourceRecord;
 static const char *fail_init_name;
+static const char *fail_wakeup_limit_name;
 static const char *fail_detach_name;
 static unsigned detach_calls;
 static const char *const resource_names[] = {
@@ -62,7 +63,12 @@ rt_err_t rt_sem_init(struct rt_semaphore *sem, const char *name, unsigned value,
     return result;
 }
 rt_err_t rt_sem_control(struct rt_semaphore *sem, int cmd, void *arg)
-{ (void)sem; (void)cmd; (void)arg; return RT_EOK; }
+{
+    assert(cmd == RT_IPC_CMD_SET_VLIMIT);
+    assert((uintptr_t)arg == 1u);
+    return fail_wakeup_limit_name && strcmp(fail_wakeup_limit_name, sem->name) == 0
+        ? RT_EIO : RT_EOK;
+}
 rt_err_t rt_sem_detach(struct rt_semaphore *sem)
 {
     rt_err_t result = mark_detach(sem->name);
@@ -116,6 +122,27 @@ static void test_each_ipc_detach_failure_stops_the_suffix(void)
         assert(detach_calls == before);
     }
 }
+
+static void test_each_ipc_init_failure_unwinds_acquired_resources(void)
+{
+    for (unsigned fail_index = 0u; fail_index < RESOURCE_COUNT; ++fail_index)
+    {
+        const unsigned before = detach_calls;
+        fail_init_name = resource_names[fail_index];
+        assert(runtime_data_init(1000u) == RT_EIO);
+        assert(detach_calls - before == RESOURCE_COUNT - fail_index - 1u);
+        assert_active_suffix(RESOURCE_COUNT);
+    }
+    fail_init_name = RT_NULL;
+
+    const unsigned before = detach_calls;
+    fail_wakeup_limit_name = "plan_event";
+    assert(runtime_data_init(2000u) == RT_EIO);
+    assert(detach_calls - before == 3u);
+    assert_active_suffix(RESOURCE_COUNT);
+    fail_wakeup_limit_name = RT_NULL;
+}
+
 static void test_partial_init_cleanup_failure_remains_owned(void)
 {
     unsigned before;
@@ -142,6 +169,7 @@ static void test_partial_init_cleanup_failure_remains_owned(void)
 }
 int main(void)
 {
+    test_each_ipc_init_failure_unwinds_acquired_resources();
     test_each_ipc_detach_failure_stops_the_suffix();
     test_partial_init_cleanup_failure_remains_owned();
     puts("RuntimeData IPC lifecycle tests: PASS");

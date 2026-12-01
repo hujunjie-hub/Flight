@@ -627,7 +627,7 @@ static void sim_tx_actuator(uint64_t now_us)
     {
         ready = runtime_data.bundle_ready != 0u;
         receipt = runtime_data.receipt;
-        permit = runtime_data.bundle.permit;
+        permit = runtime_data.control_plan.permit;
         runtime_data_unlock();
     }
     if (ready && sim_receipt_valid(&receipt, &permit, now_us) &&

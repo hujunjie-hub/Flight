@@ -40,14 +40,14 @@ typedef struct { uint32_t placeholder; } ActuatorCapability;
 typedef struct { uint32_t placeholder; } ActuatorCommitReceipt;
 
 typedef struct {
-    GroundStopCertificate ground_stop_certificate;
     ActuationPermit permit;
-} ControlBundle;
+} ControlPlan;
 
 typedef struct {
     uint8_t bundle_ready;
     uint8_t have_demand;
-    ControlBundle bundle;
+    ControlPlan control_plan;
+    GroundStopCertificate ground_stop_certificate;
     ActuatorDemand demand;
     ActuatorStatus actuator;
     ActuatorCapability actuator_cap;

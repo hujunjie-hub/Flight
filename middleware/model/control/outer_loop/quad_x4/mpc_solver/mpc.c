@@ -28,8 +28,6 @@ static NmpcFeedback last_feedback;
 #define MPC_DIAG_CAPACITY 2048u
 static MpcJobRecord mpc_job_records[MPC_DIAG_CAPACITY];
 static uint32_t mpc_job_record_written;
-#else
-#define MPC_DIAG_CAPACITY 0u
 #endif
 static uint32_t mpc_job_total;
 

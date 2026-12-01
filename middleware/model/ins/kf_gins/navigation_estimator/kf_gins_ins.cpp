@@ -389,10 +389,12 @@ long long m3_discard_kind[5] = {0, 0, 0, 0, 0};
 long long m3_discard_max_age_us = 0;
 /* Bench replay-epoch normalisation accounting (CR M3-BENCH-REPLAY-EPOCH-01):
  * [0] clamped GNSS records, [1] max shift us, [2] last shift us. */
-extern "C" volatile uint32_t m3_gnss_epoch_probe[4] = {0, 0, 0, 0};
+extern "C" {
+volatile uint32_t m3_gnss_epoch_probe[4] = {0, 0, 0, 0};
 /* Bench span-clamp accounting: [0] records whose replay epoch was normalised,
  * [1] max records clamped in one event, [2] clamp events. */
-extern "C" volatile uint32_t m3_span_clamp_probe[4] = {0, 0, 0, 0};
+volatile uint32_t m3_span_clamp_probe[4] = {0, 0, 0, 0};
+}
 #endif
 /* Admitted observations finally committed into the navigation state, indexed by
  * ObservationKind 1..4. Per-source loss is then exactly
@@ -2174,7 +2176,7 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
   for(unsigned k=0;k<count;++k) {
     auto &r=records[k];
     const auto accepted = nav.history.acceptObservation(
-        r, now.monotonic_us, r.policy_epoch, h->source_mapping_epoch,
+        r, now.monotonic_us, h->source_mapping_epoch,
         source_event_validity_us(h->source_id));
     if (accepted != ins::AcceptStatus::kAccepted) {
 #if defined(FLIGHT_M3_COST_PROBE)
@@ -2731,7 +2733,6 @@ extern "C" Status ins_model_update(uint64_t now, bool defer_aiding) {
         }
       }
     }
-    bool retry_attempted = false;
     if (result != STATUS_NOT_READY && result != STATUS_OK && nav.pending &&
         nav.replay_retries < 3u) {
       ClockInstant retry{};
@@ -2750,10 +2751,8 @@ extern "C" Status ins_model_update(uint64_t now, bool defer_aiding) {
         nav.pending_target_valid = false;
         nav.pending_deadline = retry.monotonic_us + kReplayDeadlineUs;
         result = STATUS_NOT_READY;
-        retry_attempted = true;
       }
     }
-    (void)retry_attempted;
 #if defined(FLIGHT_M3_BENCH_ALL_AIDING)
     /* Bench data-completeness profile (CR M3-BENCH-REPLAY-EPOCH-01): the
      * bounded retries did not produce a replayable base. Normalise every
@@ -2785,9 +2784,9 @@ extern "C" Status ins_model_update(uint64_t now, bool defer_aiding) {
     }
 #endif
     if(result!=STATUS_NOT_READY) {
-      if (!retry_attempted && result != STATUS_OK) ++g_m3_retry_exhausted;
+      if (result != STATUS_OK) ++g_m3_retry_exhausted;
 #if defined(FLIGHT_M3_COST_PROBE)
-      if (!retry_attempted && result != STATUS_OK) ++m3_probe_retry_exhausted;
+      if (result != STATUS_OK) ++m3_probe_retry_exhausted;
 #endif
 #if defined(FLIGHT_M3_COST_PROBE)
       ++replay_bench_timing[result==STATUS_OK ? 6 : 7];
