@@ -13,19 +13,7 @@
 
 ## 2. 一个 FMS 周期怎样运行
 
-```mermaid
-%%{init: {"flowchart":{"curve":"linear","rankSpacing":26,"nodeSpacing":20}}}%%
-flowchart TB
-    A["01  读取快照<br/>链路、导航、请求、制导"]
-    B["02  更新证据<br/>接地、Home、模式能力"]
-    C["03  作出决策<br/>权限、故障与任务推进"]
-    D["04  发布结果<br/>许可、预检与回执"]
-    A --> B --> C --> D
-    classDef step fill:#eaf2ff,stroke:#5579ae,color:#172d4c
-    classDef publish fill:#e5f5ef,stroke:#428575,color:#123c34
-    class A,B,C step
-    class D publish
-```
+![FMS 周期流程](figures/fms-cycle.png)
 
 启动会话与时钟版本先校验。飞行期间遇到不连续的 boot 或 time 上下文，FMS 撤销许可并拒绝本周期。导航 state 或 origin 变化也使已有参考绑定失效。然后执行权限仲裁与请求处理，故障策略仍可覆盖普通命令。本周期读取的制导状态来自上次规划，M4 输出先交给 M7，再供 M5 生成下一份参考。[周期执行顺序](../middleware/model/fms/quad_x4/flight_state_machine/fms.c)
 
@@ -45,28 +33,7 @@ flowchart TB
 
 ### 3.1 解锁是两道门，首参考还有独立期限
 
-```mermaid
-%%{init: {"flowchart":{"curve":"linear","rankSpacing":24,"nodeSpacing":20}}}%%
-flowchart TB
-    A["DISARMED<br/>收到 ARM 请求"]
-    B{"预检及初始模式<br/>通过？"}
-    C["ARMING<br/>捕获或确认 Home"]
-    D{"Home 与输出<br/>可用？"}
-    E["ARMED<br/>开始等待首个参考"]
-    A --> B
-    B -->|"通过"| C --> D
-    D -->|"通过"| E
-    B -->|"拒绝"| F["保持 DISARMED"]
-    D -->|"失败"| G["回到 DISARMED"]
-    classDef action fill:#eaf2ff,stroke:#5579ae,color:#172d4c
-    classDef decision fill:#fff4dc,stroke:#b8873d,color:#4a3214
-    classDef pass fill:#e5f5ef,stroke:#428575,color:#123c34
-    classDef reject fill:#fcebe6,stroke:#ad6455,color:#5b2b24
-    class A,C action
-    class B,D decision
-    class E pass
-    class F,G reject
-```
+![DISARMED 到 ARMED 的状态转换](figures/fms-arm.png)
 
 1. 请求要绑定上次已发布的 PreArm epoch。上一结果须在 1 s 内，本周期仍重新检查证据。随后选择一个能力满足的初始模式。
 2. 进入 ARMING 后检查 Home 与执行器，任何必需条件失败都回到 DISARMED。通过后形成 ARMED，轮到 M5 建立首个参考。
@@ -76,24 +43,7 @@ flowchart TB
 
 ### 3.2 航点怎么推进
 
-```mermaid
-%%{init: {"flowchart":{"curve":"linear","rankSpacing":26,"nodeSpacing":21}}}%%
-flowchart TB
-    A["LOADED<br/>已提交完整候选任务"]
-    B["RUNNING<br/>授权当前航点及唯一令牌"]
-    C{"满足到达判据？"}
-    A -->|"显式启动且校验通过"| B --> C
-    C -->|"尚未满足"| W["保持当前项<br/>等待下一周期"]
-    C -->|"满足且还有下一项"| N["换到下一航点<br/>换令牌并撤销旧绑定"]
-    C -->|"满足且为最后一项"| E["COMPLETED"]
-    classDef action fill:#eaf2ff,stroke:#5579ae,color:#172d4c
-    classDef decision fill:#fff4dc,stroke:#b8873d,color:#4a3214
-    classDef outcome fill:#e5f5ef,stroke:#428575,color:#123c34
-    class W fill:#f0f4f8,stroke:#8798ab,color:#23354a
-    class A,B action
-    class C decision
-    class N,E outcome
-```
+![航点推进与参考绑定](figures/fms-waypoint.png)
 
 M4 持有航点数组、当前索引和执行令牌。M5 只能对当前授权项生成参考，M4 签发许可时核对参考的任务 epoch、航点 ID 和令牌。到达判定由 M4 直接使用有效导航执行：
 
@@ -122,25 +72,7 @@ $$
 
 ### 4.2 ACTION_REQUIRED 的动作顺序
 
-```mermaid
-%%{init: {"flowchart":{"curve":"linear","rankSpacing":24,"nodeSpacing":26}}}%%
-flowchart TB
-    A{"降落已有效？"}
-    B{"失联且可返航？"}
-    C{"可自动降落？"}
-    D{"可由飞手控姿？"}
-    A -->|"否"| B -->|"否"| C -->|"否"| D -->|"否"| T["锁存 TERMINAL"]
-    A -->|"是"| L["继续降落"]
-    B -->|"是"| R["AUTO_RETURN"]
-    C -->|"是"| N["AUTO_LAND"]
-    D -->|"是"| M["MANUAL_ATTITUDE"]
-    classDef decision fill:#fff4dc,stroke:#b8873d,color:#4a3214
-    classDef outcome fill:#e5f5ef,stroke:#428575,color:#123c34
-    classDef stop fill:#fcebe6,stroke:#ad6455,color:#5b2b24
-    class A,B,C,D decision
-    class L,R,N,M outcome
-    class T stop
-```
+![故障动作优先顺序](figures/fms-failsafe.png)
 
 返航可用要求匹配的 Home 和位置能力，并且当前返航未被有效制导拒绝、能源危急未锁存。已可行的降落保持进行。故障恢复后，重新验证模式、任务和参考并生成新的绑定。恢复证据不直接重新开放旧许可。[故障分级与动作](../middleware/model/fms/quad_x4/operator_authority/operator_authority.c)
 
@@ -148,24 +80,23 @@ flowchart TB
 
 ### 5.1 参考身份、许可租约和下游复核
 
-```mermaid
-%%{init: {"sequence":{"actorMargin":34,"messageMargin":24,"diagramMarginX":12,"useMaxWidth":true}}}%%
-sequenceDiagram
-    participant P as Mission · M4／M5
-    participant A as M7 守卫
-    participant C as M6 控制
-    Note over P: 上周期制导 READY，M4 核对参考与可行性
-    P->>A: 01 更新 Permit 或撤销
-    P->>C: 02 发布匹配的控制计划
-    C->>A: 03 提交同绑定的推力需求
-    Note over A: 帧边界复核时效、撤销高水位与限制
-    A-->>C: 04 返回帧提交回执
-```
+![M4、M5、M6、M7 的许可与提交时序](figures/fms-permit.png)
 
-Permit 期限为 $\min(t_{\mathrm{now}}+25\,\mathrm{ms},\,t_{\mathrm{ref,exp}})$。同一绑定可续租，参考或授权语义变化使用新 epoch。READY 参考一旦取得匹配的有效许可即可消费，M5 随后确认 ACTIVE。撤销先交 M7，旧快照即使还能读到也无法恢复旧许可。[签发与撤销](../middleware/model/fms/quad_x4/flight_safety/actuation_permit.c)
+许可在签发后至多有效 25 ms，同时不得晚于参考到期。同一绑定可续租，参考或授权语义变化使用新 epoch。
+
+$$
+t_{\mathrm{permit,exp}}=\min(t_{\mathrm{now}}+25\,\mathrm{ms},\,t_{\mathrm{ref,exp}}).
+$$
+
+READY 参考取得匹配的有效许可即可消费，M5 随后确认 ACTIVE。撤销先交 M7，旧快照即使还能读到也无法恢复旧许可。[签发与撤销](../middleware/model/fms/quad_x4/flight_safety/actuation_permit.c)
 
 ### 5.2 接地确认与地面停止
 
-LandDetector 要求新鲜接地证据，以及同时满足 $\|\mathbf v_{NE}\|\le0.20\,\mathrm{m/s}$、$|v_D|\le0.15\,\mathrm{m/s}$、$|a_D|\le0.5\,\mathrm{m/s^2}$ 持续 2 s。证据丢失时立即取消 LANDED。Host/SIL 提供显式接地证据，量产真实接地证据仍待验证。
+LandDetector 要求新鲜接地证据，同时三个运动量都在下列范围内持续 2 s。证据丢失立即取消 LANDED。Host/SIL 提供显式接地证据，量产真实接地证据仍待验证。
+
+$$
+\|\mathbf v_{\mathrm{NE}}\|_2\le0.20\,\mathrm{m/s},\qquad
+|v_D|\le0.15\,\mathrm{m/s},\qquad |a_D|\le0.5\,\mathrm{m/s^2}.
+$$
 
 在启用地面停机适配的 SIM_CONTROLLED_STOP 路径，显式上锁或地面首参考超时，需要可信接地、已上锁状态和匹配的撤销决策，才产生租约 200 ms 的独立证书。M7 接纳后按受控斜率降低四路推力，确认零目标帧提交后锁存。105.5 ms 是软件确认预算。真实电气保护和空中失效处置的验收见 [09](09_需求验证实施与发布管理.md)。[接地判据](../middleware/model/fms/quad_x4/flight_safety/fms_safety.c) · [停机证书](../middleware/model/fms/quad_x4/flight_safety/ground_stop_adapter.c)

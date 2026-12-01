@@ -6,19 +6,9 @@
 
 ### 1.1 先保留物理时刻，再处理到达时刻
 
-```mermaid
-%%{init: {"flowchart":{"curve":"linear","nodeSpacing":20,"rankSpacing":28}}}%%
-flowchart TB
-    I["ADIS<br/>DRDY 捕获"] --> TI["TIM2_CH4<br/>扣除管线延迟"]
-    G["UM982<br/>BESTNAVA 历元"] --> TG["TIM2_CH3 PPS<br/>配对 RECTIMEA 后映射"]
-    B["BMP585／BMM350<br/>DRDY 捕获"] --> TB["本地单调时间<br/>气压可用受控时间窗"]
-    classDef source fill:#f0f4f8,stroke:#8798ab,color:#23354a
-    classDef time fill:#eaf2ff,stroke:#5579ae,color:#172d4c
-    class I,G,B source
-    class TI,TG,TB time
-```
+![四源时间基准](figures/sensor-time.png)
 
-上排是各器件的物理时刻，下排是换算为 FCU 单调微秒的路径。**样本时刻**决定该观测在滤波器哪一步生效。**到达时刻**决定它还有多少时间可供处理。**发布时刻**记录快照何时对下游可见。SPI DMA、I2C 事务和 UART 解码的完成时间属于到达路径。
+每行从器件读到导航量。**样本时刻**决定该观测在滤波器哪一步生效。**到达时刻**决定它还有多少时间可供处理。**发布时刻**记录快照何时对下游可见。SPI DMA、I2C 事务和 UART 解码的完成时间属于到达路径。
 
 | 来源 | 采样基准 | 原生事件有效期 |
 |---|---|---:|
@@ -29,28 +19,40 @@ flowchart TB
 
 ### 1.2 从 PPS 间隔计算时钟斜率
 
-设 $n$ 是扩展后的 TIM2 原始 tick。第 $i$ 个连续映射段由原始锚点 $n_i$、对应单调微秒时刻 $t_i$ 和速率 $\alpha_i$ 决定：
+设 n 是扩展后的 TIM2 原始 tick。每个连续映射段由原始锚点、对应单调微秒时刻和换算斜率确定。
 
 $$
 t_{\mathrm{mono}}(n)=t_i+\alpha_i(n-n_i).
 $$
 
-相邻正常 PPS 对应一秒，原始间隔为 $\Delta n_j=n_j-n_{j-1}$。若若干有效间隔估计出的每秒 tick 数为 $\overline{\Delta n}$，其目标换算斜率为 $10^6/\overline{\Delta n}$ 微秒每 tick。实现以有界频偏和有界变化率更新斜率。在原始 tick $n_*$ 切换映射时，先由旧段计算新锚点：
+相邻正常 PPS 对应一秒。用若干有效 PPS 间隔估计每秒 tick 数，再将一秒的微秒数除以该估计值得到目标换算斜率。实现限制频偏及斜率变化速度。切换映射时先由旧段计算新锚点。
 
 $$
-t_* = t_i+\alpha_i(n_*-n_i),\qquad
-t_{\mathrm{mono}}(n)=t_*+\alpha_{i+1}(n-n_*)\quad(n\ge n_*).
+\begin{aligned}
+\Delta n_j&=n_j-n_{j-1},\qquad
+\alpha_{\mathrm{target}}=\frac{10^6}{\overline{\Delta n}}\;\mathrm{\mu s/tick},\\
+t_*&=t_i+\alpha_i(n_*-n_i),\\
+t_{\mathrm{mono}}(n)&=t_*+\alpha_{i+1}(n-n_*)\quad(n\ge n_*).
+\end{aligned}
 $$
 
-两式在 $n_*$ 处取值相同，所以修正的是速率，单调时钟在切换点连续。旧捕获仍按该时刻对应的映射转换。IMU 的物理样本时刻为 $t_{\mathrm{IMU}}=t_{\mathrm{mono}}(n_{\mathrm{DRDY}})-\delta_{\mathrm{pipe}}$。
+新旧两段在切换处都取同一个锚点，单调时钟连续。旧捕获仍按其所属区间转换。IMU 还要从 DRDY 时刻扣除管线时延。
+
+$$
+t_{\mathrm{IMU}}=t_{\mathrm{mono}}(n_{\mathrm{DRDY}})-\delta_{\mathrm{pipe}}.
+$$
 
 PPS 间隔给出速率，RECTIMEA 给 PPS 边沿关联外部历元。BESTNAVA 的测量历元使用该外部映射换算。这样，串口排队增加的是观测年龄，观测仍落在原有物理时刻。失去外部参考后，IMU 和本地单调时间仍运行。普通 GNSS 辅助允许的映射不确定度上限为 1 ms，原点重建使用 100 µs。[时间服务](../sensor_device/time_base/systime.c) · [GNSS 历元换算](../middleware/sensor/sample_acquisition/sensor_gnss.c) · [入口时效](../middleware/contracts/contract_checks/algorithm_checks.h)
 
 ## 2. IMU 怎样产生惯导预测
 
+![ESKF 递推。名义状态和协方差分别由 IMU 驱动，辅助观测通过创新检验后，更新两者供下一拍使用。](figures/eskf-recursion.png)
+
+图的上支路传播名义位置、速度和姿态，下支路传播误差协方差。辅助观测到来时，用同历元的预测生成创新。通过检验的量测同时纠正名义状态与协方差，随后返回两条预测支路。未通过检验的量测不进入校正步骤。
+
 ### 2.1 从角速度和比力到增量
 
-用 $\mathbf C_b^n$ 表示 FRD 到 NED 的旋转，$[\,\cdot\,]_\times$ 表示叉乘矩阵，$\boldsymbol\omega_{ab}^c$ 表示坐标系 $b$ 相对 $a$ 的角速度并用 $c$ 表达。上标 $b$ 为机体系，上标 $n$ 为 NED。M2 先处理安装和静态校准，给出角速度与比力。两条相邻样本的有效间隔为 $\Delta t$，梯形积分产生：
+以下 b 表示机体系 FRD，n 表示 NED。C 的下标是源坐标系，上标是目标坐标系。角速度的两个下标依次为参考系和运动系，上标为表达坐标系。方括号下标 × 表示叉乘矩阵。M2 给出安装与静态校准后的角速度和比力，按两个样本间的实际间隔作梯形积分。
 
 $$
 \Delta\boldsymbol\theta_k
@@ -59,7 +61,13 @@ $$
 =\frac{\Delta t}{2}(\mathbf f_{k-1}+\mathbf f_k).
 $$
 
-相邻间隔仅在 950–1,100 µs 内使用，且间隔比值偏差不得超过 1%。首条有效样本只建立前值，断序按间隙处理。滤波器在积分量上扣除当前估计的剩余零偏并除以比例：例如每个陀螺轴按 $(\Delta\theta-b_g\Delta t)/(1+s_g)$ 补偿。随后，用补偿后的当前增量与上一增量加上圆锥和划桨修正：
+相邻间隔仅在 950–1,100 µs 内使用，且间隔比值偏差不得超过 1%。首条有效样本只建立前值，断序按间隙处理。再从积分量扣除剩余零偏、除以比例因子。以单个陀螺轴为例。
+
+$$
+\Delta\theta_{\mathrm{corr}}=\frac{\Delta\theta-b_g\Delta t}{1+s_g}.
+$$
+
+下式输入均为已做零偏和比例补偿的增量。结合当前与上一增量作圆锥和划桨修正。
 
 $$
 \begin{aligned}
@@ -93,14 +101,14 @@ $$
 \end{aligned}
 $$
 
-$i$ 为惯性系、$e$ 为地固系。$\boldsymbol\omega_{ie}^n$ 是地球自转项，$\boldsymbol\omega_{en}^n$ 是沿地球表面移动产生的导航系转率。实现先做半步预测，再用中点位置与速度重新评估转率、重力和比力旋转，得到整步更新。在水平静止且机体系与 NED 对齐的近似下，$\mathbf f^b\simeq(0,0,-g)^\mathsf T$，加重力后速度增量接近零。用这个例子可以检查 FRD 安装方向与重力符号。
+i 为惯性系，e 为地固系。速度方程包含地球自转率和沿地球表面移动产生的导航系转率。实现先做半步预测，再在中点重算转率、重力和比力旋转，得到整步更新。水平静止且机体系与 NED 对齐时，比力沿 FRD 上方、大小接近 g。加上重力后速度增量接近零，可用这一例子核对安装方向和符号。
 
 名义位置内部采用 WGS‑84 纬度、经度和椭球高。静止对准用重力建立横滚和俯仰，可信磁场辅助建立航向。单天线 GNSS 地速方向不能单独证明机头航向。
 
-控制器使用重心状态。设 $\mathbf l_{\mathrm{CG}}$ 是 IMU 指向重心的固定机体杆臂，位置要加上 $\mathbf C_b^n\mathbf l_{\mathrm{CG}}$。对该位移求两次导数，惯性系中的杆臂加速度由切向与向心两项组成：
+控制器使用重心状态。从 IMU 位置走到重心，先把机体杆臂转到 NED 再相加。对该位移在惯性系内求两次导数，杆臂加速度分为切向和向心两项。
 
 $$
-\mathbf a_{\mathrm{lever}}^{,b}
+\mathbf a_{\mathrm{lever}}^b
 =\dot{\boldsymbol\omega}^{\,b}\times\mathbf l_{\mathrm{CG}}
 +\boldsymbol\omega^b\times(\boldsymbol\omega^b\times\mathbf l_{\mathrm{CG}}).
 $$
@@ -133,35 +141,51 @@ $$
 
 ### 2.4 协方差为什么要单独传播
 
-线性化误差模型为 $\delta\dot{\mathbf x}=F\delta\mathbf x+G\mathbf w$，$\mathbf w$ 是谱密度为 $Q_c$ 的过程白噪声。把一个协方差区间内的 $F,G$ 视作代表值，有 $\Phi=\exp(F\Delta t_c)\simeq I+F\Delta t_c$。过程噪声积分用区间两端作梯形近似：
+误差动力学线性化为状态项加过程白噪声项，噪声谱密度记为 Qc。在单个协方差区间内用代表值建立误差转移矩阵，再以区间两端的梯形近似积分噪声。
 
 $$
 \begin{aligned}
+\delta\dot{\mathbf x}&=F\delta\mathbf x+G\mathbf w,\qquad
+\Phi=\exp(F\Delta t_c)\simeq I+F\Delta t_c,\\
 Q_0&=GQ_cG^\mathsf T\Delta t_c,\\
 Q_d&\simeq\tfrac12(\Phi Q_0\Phi^\mathsf T+Q_0),\\
 P^-&=\Phi P^+\Phi^\mathsf T+Q_d .
 \end{aligned}
 $$
 
-气压偏置按随机游走建模，名义步内保持，误差协方差每步增加 $q_{b_h}\Delta t_c$。与其他状态的相关性来自联合观测更新。实现对每条有效 IMU 推进名义状态，对多个连续增量聚合计算协方差，使用固定双精度工作区。检查点在协方差边界形成，回放需要同时还原名义状态与协方差。[连续模型与协方差递推](../middleware/model/ins/kf_gins/trimmed_core/src/quad_core.cpp)
+气压偏置按随机游走建模，名义步内保持，误差协方差增量等于偏置谱密度乘传播时长。与其他状态的相关性来自联合观测更新。每条有效 IMU 推进名义状态，多个连续增量可聚合计算协方差，使用固定双精度工作区。检查点在协方差边界形成，回放同时还原名义状态与协方差。[连续模型与协方差递推](../middleware/model/ins/kf_gins/trimmed_core/src/quad_core.cpp)
 
 ## 3. 辅助观测怎样改正状态
 
 ### 3.1 GNSS 位置和速度的杆臂
 
-设 $\mathbf l$ 为 IMU 指向天线的 FRD 杆臂，$\mathbf L=\mathbf C_b^n\mathbf l$。局部位置预测为 $\mathbf p_{\mathrm{ant}}=\mathbf p+\mathbf L$。速度要对 $\mathbf L$ 求导，将 §2.2 的旋转方程乘以固定杆臂，得到：
+小写 l 是 IMU 指向天线的 FRD 杆臂，大写 L 是转到 NED 后的同一杆臂。天线位置等于 IMU 位置加 L。求速度时，将 §2.2 的旋转方程乘以固定杆臂，对 L 求导。
 
 $$
+\begin{aligned}
+\mathbf L&=\mathbf C_b^n\mathbf l,\qquad \mathbf p_{\mathrm{ant}}=\mathbf p+\mathbf L,\\
 \mathbf v_{\mathrm{ant}}
- =\mathbf v+\mathbf C_b^n(\boldsymbol\omega_{ib}^b\times\mathbf l)
+ &=\mathbf v+\mathbf C_b^n(\boldsymbol\omega_{ib}^b\times\mathbf l)
    -\boldsymbol\omega_{in}^n\times\mathbf L.
+\end{aligned}
 $$
 
-因此，绕轴转动也会改变天线速度。位置的 Jacobian 同理从误差定义求出：$\mathbf L_{\mathrm{true}}\simeq\mathbf L+\delta\boldsymbol\phi\times\mathbf L$，所以预测减实测的位置残差近似为 $\delta\mathbf p+[\mathbf L]_\times\delta\boldsymbol\phi$。这给出 $H_p=I$、$H_\phi=[\mathbf L]_\times$。速度的完整 Jacobian 考虑机体转动、导航系转率及陀螺剩余误差。[GNSS 观测函数与导数](../middleware/model/ins/kf_gins/trimmed_core/src/quad_models.cpp)
+绕轴转动也会改变天线速度。位置 Jacobian 从 §2.3 的左乘误差定义出发。小角度扰动产生一项叉积，在预测减实测残差中取负，交换叉积两项后得到姿态块。
+
+$$
+\begin{aligned}
+\mathbf L_{\mathrm{true}}&\simeq\mathbf L+\delta\boldsymbol\phi\times\mathbf L,\\
+\mathbf r_p&\simeq\delta\mathbf p-\delta\boldsymbol\phi\times\mathbf L
+           =\delta\mathbf p+[\mathbf L]_\times\delta\boldsymbol\phi,\\
+H_p&=I,\qquad H_\phi=[\mathbf L]_\times.
+\end{aligned}
+$$
+
+速度的完整 Jacobian 还考虑机体转动、导航系转率及陀螺剩余误差。[GNSS 观测函数与导数](../middleware/model/ins/kf_gins/trimmed_core/src/quad_models.cpp)
 
 ### 3.2 气压高度的符号与偏置
 
-把压力高度减去当前原点的气压参考，得到观测 $z_h$。以 NED Down 量书写的预测为 $\widehat z_h=-\widehat p_D+\widehat b_h$。代入 $p_{D,\mathrm{true}}=\widehat p_D-\delta p_D$ 和 $b_{h,\mathrm{true}}=\widehat b_h+\delta b_h$，忽略噪声后：
+把压力高度减去当前原点的气压参考得到观测。气压高度向上为正，所以预测由 Down 位置取反，再加气压偏置。将 §2.3 中的真实位置与偏置代入，忽略噪声后，预测减实测的残差为
 
 $$
 \widehat z_h-z_h
@@ -170,11 +194,11 @@ $$
  =-\delta p_D-\delta b_h .
 $$
 
-因此气压 Jacobian 在 Down 位置和气压偏置分量上均为 $-1$。气压与 GNSS 的垂向证据共同区分高度变化和气压慢漂。气压使用估计采样时刻时，垂向速度造成的时间误差纳入观测方差。
+因此气压 Jacobian 在 Down 位置和气压偏置分量上均为 −1。气压与 GNSS 的垂向证据共同区分高度变化和气压慢漂。气压使用估计采样时刻时，垂向速度造成的时间误差纳入观测方差。
 
 ### 3.3 磁场怎样提供航向
 
-在观测对应的回放姿态上，用当前横滚和俯仰补偿机体磁场。对补偿后的水平投影 $(m_1,m_2)$，磁偏角为 $D$，航向观测为
+在观测对应的回放姿态上用横滚和俯仰补偿机体磁场。取水平投影的反正切，与磁偏角 D 组合得到观测。创新取最短角差。
 
 $$
 \psi_m=D-\operatorname{atan2}(m_2,m_1),\qquad
@@ -185,18 +209,25 @@ $$
 
 ### 3.4 先检验创新，再更新协方差
 
-统一令 $r=\widehat z-z$，$r\simeq H\delta\mathbf x+\eta$，$\eta$ 的协方差为 $R$。误差与测量噪声独立时，创新协方差是 $S=HP^-H^\mathsf T+R$。用 Cholesky 分解 $S=L L^\mathsf T$，求解 $L\mathbf y=r$，得到尺度无关的检验量：
+残差统一取预测减实测。若预测误差和测量噪声独立，创新协方差是这两项协方差之和。用 Cholesky 分解及三角求解将残差按协方差缩放，得到尺度无关的检验量。
 
 $$
-\nu=r^\mathsf T S^{-1}r=\mathbf y^\mathsf T\mathbf y .
+\begin{aligned}
+r&=\widehat z-z\simeq H\delta\mathbf x+\eta,\qquad
+S=HP^-H^\mathsf T+R,\\
+S&=LL^\mathsf T,\qquad L\mathbf y=r,\\
+\nu&=r^\mathsf T S^{-1}r=\mathbf y^\mathsf T\mathbf y.
+\end{aligned}
 $$
 
 GNSS 的位置和速度分别检验。对每类观测，水平 2 自由度门限 9.2103，垂直 1 自由度门限 6.6349。水平通过而垂直失败时仅保留水平分量。水平失败时整条位置或速度观测拒绝。无法可靠分解时使用三自由度门限。单次创新拒绝与源隔离分开，GNSS 源级无数据门限为 250 ms。
 
-通过检验后，计算 $K=P^-H^\mathsf TS^{-1}$ 和 $\delta\widehat{\mathbf x}=Kr$。以 $e^+=(I-KH)e^- -K\eta$ 为更新后误差，可直接求得 Joseph 形式及实现中的等价式：
+检验通过后，求增益与误差估计。更新后误差由剩余预测误差与经增益传播的测量噪声组成。取协方差即 Joseph 形式，展开并合并含增益的二阶项得到实现使用的等价式。
 
 $$
 \begin{aligned}
+K&=P^-H^\mathsf TS^{-1},\qquad
+\delta\widehat{\mathbf x}=Kr,\qquad e^+=(I-KH)e^--K\eta,\\
 P^+&=(I-KH)P^-(I-KH)^\mathsf T+KRK^\mathsf T\\
    &=P^- -KHP^- -(KHP^-)^\mathsf T+KSK^\mathsf T .
 \end{aligned}
@@ -206,30 +237,9 @@ $$
 
 ## 4. 为什么延迟数据要回放
 
-如果 GNSS 在 $t_a$ 抵达，而其测量对应 $t_m<t_a$，用 $t_a$ 的位置计算残差会混进 $[t_m,t_a]$ 内的运动。回放从 $t_c\le t_m$ 的检查点恢复影子状态，按观测历元重放 IMU 和辅助观测，追到最近已完成的 IMU／协方差边界才交换活动状态。
+GNSS 观测历元早于到达时刻。若拿到达时的位置直接计算残差，会把两时刻之间的运动也算成测量误差。回放从观测历元之前或同一时刻的检查点恢复影子状态，按历元重放 IMU 和辅助观测，追到最近已完成的 IMU／协方差边界才交换活动状态。
 
-```mermaid
-%%{init: {"flowchart":{"curve":"linear","rankSpacing":28,"nodeSpacing":20}}}%%
-flowchart TB
-    J["01  入队<br/>检验时效、质量与版本"]
-    H["02  选检查点<br/>恢复影子状态"]
-    R["03  限额回放<br/>追到已完成边界"]
-    V{"04  能否提交？"}
-    J --> H --> R --> V
-    V -->|"版本一致且日志闭合"| OK["提交候选<br/>更新覆盖的检查点"]
-    V -->|"日志或边界仍在变化"| WAIT["后续继续或重选基点"]
-    V -->|"过期或不可恢复"| DROP["保留活动状态<br/>统计失败或丢弃原因"]
-    classDef run fill:#eaf2ff,stroke:#5579ae,color:#172d4c
-    classDef decision fill:#fff4dc,stroke:#b8873d,color:#4a3214
-    classDef ok fill:#e5f5ef,stroke:#428575,color:#123c34
-    classDef hold fill:#f0f4f8,stroke:#8798ab,color:#23354a
-    classDef stop fill:#fcebe6,stroke:#ad6455,color:#5b2b24
-    class J,H,R run
-    class V decision
-    class OK ok
-    class WAIT hold
-    class DROP stop
-```
+![延迟观测回放与原子提交](figures/fusion-replay.png)
 
 原生全速率按来源节奏接纳辅助观测。NMPC 或规划窗口可推迟非紧急回放，主传播照常运行。新观测落在影子游标已执行区间时，必须用新的起点覆盖。回放跨度和作业期限独立于样本入队有效期。
 
