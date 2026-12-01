@@ -77,8 +77,8 @@ build_and_run_runtime_service() {
 build_and_run_runtime_service
 
 build_and_run_hil_serial_ownership() {
-    cc -std=c99 -Wall -Wextra -Werror "$@" \
-        -I"$ROOT/tests/runtime/stubs" \
+    cc -std=c99 -Wall -Wextra -Werror \
+        -I"$ROOT/tests/runtime/stubs" "$@" \
         -I"$ROOT/sensor_device" \
         "$ROOT/sensor_device/telemetry/sim/hil_serial.c" \
         "$ROOT/tests/runtime/test_hil_serial_ownership.c" \
