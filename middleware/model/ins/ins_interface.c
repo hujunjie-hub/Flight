@@ -43,7 +43,13 @@ Status estimator_push_gap(const SensorDataGapEvent *event)
 
 Status estimator_get_sensor_consistency(uint32_t sensor_instance_id, SensorConsistencyEvidence *out)
 {
-    return ins_model_get_sensor_consistency(sensor_instance_id, out);
+    return ins_model_get_sensor_consistency(sensor_instance_id, 0u, out);
+}
+
+Status ins_get_new_sensor_consistency(uint32_t sensor_instance_id, uint32_t previous_sequence,
+                                      SensorConsistencyEvidence *out)
+{
+    return ins_model_get_sensor_consistency(sensor_instance_id, previous_sequence, out);
 }
 
 Status estimator_update(uint64_t now_us)

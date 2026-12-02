@@ -184,7 +184,8 @@ static void consume_consistency(uint64_t now) {
 #if defined(FLIGHT_M3_COST_PROBE)
     ++si_diag_probe[0];
 #endif
-    if(estimator_get_sensor_consistency(i+1,&e) || e.header.sequence==consistency_sequence[i] ||
+    if(ins_get_new_sensor_consistency(i+1,consistency_sequence[i],&e) ||
+       e.header.sequence==consistency_sequence[i] ||
        !runtime_data_header_is_current(&e.header,now) || e.policy_epoch!=policies[i].policy_epoch ||
        e.state_epoch!=fast_bundle.nav.state_epoch ||
        e.calibration_version!=estimator_config->calibration_version ||

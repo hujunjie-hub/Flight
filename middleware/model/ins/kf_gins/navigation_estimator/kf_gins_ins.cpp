@@ -3141,13 +3141,14 @@ extern "C" Status ins_model_push_gap(const SensorDataGapEvent *event) {
   return STATUS_OK;
 }
 extern "C" Status
-ins_model_get_sensor_consistency(uint32_t id, SensorConsistencyEvidence *out) {
+ins_model_get_sensor_consistency(uint32_t id, uint32_t previous_sequence,
+                                 SensorConsistencyEvidence *out) {
   if (!out)
     return STATUS_INVALID_ARGUMENT;
   if (!nav_ptr || !nav.initialized)
     return STATUS_NOT_READY;
   Source *s = find_source(id);
-  if (!s)
+  if (!s || (previous_sequence && s->evidence.header.sequence == previous_sequence))
     return STATUS_NOT_READY;
   *out = s->evidence;
   ClockInstant now{};

@@ -14,6 +14,9 @@ Status ins_set_replay_budget(uint32_t budget_us, uint32_t period_us);
 Status ins_push_imu_for_update(const ImuSample *sample);
 /* Only the navigation owner may supply the timestamp of a Runtime FIFO entry. */
 Status ins_push_queued_measurement(const SensorMeasurement *sample, uint64_t admitted_at_us);
+/* Serialized M3 owner query. Unchanged evidence needs no copy or clock read. */
+Status ins_get_new_sensor_consistency(uint32_t sensor_instance_id, uint32_t previous_sequence,
+                                      SensorConsistencyEvidence *output);
 /* The navigation owner may defer auxiliary work for one update when the
  * scheduler reserves a control window. Both outputs come from that update. */
 Status ins_update_control_state(uint64_t now_us, bool defer_aiding,
