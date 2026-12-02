@@ -635,7 +635,7 @@ kfg::Status ReplayEngine::replay(const InsHistory &history, std::uint32_t checkp
         increment.dt = static_cast<double>(slot.dt_us) * 1.0e-6;
         increment.dtheta = kfg::vec3(slot.dtheta[0], slot.dtheta[1], slot.dtheta[2]);
         increment.dvel = kfg::vec3(slot.dvel[0], slot.dvel[1], slot.dvel[2]);
-        status = shadow.propagate(increment);
+        status = shadow.propagate(increment, false);
         if (status != kfg::kOk) {
             return status;
         }
@@ -649,10 +649,10 @@ kfg::Status ReplayEngine::replay(const InsHistory &history, std::uint32_t checkp
             const auto nearest=quantized[order[next_observation]];
             if(nearest<sample_time_us) return kfg::kErrTimeDiscontinuity;
             if(nearest>sample_time_us) break;
+            /* The velocity model removes the filter bias and scale itself. */
             if(record.id.kind==ObservationKind::kGnssVelocity) {
                 for(int axis=0;axis<3;++axis)
-                    record.omega[axis]=(increment.dtheta(axis,0)/increment.dt-shadow.nominal().gyrbias(axis,0))/
-                        (1.0+shadow.nominal().gyrscale(axis,0));
+                    record.omega[axis]=increment.dtheta(axis,0)/increment.dt;
             }
             M3_AP_BEGIN();
 #ifdef FLIGHT_HOST_SIL
@@ -839,8 +839,7 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
         auto observation=record(h,order_[next_]);
         if(observation.id.kind==ObservationKind::kGnssVelocity)
             for(unsigned axis=0;axis<3;++axis)
-                observation.omega[axis]=(increment_.dtheta(axis,0)/increment_.dt-shadow.nominal().gyrbias(axis,0))/
-                    (1.0+shadow.nominal().gyrscale(axis,0));
+                observation.omega[axis]=increment_.dtheta(axis,0)/increment_.dt;
         M3_AP_BEGIN();
 #ifdef FLIGHT_HOST_SIL
         auto result=applyObservationWithTrace(shadow,observation,probe_count_ ? "probe" : "cursor",time_);
@@ -943,7 +942,7 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
     increment_.dt=s.dt_us*1e-6;
     increment_.dtheta=kfg::vec3(s.dtheta[0],s.dtheta[1],s.dtheta[2]);
     increment_.dvel=kfg::vec3(s.dvel[0],s.dvel[1],s.dvel[2]);
-    auto result=shadow.propagate(increment_);
+    auto result=shadow.propagate(increment_, false);
     if(result!=kfg::kOk) return result;
 #if defined(FLIGHT_M3_COST_PROBE)
     ++m3_cursor_probe[6];

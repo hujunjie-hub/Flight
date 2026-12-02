@@ -397,16 +397,19 @@ static void process_imu_batch(uint64_t *now)
         flight_bench_sensor_probe[2] = 1; /* withheld by mount alignment */
 #endif
         r=STATUS_NOT_READY;
-      } else {
+      } else
+#endif
+      {
+#if defined(FLIGHT_SIM_LINK) || defined(FLIGHT_HOST_SIL)
         r=estimator_push_imu(&sample);
+#else
+        r=ins_push_imu_for_update(&sample);
+#endif
 #if defined(FLIGHT_BENCH_CLOSED_LOOP)
         flight_bench_sensor_probe[2] = 0;
         flight_bench_sensor_probe[3] = (int32_t)r;
 #endif
       }
-#else
-      r=estimator_push_imu(&sample);
-#endif
     }
     /* Physical transport evidence never promotes a quarantined source. */
     if(si_state(&integrity,1)==SI_SOURCE_OK || si_state(&integrity,1)==SI_SOURCE_SUSPECT)
@@ -433,12 +436,13 @@ static void process_imu_batch(uint64_t *now)
        * (spec 07 arena rule) so the closed-loop path cannot overflow it. */
       static ControllerInput in;
       const uint64_t update_us = runtime_now_us();
+      const bool imu_backlog = decoded && update_us > sample.header.timestamp_sample_us &&
+          update_us - sample.header.timestamp_sample_us > 1500u;
       runtime_stats.navigation_status =
           ins_update_with_replay_deferred(update_us,
-              runtime_planning_replay_window_active() ||
+              imu_backlog || runtime_planning_replay_window_active() ||
               runtime_mpc_replay_window_active(update_us));
-      (void)estimator_get_snapshot(&fast_bundle.nav);
-      (void)estimator_get_capability(&fast_nav_cap);
+      (void)ins_read_control_state(&fast_bundle.nav, &fast_nav_cap);
       consume_consistency(runtime_now_us());
       runtime_stats.nav_updates++; runtime_stats.last_navigation_us=fast_bundle.nav.header.timestamp_sample_us;
       if(runtime_data_lock(0)) {
@@ -529,8 +533,8 @@ static void task_sensor_step(void)
     refresh_policies(now);
     policy_refresh = now;
   }
-  process_aiding_measurements(now);
   process_imu_batch(&now);
+  process_aiding_measurements(runtime_now_us());
   publish_origin_candidate(now);
 
   const uint64_t publish_us = runtime_now_us();

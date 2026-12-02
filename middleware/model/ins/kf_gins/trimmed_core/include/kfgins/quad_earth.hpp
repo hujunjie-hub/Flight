@@ -33,28 +33,35 @@ constexpr double kD2R = kPi / 180.0;
 constexpr double kR2D = 180.0 / kPi;
 
 /* Normal gravity (upstream Earth::gravity). */
-inline double gravity(const Vec3 &blh) {
-    const double sinphi = std::sin(blh(0, 0));
+inline double gravityFromSine(double sinphi, double height) {
     const double sin2 = sinphi * sinphi;
     const double sin4 = sin2 * sin2;
 
     const double gamma_a = 9.7803267715;
     const double gamma_0 = gamma_a * (1 + 0.0052790414 * sin2 + 0.0000232718 * sin4 +
                                       0.0000001262 * sin2 * sin4 + 0.0000000007 * sin4 * sin4);
-    const double gamma = gamma_0 - (3.0877e-6 - 4.3e-9 * sin2) * blh(2, 0) +
-                         0.72e-12 * blh(2, 0) * blh(2, 0);
+    const double gamma = gamma_0 - (3.0877e-6 - 4.3e-9 * sin2) * height +
+                         0.72e-12 * height * height;
     return gamma;
+}
+
+inline double gravity(const Vec3 &blh) {
+    return gravityFromSine(std::sin(blh(0, 0)), blh(2, 0));
 }
 
 /* Meridian radius [0] and prime vertical radius [1] (upstream
  * Earth::meridianPrimeVerticalRadius). */
-inline void meridianPrimeVerticalRadius(double lat, double &rm, double &rn) {
-    double tmp = std::sin(lat);
+inline void meridianPrimeVerticalRadiusFromSine(double sin_lat, double &rm, double &rn) {
+    double tmp = sin_lat;
     tmp *= tmp;
     tmp = 1 - WGS84_E1 * tmp;
     const double sqrttmp = std::sqrt(tmp);
     rm = WGS84_RA * (1 - WGS84_E1) / (sqrttmp * tmp);
     rn = WGS84_RA / sqrttmp;
+}
+
+inline void meridianPrimeVerticalRadius(double lat, double &rm, double &rn) {
+    meridianPrimeVerticalRadiusFromSine(std::sin(lat), rm, rn);
 }
 
 /* n-frame to e-frame rotation matrix (upstream Earth::cne). */
@@ -157,10 +164,18 @@ inline Quat matrixToQuat(const Mat3 &m) {
 
 /* Rotation vector -> quaternion (upstream Rotation::rotvec2quaternion). */
 inline Quat rotvecToQuat(const Vec3 &rotvec) {
-    const double angle = norm(rotvec);
-    if (angle < 1.0e-12) {
+    const double angle_squared = dot(rotvec, rotvec);
+    if (angle_squared < 1.0e-24) {
         return quatIdentity();
     }
+    if (angle_squared < 1.0e-6) {
+        /* At 1 mrad the omitted terms in cos(a/2) and sin(a/2)/a
+         * are below 3e-23, smaller than double-precision rounding. */
+        const double w = 1.0 + angle_squared * (-1.0 / 8.0 + angle_squared / 384.0);
+        const double s = 0.5 + angle_squared * (-1.0 / 48.0 + angle_squared / 3840.0);
+        return Quat{w, rotvec(0, 0) * s, rotvec(1, 0) * s, rotvec(2, 0) * s};
+    }
+    const double angle = std::sqrt(angle_squared);
     const double half = 0.5 * angle;
     const double s = std::sin(half) / angle;
     return Quat{std::cos(half), rotvec(0, 0) * s, rotvec(1, 0) * s, rotvec(2, 0) * s};
@@ -173,20 +188,20 @@ inline Vec3 quatToRotvec(const Quat &q) {
         /* keep the shortest rotation, matching Eigen::AngleAxis semantics */
         return quatToRotvec(Quat{-qn.w, -qn.x, -qn.y, -qn.z});
     }
-    const double vnorm = std::sqrt(qn.x * qn.x + qn.y * qn.y + qn.z * qn.z);
-    Vec3 r;
-    if (vnorm < 1.0e-12) {
-        r(0, 0) = 0.0;
-        r(1, 0) = 0.0;
-        r(2, 0) = 0.0;
-        return r;
+    const double v_squared = qn.x * qn.x + qn.y * qn.y + qn.z * qn.z;
+    if (v_squared < 1.0e-24) {
+        return Vec3{};
     }
-    const double angle = 2.0 * std::atan2(vnorm, qn.w);
-    const double s = angle / vnorm;
-    r(0, 0) = qn.x * s;
-    r(1, 0) = qn.y * s;
-    r(2, 0) = qn.z * s;
-    return r;
+    if (v_squared < 1.0e-6) {
+        /* 2*atan(x)/|qv| with x=|qv|/qw. The next term in the
+         * scale is below 3e-19 in this branch. */
+        const double x_squared = v_squared / (qn.w * qn.w);
+        const double s = (2.0 / qn.w) * (1.0 + x_squared * (-1.0 / 3.0 + x_squared / 5.0));
+        return Vec3{{qn.x * s, qn.y * s, qn.z * s}};
+    }
+    const double vnorm = std::sqrt(v_squared);
+    const double s = (2.0 * std::atan2(vnorm, qn.w)) / vnorm;
+    return Vec3{{qn.x * s, qn.y * s, qn.z * s}};
 }
 
 /* ZYX Euler (roll, pitch, yaw) from C_b^n (upstream Rotation::matrix2euler).
@@ -249,11 +264,14 @@ inline Quat earthQne(const Vec3 &blh) {
     return quatNormalized(quat);
 }
 
-/* Latitude/longitude from the n->e quaternion plus height (upstream
- * Earth::blh). */
+inline double earthLatitude(const Quat &qne) {
+    return -2.0 * std::atan(qne.y / qne.w) - kPi * 0.5;
+}
+
+/* Latitude/longitude from the n->e quaternion plus height (upstream Earth::blh). */
 inline Vec3 earthBlh(const Quat &qne, double height) {
     Vec3 blh;
-    blh(0, 0) = -2.0 * std::atan(qne.y / qne.w) - kPi * 0.5;
+    blh(0, 0) = earthLatitude(qne);
     blh(1, 0) = 2.0 * std::atan2(qne.z, qne.w);
     blh(2, 0) = height;
     return blh;

@@ -7,6 +7,9 @@
 #include <math.h>
 #include <string.h>
 
+/* Budget one scheduler tick plus the FMS and M7 permit handoff. */
+#define PERMIT_HANDOFF_MARGIN_US 3000u
+
 static NavigationSnapshot planning_nav;
 static ActuatorStatus planning_actuator;
 static ActuatorCapability planning_actuator_cap;
@@ -14,6 +17,8 @@ static GuidanceOutput guidance_output;
 static ControlModelView control_model;
 static GroundStopCertificate ground_stop_certificate;
 static FmsOutputView fms_output;
+static uint32_t requested_reference_epoch;
+static bool reference_follow_up_used;
 static volatile rt_tick_t planning_release_tick;
 static volatile bool planning_reservation_enabled;
 #ifdef FLIGHT_HOST_SIL
@@ -27,6 +32,9 @@ extern void flight_bench_closed_loop_tick(void);
 volatile int32_t flight_bench_fms_probe[12];
 /* Steps, FMS peak wall time, planning peak wall time, early renewals. */
 volatile uint32_t flight_bench_plan_timing[4];
+/* Refreshes, stale results, other errors, maximum input/stale age and
+ * follow-ups for a new reference or an early permit renewal. */
+volatile uint32_t flight_bench_guidance_timing[7];
 #endif
 
 bool runtime_planning_replay_window_active(void)
@@ -73,6 +81,27 @@ static void publish_permit_before_guidance(const ActuationPermit *permit,
   runtime_data_unlock();
 }
 
+static void refresh_guidance_navigation(NavigationCapability *capability)
+{
+  if (!runtime_data_lock(0))
+    return;
+  const NavigationSnapshot *latest = &runtime_data.nav;
+  /* M4 already bound its decision to this navigation frame. A newer sample
+   * in the same frame can replace the copy taken before the FMS work. */
+  if (latest->state_epoch == planning_nav.state_epoch &&
+      latest->origin_id == planning_nav.origin_id &&
+      latest->header.boot_id == planning_nav.header.boot_id &&
+      latest->header.time_epoch == planning_nav.header.time_epoch &&
+      latest->header.timestamp_sample_us > planning_nav.header.timestamp_sample_us) {
+    planning_nav = *latest;
+    *capability = runtime_data.nav_cap;
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+    ++flight_bench_guidance_timing[0];
+#endif
+  }
+  runtime_data_unlock();
+}
+
 #ifndef FLIGHT_BENCH_CLOSED_LOOP
 static void update_ground_stop_certificate(const FmsOutputView *output, uint64_t now,
                                            bool output_current)
@@ -99,7 +128,7 @@ static void update_ground_stop_certificate(const FmsOutputView *output, uint64_t
 #endif
 
 /* Returns whether the current FMS decision reserved the next planning slice. */
-static bool task_mission_step(void) {
+static bool task_mission_step(rt_tick_t next_release) {
   /* Large port aggregates live in static storage (spec 07 arena rule), not on
    * the 4 KiB mission stack: the bench closed-loop output had reached 92.5%
    * of the product stack before this change. */
@@ -280,6 +309,8 @@ static bool task_mission_step(void) {
       }
     }
   }
+  if (planning_status == STATUS_OK)
+    refresh_guidance_navigation(&nav_cap);
   memset(&gin,0,sizeof(gin));
   gin.navigation = &planning_nav;
   gin.navigation_capability = &nav_cap;
@@ -291,6 +322,19 @@ static bool task_mission_step(void) {
   gin.evaluation_time_us=runtime_now_us();
   if (planning_status == STATUS_OK) {
     const Status guidance_status = guidance_update(&gin, &guidance_output);
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+    if (gin.control_time_us && gin.evaluation_time_us >= gin.control_time_us) {
+      const uint32_t age = (uint32_t)(gin.evaluation_time_us - gin.control_time_us);
+      if (age > flight_bench_guidance_timing[3])
+        flight_bench_guidance_timing[3] = age;
+      if (guidance_status == STATUS_STALE_DATA && age > flight_bench_guidance_timing[4])
+        flight_bench_guidance_timing[4] = age;
+    }
+    if (guidance_status == STATUS_STALE_DATA)
+      ++flight_bench_guidance_timing[1];
+    else if (guidance_status != STATUS_OK)
+      ++flight_bench_guidance_timing[2];
+#endif
     if (guidance_status != STATUS_OK) {
       runtime_stats.last_error = guidance_status;
       memset(&guidance_output, 0, sizeof(guidance_output));
@@ -324,8 +368,28 @@ static bool task_mission_step(void) {
     if (control_model_get_view(&point,.02f,&fms_output.safety_envelope,&control_model) != STATUS_OK)
       memset(&control_model,0,sizeof(control_model));
   }
-  const bool control_active = guard_accepted &&
-      fms_output.actuation_permit.permit_flags == PERMIT_SCOPE_CONTROL_ACTIVE;
+  const ActuationPermit *permit = &fms_output.actuation_permit;
+  const GuidanceStatus *guidance = &guidance_output.guidance_status;
+  const bool control_active = guard_accepted && permit->permit_flags == PERMIT_SCOPE_CONTROL_ACTIVE;
+  const bool candidate_ready = control_active && !reference_follow_up_used &&
+      guidance_output.feasibility.feasible && guidance->reference_epoch &&
+      (guidance->guidance_state == GUIDANCE_STATE_READY ||
+       guidance->guidance_state == GUIDANCE_STATE_ACTIVE);
+  const bool request_reference_permit = candidate_ready &&
+      guidance->guidance_state == GUIDANCE_STATE_READY &&
+      guidance->reference_epoch != permit->reference_epoch &&
+      guidance->reference_epoch != requested_reference_epoch;
+  bool request_lease_renewal = false;
+  if (candidate_ready && guidance->reference_epoch == permit->reference_epoch) {
+    const int32_t ticks_to_release = (int32_t)(next_release - rt_tick_get());
+    const uint64_t now_us = runtime_now_us();
+    if (ticks_to_release > 0) {
+      const uint64_t handoff_deadline = now_us + PERMIT_HANDOFF_MARGIN_US +
+          (uint64_t)ticks_to_release * 1000000u / RT_TICK_PER_SECOND;
+      request_lease_renewal = permit->permit_expires_at_us < handoff_deadline &&
+          guidance->reference_expires_at_us > handoff_deadline;
+    }
+  }
   if (!runtime_data_lock(RT_WAITING_FOREVER))
   {
     runtime_stats.last_error = STATUS_NOT_READY;
@@ -358,6 +422,17 @@ static bool task_mission_step(void) {
     /* Trigger NMPC after the coherent FMS/M5 publication. The capped wakeup
      * coalesces notifications while the latest bundle remains in the mailbox. */
     (void)rt_sem_release(&runtime_data.mpc_event);
+    if (request_reference_permit || request_lease_renewal) {
+      /* Give M4 the fresh M5 result once per period. M4 signs independently
+       * and M7 still verifies the resulting reference binding and expiry. */
+      if (request_reference_permit)
+        requested_reference_epoch = guidance->reference_epoch;
+      reference_follow_up_used = true;
+      (void)rt_sem_release(&runtime_data.plan_event);
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+      ++flight_bench_guidance_timing[request_reference_permit ? 5u : 6u];
+#endif
+    }
     runtime_data_set_event_epochs(&fms_output.state_snapshot);
     if (changed)
     {
@@ -391,6 +466,8 @@ static void task_mission_entry(void *parameter)
     const rt_tick_t period = rt_tick_from_millisecond(TASK_MISSION_PERIOD_MS);
     rt_tick_t release = rt_tick_get() + period;
     planning_reservation_enabled = false;
+    requested_reference_epoch = 0u;
+    reference_follow_up_used = false;
     memset(&guidance_output, 0, sizeof(guidance_output));
     memset(&ground_stop_certificate, 0, sizeof(ground_stop_certificate));
     while (runtime_running()) {
@@ -403,9 +480,11 @@ static void task_mission_entry(void *parameter)
         now = rt_tick_get();
         /* Keep the periodic phase even when an origin event wakes the task.
          * A relative 20 ms wait after planning consumed the Permit margin. */
-        if ((rt_int32_t)(now - release) >= 0)
+        if ((rt_int32_t)(now - release) >= 0) {
             release += ((now - release) / period + 1u) * period;
-        const bool control_active = task_mission_step();
+            reference_follow_up_used = false;
+        }
+        const bool control_active = task_mission_step(release);
         planning_release_tick = release;
         planning_reservation_enabled = control_active;
     }

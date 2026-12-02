@@ -19,7 +19,12 @@
 namespace kfg {
 
 /* Earth rotation + transport rate at the nominal state (nav frame). */
-void inertialRate(const Vec3 &blh, const Vec3 &vel_ned, Vec3 &wie_n, Vec3 &wen_n);
+void inertialRate(double latitude_rad, double height_m, const Vec3 &vel_ned,
+                  Vec3 &wie_n, Vec3 &wen_n, double *gravity_mps2 = nullptr);
+inline void inertialRate(const Vec3 &blh, const Vec3 &vel_ned, Vec3 &wie_n, Vec3 &wen_n,
+                         double *gravity_mps2 = nullptr) {
+    inertialRate(blh(0, 0), blh(2, 0), vel_ned, wie_n, wen_n, gravity_mps2);
+}
 
 /* Antenna phase-centre geodetic position: p_ant = p_imu + Dr_inv * C * lever. */
 Vec3 gnssPositionPrediction(const QuadNominal &nominal, const QuadConfig &config);

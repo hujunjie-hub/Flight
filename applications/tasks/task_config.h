@@ -28,14 +28,15 @@ typedef struct {
  * M7 guard remain above it. The DRDY threads share its time slice, and the
  * IMU software queue retains frames while the solver is running. */
 #define TASK_MPC_PRIORITY TASK_SLOW_SENSOR_PRIORITY
-/* UART4 decoding must receive a time slice even under sustained INS replay. */
-#define TASK_GNSS_PRIORITY TASK_SENSOR_PRIORITY
+/* UART4 dispatch shares the I/O time slice ahead of replay. A received PVT
+ * can have only a few milliseconds left in its 50 ms admission window. */
+#define TASK_GNSS_PRIORITY TASK_SLOW_SENSOR_PRIORITY
 /* The HIL model supplies the fast-loop samples ahead of slower mission work. */
 #define TASK_SIM_PRIORITY 10u
-#define TASK_MISSION_PRIORITY 12u
-/* RC and transport service share the planning time slice. Continuous
- * guidance work must not starve the communication watchdog owner. */
-#define TASK_COMMUNICATION_PRIORITY TASK_MISSION_PRIORITY
+/* Mission shares the 1 ms time slice with the INS and UART4 owners. The
+ * Permit renewal must run even when M3 has consecutive runnable slices. */
+#define TASK_MISSION_PRIORITY TASK_SENSOR_PRIORITY
+#define TASK_COMMUNICATION_PRIORITY 12u
 /* Watchdog service + heartbeat audit. The audit is timestamp based, so this
  * task only has to run often enough to feed the 2 s IWDG. It must therefore
  * stay above every data-plane owner: at full closed-loop load the 1 kHz

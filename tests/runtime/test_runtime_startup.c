@@ -884,7 +884,7 @@ static void test_partial_startup_cleanup_failure_blocks_restart_until_retry(void
 static void test_imu_stop_failure_retains_later_startup_owners(void)
 {
     reset_fixture();
-    fail_at = STEP_SENSOR_PREPARE;
+    fail_at = STEP_IMU_START;
     imu_stop_failures = 1u;
 
     assert(runtime_start() != RT_EOK);
@@ -974,7 +974,7 @@ static void test_dshot_inhibit_and_close_failures_are_retryable(void)
 static void test_radio_reclaim_failure_preserves_remaining_owners(void)
 {
     reset_fixture();
-    fail_at = STEP_SENSOR_PREPARE;
+    fail_at = STEP_IMU_START;
     radio_reclaim_failures = 1u;
 
     assert(runtime_start() != RT_EOK);
@@ -993,7 +993,7 @@ static void test_radio_reclaim_failure_preserves_remaining_owners(void)
 static void test_chained_startup_rollback_failures_recover_in_owner_order(void)
 {
     reset_fixture();
-    fail_at = STEP_SENSOR_PREPARE;
+    fail_at = STEP_IMU_START;
     inhibit_failures = 2u;
     radio_reclaim_failures = 1u;
     imu_stop_failures = 1u;

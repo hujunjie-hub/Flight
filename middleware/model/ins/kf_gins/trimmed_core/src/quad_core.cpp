@@ -101,8 +101,8 @@ void velUpdate(const QuadNominal &pre, QuadNominal &cur, const ImuIncrement &imu
                const ImuIncrement &imu_cur, const Quat &qne_pre, const Quat &qee_half) {
     M3_COST_SCOPE(36);
     Vec3 wie_n, wen_n;
-    inertialRate(pre.pos, pre.vel, wie_n, wen_n);
-    const double g = gravity(pre.pos);
+    double g;
+    inertialRate(pre.pos, pre.vel, wie_n, wen_n, &g);
 
     const Vec3 temp1 = cross(imu_cur.dtheta, imu_cur.dvel) * 0.5;
     const Vec3 temp2 = cross(imu_pre.dtheta, imu_cur.dvel) / 12.0;
@@ -134,9 +134,7 @@ void velUpdate(const QuadNominal &pre, QuadNominal &cur, const ImuIncrement &imu
     Quat qne = quatNormalized(quatMultiply(quatMultiply(qee_half, qne_pre), qnn));
 
     const double mid_height = pre.pos(2, 0) - midvel(2, 0) * imu_cur.dt * 0.5;
-    const Vec3 midpos = earthBlh(qne, mid_height);
-
-    inertialRate(midpos, midvel, wie_n, wen_n);
+    inertialRate(earthLatitude(qne), mid_height, midvel, wie_n, wen_n, &g);
 
     for (int i = 0; i < 3; ++i) {
         omega_mid(i, 0) = (wie_n(i, 0) + wen_n(i, 0)) * imu_cur.dt * 0.5;
@@ -144,7 +142,7 @@ void velUpdate(const QuadNominal &pre, QuadNominal &cur, const ImuIncrement &imu
     const Mat3 cnn_second = identity3() - skew(omega_mid);
     const Vec3 d_vfn = matvec(cnn_second, d_vfb_n);
 
-    gl = vec3(0.0, 0.0, gravity(midpos));
+    gl(2, 0) = g;
     const Vec3 coriolis_second = cross(wie_n * 2.0 + wen_n, midvel);
     for (int i = 0; i < 3; ++i) {
         d_vgn(i, 0) = (gl(i, 0) - coriolis_second(i, 0)) * imu_cur.dt;
@@ -201,10 +199,8 @@ void attUpdate(const QuadNominal &pre, QuadNominal &cur, const ImuIncrement &imu
         quatMultiply(qee_half, qne_pre), rotvecToQuat(temp1 * 0.5)));
 
     const double mid_height = (cur.pos(2, 0) + pre.pos(2, 0)) * 0.5;
-    const Vec3 midpos = earthBlh(qne_mid, mid_height);
-
     Vec3 wie_n, wen_n;
-    inertialRate(midpos, midvel, wie_n, wen_n);
+    inertialRate(earthLatitude(qne_mid), mid_height, midvel, wie_n, wen_n);
 
     Vec3 n_rotation;
     for (int i = 0; i < 3; ++i) {
@@ -221,7 +217,6 @@ void attUpdate(const QuadNominal &pre, QuadNominal &cur, const ImuIncrement &imu
 
     cur.qbn = quatNormalized(quatMultiply(quatMultiply(qnn, pre.qbn), qbb));
     cur.cbn = quatToMatrix(cur.qbn);
-    cur.euler = matrixToEuler(cur.cbn);
 }
 
 /* [UPSTREAM] insmech.cpp::insMech */
@@ -314,6 +309,7 @@ Status QuadCore::initialize(const QuadConfig &config, const QuadInitState &init)
     nominal_ = init.nominal;
     nominal_.cbn = quatToMatrix(nominal_.qbn);
     nominal_.euler = matrixToEuler(nominal_.cbn);
+    euler_dirty_ = false;
 
     setZero(covariance_);
     for (int i = 0; i < 3; ++i) {
@@ -336,7 +332,15 @@ Status QuadCore::initialize(const QuadConfig &config, const QuadInitState &init)
     return kOk;
 }
 
-Status QuadCore::propagate(const ImuIncrement &increment) {
+const QuadNominal &QuadCore::nominal() const {
+    if (euler_dirty_) {
+        nominal_.euler = matrixToEuler(nominal_.cbn);
+        euler_dirty_ = false;
+    }
+    return nominal_;
+}
+
+Status QuadCore::propagate(const ImuIncrement &increment, bool materialize_euler) {
     m3_fpu_benchmark();
     M3_COST_SCOPE(0);
     if (!initialized_) {
@@ -365,6 +369,8 @@ Status QuadCore::propagate(const ImuIncrement &increment) {
     const QuadNominal &pre = nominal_;
     QuadNominal cur = nominal_;
     insMech(pre, cur, previous_increment_, compensated);
+    if (materialize_euler)
+        cur.euler = matrixToEuler(cur.cbn);
 
     /* Aggregate the compensated increment for the decimated covariance step.
      * The nominal state advances on every call; the covariance transition is
@@ -428,6 +434,7 @@ Status QuadCore::propagate(const ImuIncrement &increment) {
     covariance_accumulator_ = accum;
 
     nominal_ = cur;
+    euler_dirty_ = !materialize_euler;
     previous_increment_ = compensated;
     has_previous_increment_ = true;
     if (next_steps >= decimation_steps) {
@@ -811,9 +818,12 @@ Status QuadCore::updateBaro(const BaroObs &obs) {
 
 Status QuadCore::updateHeading(double heading, double variance) {
     if(!initialized_) return kErrNotInitialized;
-    if(!std::isfinite(heading)||!std::isfinite(variance)||variance<=0 ||
-       std::fabs(std::cos(nominal_.euler(1,0)))<.17) return kErrArgument;
-    const double yaw=nominal_.euler(2,0), pitch=nominal_.euler(1,0);
+    if (!std::isfinite(heading) || !std::isfinite(variance) || variance <= 0)
+        return kErrArgument;
+    const auto &angles = nominal().euler;
+    const double yaw = angles(2, 0), pitch = angles(1, 0);
+    if (std::fabs(std::cos(pitch)) < .17)
+        return kErrArgument;
     const double dz=std::remainder(yaw-heading,2*kPi);
     Mat<1,22> h;setZero(h);
     h(0,kIdxPhi)=-std::tan(pitch)*std::cos(yaw);
@@ -1127,6 +1137,7 @@ Status QuadCore::applyAcceptedUpdate(int m, const double *dz, const double *h, U
     QuadNominal updated;
     retract(nominal_, dx, updated);
     nominal_ = updated;
+    euler_dirty_ = false;
     setZero(dx_);
 
     switch (kind) {
@@ -1307,6 +1318,7 @@ Status QuadCore::restoreCheckpoint(const QuadCheckpoint &in) {
     }
 
     nominal_ = nominal;
+    euler_dirty_ = false;
     covariance_ = covariance;
     setZero(dx_);
     previous_increment_.dt = in.previous_dt;

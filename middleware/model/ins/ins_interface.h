@@ -9,6 +9,10 @@ void ins_sim_config(ProductEstimatorConfig *config);
 /* Enable before the owner starts. Runtime meters shadow work in a 400 us /
  * 5 ms server; each indivisible numerical step still needs target WCET proof. */
 Status ins_set_replay_budget(uint32_t budget_us, uint32_t period_us);
+/* Serialized owner only. Follow a successful propagation with an update before
+ * copying the snapshot and capability together for the control loop. */
+Status ins_push_imu_for_update(const ImuSample *sample);
+Status ins_read_control_state(NavigationSnapshot *snapshot, NavigationCapability *capability);
 /* The navigation owner may defer auxiliary work for one update when the
  * scheduler reserves a control window. IMU propagation and publication stay live. */
 Status ins_update_with_replay_deferred(uint64_t now_us, bool defer_aiding);

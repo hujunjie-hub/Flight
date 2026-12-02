@@ -352,17 +352,6 @@ int runtime_initialize(void)
             goto stop_runtime;
         }
     }
-    CHECK_START_CANCELLED();
-    {
-        const Status status = sensor_imu_start(signal_imu_ready);
-        if (status != STATUS_OK)
-        {
-            runtime_stats.last_error = status;
-            goto stop_runtime;
-        }
-    }
-    CHECK_START_CANCELLED();
-
 #define INIT_PORT(call) do {                                              \
     CHECK_START_CANCELLED();                                              \
     Status result = (call);                                               \
@@ -392,11 +381,20 @@ int runtime_initialize(void)
     INIT_PORT(actuator_init(&config.actuator));
     INIT_PORT(task_sensor_prepare(&config.imu, &config.estimator.payload, &clock));
 #undef INIT_PORT
-#undef CHECK_START_CANCELLED
     (void)estimator_get_snapshot(&runtime_data.nav);
     (void)estimator_get_capability(&runtime_data.nav_cap);
     (void)actuator_poll(runtime_now_us(), &runtime_data.actuator);
     (void)actuator_get_capability(&runtime_data.actuator_cap);
+    /* Register the IMU notification after component setup. The navigation
+     * owner's first read starts DRDY/DMA, with the raw FIFO still empty. */
+    CHECK_START_CANCELLED();
+    const Status imu_start = sensor_imu_start(signal_imu_ready);
+    if (imu_start != STATUS_OK)
+    {
+        runtime_stats.last_error = imu_start;
+        goto stop_runtime;
+    }
+#undef CHECK_START_CANCELLED
     level = rt_hw_interrupt_disable();
     if (shutdown_requested)
     {
@@ -408,7 +406,9 @@ int runtime_initialize(void)
     rt_hw_interrupt_enable(level);
     runtime_stats.provisional_parameters = config.provisional;
     runtime_data_record_event(SOURCE_PLATFORM, 0, 19, 1, clock.monotonic_us);
-#ifdef FLIGHT_HOST_SIL
+#if defined(FLIGHT_BENCH_DSHOT_REAL_ADAPTER)
+    LOG_I("Flight initialized; DShot requires a bench session.");
+#elif defined(FLIGHT_HOST_SIL)
     LOG_I("Flight pipeline initialized; task startup pending (SIM_CONTROLLED_STOP).");
 #else
     LOG_I("Flight pipeline initialized; task startup pending: BENCH_INHIBIT, ARM unavailable.");

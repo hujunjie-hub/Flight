@@ -143,6 +143,9 @@ static inline int imu_burst_checksum_valid(const uint8_t bytes[2u * IMU_TRANSFER
 #include <string.h>
 
 #define IMU_SLOTS 4u
+/* DMA descriptors only bridge the ISR and ingest thread. The CPU-only FIFO
+ * also absorbs missed navigation wakeups when Mission and replay overlap. */
+#define IMU_RAW_SLOTS 16u
 #define IMU_CAP_VALID 0x01u
 #define IMU_CAP_OVERCAPTURE 0x02u
 
@@ -166,7 +169,9 @@ static struct
     uint32_t error;
 } g_meta[IMU_SLOTS];
 
-static struct imu_raw_sample g_ring[IMU_SLOTS];
+static struct imu_raw_sample g_ring[IMU_RAW_SLOTS];
+static volatile uint32_t g_imu_raw_highwater;
+static bool g_capture_pending;
 static volatile uint32_t g_head;      /* DMA producer (ISR) */
 static volatile uint32_t g_tail;      /* ingest worker */
 static volatile uint32_t g_sample_head;
@@ -347,15 +352,18 @@ static void imu_ingest(void *parameter)
             }
             g_tail++;
 
-            if ((uint32_t)(g_sample_head - g_sample_tail) >= IMU_SLOTS)
+            const uint32_t queued = g_sample_head - g_sample_tail;
+            if (queued >= IMU_RAW_SLOTS)
             {
                 g_stats.raw_dropped++;
             }
             else
             {
-                g_ring[g_sample_head & (IMU_SLOTS - 1u)] = sample;
+                g_ring[g_sample_head & (IMU_RAW_SLOTS - 1u)] = sample;
                 __DMB();
                 g_sample_head++;
+                if (queued + 1u > g_imu_raw_highwater)
+                    g_imu_raw_highwater = queued + 1u;
                 g_stats.received++;
                 pushed = 1u;
             }
@@ -486,6 +494,7 @@ static rt_err_t imu_init(rt_device_t dev)
     g_inflight = 0u;
     g_capture_errors = 0u;
     memset(&g_stats, 0, sizeof(g_stats));
+    g_imu_raw_highwater = 0u;
 
     if (rt_thread_init(&g_imu_thread, "imu_ingest", imu_ingest, 0, g_imu_stack,
                        sizeof(g_imu_stack), 2u, 1u) != RT_EOK)
@@ -512,16 +521,15 @@ close_timebase:
 
 static rt_err_t imu_open(rt_device_t dev, rt_uint16_t oflag)
 {
-    rt_err_t result;
     (void)dev;
-    (void)oflag;
     if (!g_ready)
     {
         return -RT_EIO;
     }
     rt_mutex_take(&g_imu_lock, RT_WAITING_FOREVER);
-    result = imu_set_capture(imu_capture);
-    g_opened = result == RT_EOK;
+    g_capture_pending = (oflag & IMU_OFLAG_DEFER_CAPTURE) != 0u;
+    const rt_err_t result = g_capture_pending ? RT_EOK : imu_set_capture(imu_capture);
+    g_opened = !g_capture_pending && result == RT_EOK;
     rt_mutex_release(&g_imu_lock);
     return result;
 }
@@ -532,6 +540,7 @@ static rt_err_t imu_close(rt_device_t dev)
     rt_mutex_take(&g_imu_lock, RT_WAITING_FOREVER);
     (void)imu_set_capture(NULL);
     g_opened = 0u;
+    g_capture_pending = false;
     imu_abort_transfer();
     g_tail = g_head;
     g_sample_tail = g_sample_head;
@@ -551,12 +560,23 @@ static rt_ssize_t imu_read(rt_device_t dev, rt_off_t pos, void *buffer,
     }
 
     rt_mutex_take(&g_imu_lock, RT_WAITING_FOREVER);
+    if (g_capture_pending)
+    {
+        const rt_err_t result = imu_set_capture(imu_capture);
+        if (result != RT_EOK)
+        {
+            rt_mutex_release(&g_imu_lock);
+            return result;
+        }
+        g_opened = 1u;
+        g_capture_pending = false;
+    }
     if (g_sample_tail == g_sample_head)
     {
         rt_mutex_release(&g_imu_lock);
         return 0;
     }
-    *sample = g_ring[g_sample_tail & (IMU_SLOTS - 1u)];
+    *sample = g_ring[g_sample_tail & (IMU_RAW_SLOTS - 1u)];
     __DMB();
     g_sample_tail++;
     rt_mutex_release(&g_imu_lock);

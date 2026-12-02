@@ -122,7 +122,8 @@ public:
      * advances every call; the covariance advances only on a decimation
      * boundary (see kCovarianceDecimationSteps).
      */
-    Status propagate(const ImuIncrement &increment);
+    /* Shadow replay can defer the Euler projection until nominal() or a heading update. */
+    Status propagate(const ImuIncrement &increment, bool materialize_euler = true);
 
     /* True when the covariance accumulator is empty, i.e. the current state is
      * a legal checkpoint / replay-commit boundary. */
@@ -155,8 +156,8 @@ public:
     /*
      * GNSS antenna velocity update.  The observation model includes the lever
      * arm rotation term and the navigation-frame rotation term of spec 05
-     * §3.2; 'obs.omega_ib' is the time-aligned, bias/scale compensated body
-     * angular rate at the measurement epoch.
+     * §3.2; 'obs.omega_ib' is the raw, time-aligned body angular rate at the
+     * measurement epoch. The model compensates the bias and scale once.
      */
     Status updateGnssVelocity(const GnssVelocityObs &obs);
 
@@ -168,7 +169,7 @@ public:
     Status updateBaro(const BaroObs &obs);
     Status updateHeading(double heading_rad, double variance_rad2);
 
-    const QuadNominal &nominal() const { return nominal_; }
+    const QuadNominal &nominal() const;
     const Mat22 &covariance() const { return covariance_; }
     const QuadConfig &config() const { return config_; }
     const QuadDiagnostics &diagnostics() const { return diagnostics_; }
@@ -251,12 +252,13 @@ private:
     Status applyAcceptedUpdate(int m, const double *dz, const double *h, UpdateKind kind);
 
     QuadConfig config_;
-    QuadNominal nominal_;
+    mutable QuadNominal nominal_;
     Mat22 covariance_;
     Vec22 dx_;
     ImuIncrement previous_increment_; /* compensated, upstream 'imupre_' */
     bool has_previous_increment_;
     bool initialized_;
+    mutable bool euler_dirty_ = false;
     QuadDiagnostics diagnostics_;
     std::uint8_t gnss_position_nis_reject_streak_ = 0u;
     std::uint8_t gnss_velocity_nis_reject_streak_ = 0u;

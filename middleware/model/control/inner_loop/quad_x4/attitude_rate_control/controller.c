@@ -9,6 +9,11 @@ volatile int32_t flight_bench_ctrl_probe[8];
 /* Stale navigation/directive/envelope/authority/permit/actuator/capability/
  * guidance headers, other validation staleness, and sample interval. */
 volatile uint32_t flight_bench_ctrl_stale[10];
+/* Missing permit, producers, permit binding, guidance binding, trajectory,
+ * mode, and pilot reference. Captures brief denials between SWD reads. */
+volatile uint32_t flight_bench_ctrl_denials[7];
+/* Last rejection details retained even after the next healthy control cycle. */
+volatile uint32_t flight_bench_ctrl_permit_denial[9];
 
 static void bench_note_stale(const ControllerInput *in)
 {
@@ -28,6 +33,15 @@ static void bench_note_stale(const ControllerInput *in)
     ++flight_bench_ctrl_stale[8];
 }
 #endif
+
+static Status control_denied(unsigned gate) {
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+  ++flight_bench_ctrl_denials[gate];
+#else
+  (void)gate;
+#endif
+  return STATUS_NOT_PERMITTED;
+}
 static int positive(const float *x, unsigned n, int zero) {
   unsigned i;
   for (i = 0; i < n; ++i)
@@ -171,7 +185,7 @@ Status controller_validate_input(const ControllerInput *in, uint32_t *epoch,
    * merely late. A filled permit whose header is genuinely stale (or whose
    * epochs no longer match) still falls through to STALE_DATA below. */
   if (p->permit_epoch == 0u && p->header.message_type == 0u)
-    return STATUS_NOT_PERMITTED;
+    return control_denied(0u);
   if (!header_valid(h, in->evaluation_time_us) ||
       h->frame_id != FRAME_LOCAL_NED || h->source_id != SOURCE_M3 ||
       in->control_time_us != h->timestamp_sample_us ||
@@ -195,7 +209,7 @@ Status controller_validate_input(const ControllerInput *in, uint32_t *epoch,
       in->safety_envelope->header.source_id != SOURCE_M4 ||
       in->authority_status->header.source_id != SOURCE_M4 ||
       g->header.source_id != SOURCE_M5)
-    return STATUS_NOT_PERMITTED;
+    return control_denied(1u);
   if (p->permit_flags != PERMIT_SCOPE_CONTROL_ACTIVE ||
       p->permit_expires_at_us <= in->evaluation_time_us || !p->permit_epoch ||
       p->state_epoch != n->state_epoch ||
@@ -206,8 +220,22 @@ Status controller_validate_input(const ControllerInput *in, uint32_t *epoch,
       in->directive->directive_expires_at_us <= in->evaluation_time_us ||
       in->directive->operation_code == PRODUCT_OP_NONE ||
       in->directive->safety_envelope_id !=
-          in->safety_envelope->safety_envelope_id)
-    return STATUS_NOT_PERMITTED;
+          in->safety_envelope->safety_envelope_id) {
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+    flight_bench_ctrl_permit_denial[0] += p->permit_flags != PERMIT_SCOPE_CONTROL_ACTIVE;
+    flight_bench_ctrl_permit_denial[1] += p->permit_expires_at_us <= in->evaluation_time_us;
+    flight_bench_ctrl_permit_denial[2] += !p->permit_epoch;
+    flight_bench_ctrl_permit_denial[3] += p->state_epoch != n->state_epoch;
+    flight_bench_ctrl_permit_denial[4] += p->directive_epoch != in->directive->directive_epoch;
+    flight_bench_ctrl_permit_denial[5] += p->authority_epoch != in->authority_status->authority_epoch ||
+        in->directive->authority_epoch != p->authority_epoch;
+    flight_bench_ctrl_permit_denial[6] += in->directive->state_epoch != n->state_epoch;
+    flight_bench_ctrl_permit_denial[7] += in->directive->directive_expires_at_us <= in->evaluation_time_us ||
+        in->directive->operation_code == PRODUCT_OP_NONE;
+    flight_bench_ctrl_permit_denial[8] += in->directive->safety_envelope_id != in->safety_envelope->safety_envelope_id;
+#endif
+    return control_denied(2u);
+  }
   if (in->actuator_capability->actuator_layout_id !=
           PRODUCT_ACTUATOR_LAYOUT_ID ||
       in->actuator_status->actuator_layout_id != PRODUCT_ACTUATOR_LAYOUT_ID ||
@@ -258,7 +286,7 @@ Status controller_validate_input(const ControllerInput *in, uint32_t *epoch,
       g->authority_epoch != p->authority_epoch ||
       g->directive_epoch != p->directive_epoch ||
       g->reference_epoch != p->reference_epoch)
-    return STATUS_NOT_PERMITTED;
+    return control_denied(3u);
   if (*mode == GUIDANCE_REFERENCE_TRAJECTORY) {
     const MotionReference *r = in->reference;
     uint32_t need = NAV_VALID_HEADING | NAV_VALID_HORIZONTAL_POSITION |
@@ -281,10 +309,10 @@ Status controller_validate_input(const ControllerInput *in, uint32_t *epoch,
         r->mission_epoch != g->mission_epoch ||
         r->current_item_id != g->current_item_id ||
         r->execution_token != g->execution_token || r->reference_kind != *mode)
-      return STATUS_NOT_PERMITTED;
+      return control_denied(4u);
     if (in->directive->operation_code == PRODUCT_OP_PILOT &&
         in->directive->guidance_mode_code != PRODUCT_GUIDANCE_MODE_POS_HOLD)
-      return STATUS_NOT_PERMITTED;
+      return control_denied(5u);
     if (!in->control_model_view)
       return STATUS_NOT_READY;
     {
@@ -366,7 +394,7 @@ Status controller_validate_input(const ControllerInput *in, uint32_t *epoch,
         r->state_epoch != n->state_epoch || r->origin_id != n->origin_id ||
         r->authority_epoch != p->authority_epoch ||
         r->directive_epoch != p->directive_epoch)
-      return STATUS_NOT_PERMITTED;
+      return control_denied(6u);
   }
   return STATUS_OK;
 }

@@ -53,6 +53,8 @@ $$
 
 PPS 间隔给出速率，RECTIMEA 给 PPS 边沿关联外部历元。BESTNAVA 的测量历元使用该外部映射换算。这样，串口排队增加的是观测年龄，观测仍落在原有物理时刻。失去外部参考后，IMU 和本地单调时间仍运行。普通 GNSS 辅助允许的映射不确定度上限为 1 ms，原点重建使用 100 µs。[时间服务](../sensor_device/time_base/systime.c) · [GNSS 历元换算](../middleware/sensor/sample_acquisition/sensor_gnss.c) · [入口时效](../middleware/contracts/contract_checks/algorithm_checks.h)
 
+正常与降级策略交接时，仍在有效期内的迟到 GNSS 历元可沿用上一策略对应的观测窗口，融合时取两者较保守的噪声。该观测归入原策略的统计。隔离会关闭旧窗口。
+
 ## 2. IMU 怎样产生惯导预测
 
 ![ESKF 递推。名义状态和协方差分别由 IMU 驱动，辅助观测通过创新检验后，更新两者供下一拍使用。](figures/eskf-recursion.png)

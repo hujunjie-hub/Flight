@@ -13,7 +13,12 @@ Status estimator_init(const ProductEstimatorConfig *config)
 
 Status estimator_push_imu(const ImuSample *sample)
 {
-    return ins_model_push_imu(sample);
+    return ins_model_push_imu(sample, true);
+}
+
+Status ins_push_imu_for_update(const ImuSample *sample)
+{
+    return ins_model_push_imu(sample, false);
 }
 
 Status estimator_push_measurement(const SensorMeasurement *sample)
@@ -49,6 +54,11 @@ Status ins_update_with_replay_deferred(uint64_t now_us, bool defer_aiding)
 Status estimator_get_snapshot(NavigationSnapshot *output)
 {
     return ins_model_get_snapshot(output);
+}
+
+Status ins_read_control_state(NavigationSnapshot *snapshot, NavigationCapability *capability)
+{
+    return ins_model_read_control_state(snapshot, capability);
 }
 
 Status estimator_get_origin(NavigationOriginSnapshot *output)

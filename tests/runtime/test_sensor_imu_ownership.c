@@ -18,7 +18,7 @@ rt_device_t rt_device_find(const char *name)
 }
 rt_err_t rt_device_open(rt_device_t dev, int flags)
 {
-    assert(dev == &device && flags == RT_DEVICE_OFLAG_RDONLY);
+    assert(dev == &device && flags == (RT_DEVICE_OFLAG_RDONLY | IMU_OFLAG_DEFER_CAPTURE));
     ++open_calls;
     device_open = 1u;
     return RT_EOK;

@@ -4,6 +4,7 @@
 #include "contract_checks/algorithm_checks.h"
 #include "observation_replay/ins_replay.hpp"
 #include "observation_replay/ins_replay_admission.hpp"
+#include "aiding_policy.hpp"
 #include "cg_acceleration.hpp"
 #include "nis_health.hpp"
 #include "backend_adapter/kf_gins_adapter.hpp"
@@ -27,6 +28,7 @@
 #if defined(FLIGHT_M3_COST_PROBE)
 extern "C" {
 volatile long long m3_time_probe[224];
+volatile uint32_t m3_gnss_policy_denial[5];
 extern volatile long long m3_cursor_probe[8]; /* defined in ins_replay.cpp */
 extern volatile long long m3_apply_probe[8];  /* defined in ins_replay.cpp */
 extern volatile long long m3_nis_kind[5];     /* defined in ins_replay.cpp */
@@ -66,6 +68,8 @@ volatile std::uint32_t g_m3_span_rejects;     /* admission refused: replay span 
  * touching the sensor task. */
 volatile std::uint32_t g_m3_push_baro;
 volatile std::uint32_t g_m3_push_mag;
+volatile std::uint32_t g_m3_gnss_policy_overlap;
+volatile std::uint32_t g_m3_buffered_imu_propagated;
 }
 
 namespace {
@@ -109,6 +113,7 @@ struct Source {
   bool present = false;
   uint16_t logical_source = 0;
   SensorUsePolicy policy{};
+  SensorUsePolicy previous_usable_policy{};
   SensorConsistencyEvidence evidence{};
   uint64_t window_start=0, last_evaluated_time=0;
   uint32_t last_evaluated_sequence=0, evaluated_kind_mask=0;
@@ -160,6 +165,8 @@ struct Estimator {
   uint32_t kinematics_revision = 0, kinematics_epoch = 0;
   bool kinematics_cached = false, cg_acceleration_valid = false;
   NavigationOriginSnapshot origin{};
+  kfg::Vec3 origin_blh{};
+  kfg::Mat3 origin_to_ned{};
   NavigationCapability capability{};
   EstimatorHealth health{};
   ins::NisCapabilityLatch nis_health;
@@ -257,6 +264,15 @@ uint64_t replay_period_start=0;
 volatile uint32_t replay_bench_timing[8];
 #endif
 #define nav (*nav_ptr)
+
+void set_origin_coordinates(double latitude_deg, double longitude_deg, double height_m) {
+  nav.origin.latitude_deg = latitude_deg;
+  nav.origin.longitude_deg = longitude_deg;
+  nav.origin.ellipsoid_height_m = height_m;
+  nav.origin_blh = kfg::vec3(latitude_deg * kfg::kD2R, longitude_deg * kfg::kD2R, height_m);
+  nav.origin_to_ned = kfg::earthDR(nav.origin_blh);
+  nav.kinematics_cached = false;
+}
 constexpr double kD2R = 0.017453292519943295;
 #if defined(FLIGHT_M3_BENCH_ALL_AIDING) || defined(FLIGHT_M3_FULL_RATE_AIDING)
 /* Four-source replay uses a 200 ms job deadline and a larger token
@@ -1027,12 +1043,10 @@ void publish_cg_uncertainty(const kfg::QuadNominal &nominal,
 bool compute_kinematics(NavStateCore &out) {
   const auto &n = nav.active().nominal();
   const auto &cov = nav.active().covariance();
-  const auto origin = kfg::vec3(nav.origin.latitude_deg * kD2R,
-                                nav.origin.longitude_deg * kD2R,
-                                nav.origin.ellipsoid_height_m);
-  auto geodetic_delta = n.pos - origin;
-  geodetic_delta(1, 0) = std::remainder(geodetic_delta(1, 0), 2 * kfg::kPi);
-  const auto dp = kfg::matvec(kfg::earthDR(origin), geodetic_delta);
+  auto geodetic_delta = n.pos - nav.origin_blh;
+  if (std::fabs(geodetic_delta(1, 0)) > kfg::kPi)
+    geodetic_delta(1, 0) = std::remainder(geodetic_delta(1, 0), 2 * kfg::kPi);
+  const auto dp = kfg::matvec(nav.origin_to_ned, geodetic_delta);
   const auto lever =
       kfg::vec3(nav.config.payload.imu_to_vehicle_reference_frd_m[0],
                 nav.config.payload.imu_to_vehicle_reference_frd_m[1],
@@ -1277,9 +1291,8 @@ __attribute__((noinline)) Status align_sample(const kfg::ImuSample &in,
         (nav.initial_gnss.quality_flags &
          (GNSS_Q_POSITION_VALID | GNSS_Q_POSITION_COV_VALID)) ==
             (GNSS_Q_POSITION_VALID | GNSS_Q_POSITION_COV_VALID)) {
-      nav.origin.latitude_deg = nav.initial_gnss.latitude_deg;
-      nav.origin.longitude_deg = nav.initial_gnss.longitude_deg;
-      nav.origin.ellipsoid_height_m = nav.initial_gnss.altitude_m;
+      set_origin_coordinates(nav.initial_gnss.latitude_deg, nav.initial_gnss.longitude_deg,
+                             nav.initial_gnss.altitude_m);
       nav.origin.valid_mask |= 2u;
       nav.position_observed = true;
       nav.last_gnss = nav.initial_gnss.header.timestamp_sample_us;
@@ -1420,9 +1433,8 @@ extern "C" Status ins_model_init(const ProductEstimatorConfig *config) {
   nav.sequence = 0;
   nav.state_time = 0;
   nav.origin = {};
-  nav.origin.latitude_deg = p.initial_latitude_deg;
-  nav.origin.longitude_deg = p.initial_longitude_deg;
-  nav.origin.ellipsoid_height_m = p.initial_ellipsoid_height_m;
+  set_origin_coordinates(p.initial_latitude_deg, p.initial_longitude_deg,
+                         p.initial_ellipsoid_height_m);
   nav.origin.local_radius_limit_m = p.local_radius_limit_m;
   nav.origin.valid_mask = p.initial_origin_valid_mask;
   nav.snapshot = {};
@@ -1483,6 +1495,13 @@ extern "C" Status ins_model_set_sensor_policy(const SensorUsePolicy *policy,
            s->policy.degraded_noise_profile_id))
     return STATUS_INVALID_ARGUMENT;
   const bool changed=!s->present || policy->policy_epoch!=s->policy.policy_epoch;
+  if (changed) {
+    s->previous_usable_policy = {};
+    if (s->present && policy->use_state != SENSOR_USE_REJECT &&
+        s->policy.use_state != SENSOR_USE_REJECT &&
+        same_clock(&s->policy.header, &policy->header))
+      s->previous_usable_policy = s->policy;
+  }
   s->present = true;
   s->policy = *policy;
   if(changed) clear_evidence(*s);
@@ -1497,12 +1516,17 @@ extern "C" Status ins_model_set_sensor_policy(const SensorUsePolicy *policy,
 volatile uint32_t flight_bench_imu_loss[6];
 #endif
 
-extern "C" Status ins_model_push_imu(const ImuSample *sample) {
+extern "C" Status ins_model_push_imu(const ImuSample *sample, bool publish_state) {
   if (!nav_ptr || !nav.initialized)
     return STATUS_NOT_READY;
   ClockInstant now{};
-  if (!sample || !clock_now(now) ||
-      !header_valid(&sample->header, now.monotonic_us) ||
+  if (!sample || !clock_now(now))
+    return STATUS_INVALID_ARGUMENT;
+  ContractHeader propagation_header{};
+  const bool live_header = header_valid(&sample->header, now.monotonic_us);
+  const bool buffered = !live_header && !publish_state && nav.ready &&
+      ins::bufferedImuPropagationHeader(sample->header, now.monotonic_us, propagation_header);
+  if ((!live_header && !buffered) ||
       !same_clock(&sample->header, &nav.snapshot.header) ||
       sample->header.frame_id != FRAME_BODY_FRD ||
       sample->header.source_id != SOURCE_IMU ||
@@ -1581,12 +1605,15 @@ extern "C" Status ins_model_push_imu(const ImuSample *sample) {
       return STATUS_NUMERIC_ERROR;
     }
     nav.history.pushImu(in.sample_time_us, increment, in.sequence);
+    if (buffered)
+      ++g_m3_buffered_imu_propagated;
     if (nav.state_time - nav.last_checkpoint >= 8000)
       checkpoint();
     nav.health.common.last_success_time_us = now.monotonic_us;
     nav.health.common.consecutive_error_count = 0;
   }
-  publish(now.monotonic_us);
+  if (publish_state)
+    publish(now.monotonic_us);
   return STATUS_OK;
 }
 
@@ -1800,20 +1827,30 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
     return STATUS_UNSUPPORTED;
   }
   source=find_source(measurement->sensor_instance_id);
-  const bool normal_allowed=permitted(measurement->sensor_instance_id,*h,now.monotonic_us);
+  const bool current_allowed = permitted(measurement->sensor_instance_id, *h, now.monotonic_us);
+  const bool previous_allowed = !current_allowed && source &&
+      measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS &&
+      ins::permitsDelayedGnss(source->policy, source->previous_usable_policy, *h, now.monotonic_us);
+  const bool normal_allowed = current_allowed || previous_allowed;
   const bool probe_allowed=source && source->policy.use_state==SENSOR_USE_REJECT &&
     (source->policy.evaluation_flags & SENSOR_USE_EVAL_ALLOW_SHADOW) &&
     same_clock(&source->policy.header,h) &&
     source->policy.effective_time_us<=h->timestamp_sample_us &&
     source->policy.header.valid_until_us>now.monotonic_us && source->policy.policy_expires_at_us>now.monotonic_us;
-  if (!header_valid(h, now.monotonic_us) ||
-      !same_clock(h, &measurement->header) ||
-      h->timestamp_sample_us != measurement->header.timestamp_sample_us ||
-      calibration != p.calibration_version ||
-      (!normal_allowed && !probe_allowed)) {
+  const bool payload_header_valid = header_valid(h, now.monotonic_us) &&
+      same_clock(h, &measurement->header) &&
+      h->timestamp_sample_us == measurement->header.timestamp_sample_us &&
+      calibration == p.calibration_version;
+  if (!payload_header_valid || (!normal_allowed && !probe_allowed)) {
 #if defined(FLIGHT_M3_COST_PROBE)
-    if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS)
+    if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS) {
       ++m3_probe_gnss_gate_reject;
+      if (!payload_header_valid) ++m3_gnss_policy_denial[0];
+      else if (!source) ++m3_gnss_policy_denial[1];
+      else if (source->policy.use_state == SENSOR_USE_REJECT) ++m3_gnss_policy_denial[2];
+      else if (source->policy.effective_time_us > h->timestamp_sample_us) ++m3_gnss_policy_denial[3];
+      else ++m3_gnss_policy_denial[4];
+    }
 #endif
     return STATUS_NOT_PERMITTED;
   }
@@ -1828,6 +1865,8 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
     }
   } else if (h->source_mapping_epoch)
     return STATUS_INVALID_ARGUMENT;
+  if (previous_allowed)
+    ++g_m3_gnss_policy_overlap;
   if(source->mapping_domain!=h->source_clock_domain_id || source->mapping_epoch!=h->source_mapping_epoch)
     clear_evidence(*source);
   source->mapping_domain=h->source_clock_domain_id;source->mapping_epoch=h->source_mapping_epoch;
@@ -1933,8 +1972,7 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
         kfg::matvec(kfg::earthDR(nominal.pos), predicted_blh - measured_blh);
     kfg::Vec3 omega{};
     for (int i = 0; i < 3; ++i)
-      omega(i, 0) = (nav.last_imu.gyro_frd_radps[i] - nominal.gyrbias(i, 0)) /
-                    (1.0 + nominal.gyrscale(i, 0));
+      omega(i, 0) = nav.last_imu.gyro_frd_radps[i];
     const kfg::Vec3 predicted_vel =
         kfg::gnssVelocityPrediction(nominal, nav.active().config(), omega);
     const kfg::Vec3 dz_vel =
@@ -2055,11 +2093,16 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
     r.id.source_id = h->source_id;
     r.id.source_sequence = h->sequence;
     r.sample_time_us = h->timestamp_sample_us;
-    r.policy_epoch = source->policy.policy_epoch;
-    r.noise_profile = source->policy.degraded_noise_profile_id;
+    /* Old-epoch measurements can aid navigation, but cannot earn probation
+     * credit under a newer policy. Retain the lower trust if either was degraded. */
+    const bool degraded = source->policy.use_state == SENSOR_USE_DEGRADED ||
+        (previous_allowed && source->previous_usable_policy.use_state == SENSOR_USE_DEGRADED);
+    r.policy_epoch = previous_allowed ? source->previous_usable_policy.policy_epoch
+                                      : source->policy.policy_epoch;
+    r.noise_profile = degraded ? 1u : source->policy.degraded_noise_profile_id;
     r.calibration_version = calibration;
     r.mapping_epoch = h->source_mapping_epoch;
-    if (source->policy.use_state == SENSOR_USE_DEGRADED) {
+    if (degraded) {
       if (r.id.kind == ins::ObservationKind::kMagHeading)
         r.b[0] *= 4;
       else
@@ -2368,7 +2411,7 @@ static Status catch_up_candidate() {
     increment.dt = slot.dt_us * 1e-6;
     increment.dtheta = kfg::vec3(slot.dtheta[0], slot.dtheta[1], slot.dtheta[2]);
     increment.dvel = kfg::vec3(slot.dvel[0], slot.dvel[1], slot.dvel[2]);
-    const auto status = nav.shadow().propagate(increment);
+    const auto status = nav.shadow().propagate(increment, false);
     if (!clock_now(after) || after.monotonic_us < before.monotonic_us)
       return STATUS_STALE_DATA;
 #if defined(FLIGHT_M3_COST_PROBE)
@@ -2944,6 +2987,20 @@ extern "C" Status ins_model_get_snapshot(NavigationSnapshot *out) {
   return nav.ready ? (out->core.valid_mask ? STATUS_OK : STATUS_STALE_DATA)
                    : STATUS_NOT_READY;
 }
+extern "C" Status ins_model_read_control_state(NavigationSnapshot *snapshot,
+                                                NavigationCapability *capability) {
+  if (!snapshot || !capability)
+    return STATUS_INVALID_ARGUMENT;
+  if (!nav_ptr || !nav.initialized)
+    return STATUS_NOT_READY;
+  ClockInstant clock{};
+  if (!clock_now(clock))
+    return STATUS_STALE_DATA;
+  publish(clock.monotonic_us);
+  *snapshot = nav.snapshot;
+  *capability = nav.capability;
+  return STATUS_OK;
+}
 extern "C" Status ins_model_get_origin(NavigationOriginSnapshot *out) {
   if (!out)
     return STATUS_INVALID_ARGUMENT;
@@ -3131,15 +3188,13 @@ extern "C" Status ins_model_reset(const EstimatorResetRequest *request) {
     nav.origin_id = request->requested_origin_id ? request->requested_origin_id
                                                  : nav.origin_id + 1;
     nav.origin.valid_mask = nav.config.payload.initial_origin_valid_mask;
-    nav.origin.latitude_deg = nav.config.payload.initial_latitude_deg;
-    nav.origin.longitude_deg = nav.config.payload.initial_longitude_deg;
-    nav.origin.ellipsoid_height_m =
-        nav.config.payload.initial_ellipsoid_height_m;
-    if(gnss_assisted) {
-      nav.origin.valid_mask=3;
-      nav.origin.latitude_deg=seed_gnss.latitude_deg;
-      nav.origin.longitude_deg=seed_gnss.longitude_deg;
-      nav.origin.ellipsoid_height_m=seed_gnss.altitude_m;
+    if (gnss_assisted) {
+      nav.origin.valid_mask = 3;
+      set_origin_coordinates(seed_gnss.latitude_deg, seed_gnss.longitude_deg, seed_gnss.altitude_m);
+    } else {
+      set_origin_coordinates(nav.config.payload.initial_latitude_deg,
+                             nav.config.payload.initial_longitude_deg,
+                             nav.config.payload.initial_ellipsoid_height_m);
     }
   }
   nav.reset_event.new_origin_id = nav.origin_id;

@@ -10,15 +10,17 @@
 
 namespace kfg {
 
-void inertialRate(const Vec3 &blh, const Vec3 &vel_ned, Vec3 &wie_n, Vec3 &wen_n) {
+void inertialRate(double lat, double h, const Vec3 &vel_ned,
+                  Vec3 &wie_n, Vec3 &wen_n, double *gravity_mps2) {
+    const double sin_lat = std::sin(lat);
     double rm, rn;
-    meridianPrimeVerticalRadius(blh(0, 0), rm, rn);
-    const double h = blh(2, 0);
-    const double lat = blh(0, 0);
+    meridianPrimeVerticalRadiusFromSine(sin_lat, rm, rn);
+    if (gravity_mps2)
+        *gravity_mps2 = gravityFromSine(sin_lat, h);
 
     wie_n(0, 0) = WGS84_WIE * std::cos(lat);
     wie_n(1, 0) = 0.0;
-    wie_n(2, 0) = -WGS84_WIE * std::sin(lat);
+    wie_n(2, 0) = -WGS84_WIE * sin_lat;
 
     wen_n(0, 0) = vel_ned(1, 0) / (rn + h);
     wen_n(1, 0) = -vel_ned(0, 0) / (rm + h);

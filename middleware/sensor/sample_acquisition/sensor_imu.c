@@ -81,7 +81,7 @@ Status sensor_imu_start(void (*notify)(void))
 
 #ifndef FLIGHT_SIM_LINK
     rt_device_t device = rt_device_find(IMU_DEVICE_NAME);
-    if (!device || rt_device_open(device, RT_DEVICE_OFLAG_RDONLY) != RT_EOK)
+    if (!device || rt_device_open(device, RT_DEVICE_OFLAG_RDONLY | IMU_OFLAG_DEFER_CAPTURE) != RT_EOK)
     {
         return STATUS_NOT_READY;
     }
@@ -176,10 +176,15 @@ Status sensor_imu_read(const sensor_imu_config_t *config, sensor_context_t *cont
         *arrival_us = message.arrival_us;
         return STATUS_OK;
     }
-    if (!imu || rt_device_read(imu, 0, &raw, sizeof(raw)) != (rt_ssize_t)sizeof(raw))
+    if (!imu)
     {
         return STATUS_NOT_READY;
     }
+    const rt_ssize_t size = rt_device_read(imu, 0, &raw, sizeof(raw));
+    if (size == 0)
+        return STATUS_NOT_READY;
+    if (size != (rt_ssize_t)sizeof(raw))
+        return STATUS_INVALID_ARGUMENT;
     *arrival_us = 0u;
     if (clock_now_us(arrival_us) || (raw.flags & IMU_FLAG_TRANSPORT_ERROR) ||
         clock_ticks_to_mono_us(raw.capture_tick, context->time_epoch, &capture_us))
