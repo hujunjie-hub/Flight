@@ -273,6 +273,26 @@ static void test_adrc(void)
     assert(fabsf(rate) < 0.002f);
 }
 
+static void test_sim_return_brakes_overshoot(void)
+{
+    NmpcFixture fixture;
+    NmpcResult feedforward, landing;
+    VehicleDirective directive = {0};
+    const float previous[3] = {0};
+    assert(nmpc_fixture_init(&fixture) == STATUS_OK);
+    fixture.input.directive = &directive;
+    fixture.navigation.core.position_ned_m[0] = -0.25f;
+    fixture.navigation.core.velocity_ned_mps[0] = -0.6f;
+    directive.policy_id = 2u;
+    directive.operation_code = PRODUCT_OP_RETURN;
+    directive.payload.target_valid_mask = PRODUCT_DIRECTIVE_TARGET_POSITION;
+    assert(nmpc_plan(&fixture.input, &fixture.config.payload, previous, 0u, &feedforward) == STATUS_OK);
+    directive.payload.target_valid_mask = 0u;
+    assert(nmpc_plan(&fixture.input, &fixture.config.payload, previous, 0u, &landing) == STATUS_OK);
+    assert(landing.acceleration[0] > 0.0f && landing.acceleration[0] <= 0.30001f);
+    assert(landing.constraint_violation <= 0.001f && landing.cost < feedforward.cost);
+}
+
 static void test_fms_feedback(void)
 {
     static FmsEngine engine;
@@ -316,11 +336,53 @@ static void test_fms_feedback(void)
     assert(engine.tracking_envelope_epoch == 4u && engine.tracking_speed_scale == 1.0f);
 }
 
+static void test_sim_return_keeps_final_leg(void)
+{
+    static FmsEngine engine;
+    static FmsPolicy policy;
+    NavigationSnapshot nav = {0};
+    FmsInputs input = {.nav = &nav, .nav_ok = 1u, .now_us = 1000000u};
+    engine.policy = &policy;
+    policy.arrival_dwell_us = 500000u;
+    engine.config.payload.output_policy_id = 2u;
+    engine.flight.arm_state = ARM_STATE_ARMED;
+    engine.flight.flight_mode = FLIGHT_MODE_AUTO_RETURN;
+    engine.flight.directive_epoch = 1u;
+    engine.home.valid = 1u;
+    nav.origin_id = nav.state_epoch = 1u;
+    nav.core.valid_mask = NAV_VALID_HORIZONTAL_POSITION | NAV_VALID_VERTICAL_POSITION |
+                         NAV_VALID_HORIZONTAL_VELOCITY | NAV_VALID_VERTICAL_VELOCITY;
+    nav.core.position_ned_m[0] = 2.0f;
+    nav.core.position_ned_m[2] = -2.0f;
+    fms_route_segment_tick(&engine, &input);
+    assert(engine.route.planned && !engine.route.active);
+
+    nav.core.position_ned_m[0] = -4.5f;
+    fms_route_segment_tick(&engine, &input);
+    assert(!engine.route.active && engine.flight.directive_epoch == 1u);
+
+    ++engine.flight.directive_epoch;
+    fms_route_segment_tick(&engine, &input);
+    assert(engine.route.active && engine.flight.directive_epoch == 3u);
+    assert(engine.route.position_ned_m[0] == -2.25f);
+    nav.core.position_ned_m[0] = -2.25f;
+    engine.permit.active = 1u;
+    engine.permit.scope = PERMIT_SCOPE_CONTROL_ACTIVE;
+    engine.permit.directive_epoch = engine.flight.directive_epoch;
+    fms_route_segment_tick(&engine, &input);
+    assert(engine.route.active);
+    input.now_us += policy.arrival_dwell_us;
+    fms_route_segment_tick(&engine, &input);
+    assert(engine.route.planned && !engine.route.active && engine.flight.directive_epoch == 4u);
+}
+
 int main(void)
 {
     test_nonlinear_plan();
     test_adrc();
     test_fms_feedback();
+    test_sim_return_keeps_final_leg();
+    test_sim_return_brakes_overshoot();
     test_control_entry_points(false);
     test_control_entry_points(true);
     puts("PASS: NMPC constraints and cadence, ADRC disturbance rejection, FMS feedback and M6 ports");

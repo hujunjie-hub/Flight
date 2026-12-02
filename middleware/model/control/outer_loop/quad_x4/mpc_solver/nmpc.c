@@ -408,6 +408,19 @@ static int limits_valid(const SolverLimits *limits)
     return 1;
 }
 
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+/* Landing approaches end with zero horizontal feedforward. Offer the solver
+ * a braking candidate based on the measured tracking error before refining
+ * the short horizon. The same constraints and objective select the plan. */
+static int use_sim_landing_seed(const VehicleDirective *directive)
+{
+    return directive && directive->policy_id == 2u &&
+           (directive->operation_code == PRODUCT_OP_LAND ||
+            (directive->operation_code == PRODUCT_OP_RETURN &&
+             !(directive->payload.target_valid_mask & PRODUCT_DIRECTIVE_TARGET_POSITION)));
+}
+#endif
+
 Status nmpc_plan(const ControllerInput *input, const ProductControllerConfigPayload *config,
                  const float seed[3], uint64_t deadline_us, NmpcResult *out)
 {
@@ -481,6 +494,37 @@ Status nmpc_plan(const ControllerInput *input, const ProductControllerConfigPayl
         return finish_solve(STATUS_DEADLINE_MISSED);
     if (!isfinite(best_cost))
         return finish_solve(STATUS_NUMERIC_ERROR);
+
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+    if (use_sim_landing_seed(input->directive) && !budget_expired(refinement_reserve_us)) {
+        memcpy(work.trial, work.feedforward, sizeof(work.trial));
+        for (unsigned k = 0; k < MOVES; ++k) {
+            const float t = k * step_s;
+            const ProductMotionPoint *target = k ? &work.points[k - 1u] : &point;
+            for (unsigned axis = 0; axis < 2u; ++axis) {
+                const float position_error = target->position_ned_m[axis] -
+                    (initial.position[axis] + t * initial.velocity[axis]);
+                const float velocity_error = target->velocity_ned_mps[axis] - initial.velocity[axis];
+                work.trial[k][axis] += config->fallback_kp_per_s2[axis] * position_error +
+                    config->fallback_kd_per_s[axis] * velocity_error;
+            }
+        }
+        int trial_aborted = 0;
+        if (constrain_moves(&limits, seed, work.trial, refinement_reserve_us, &trial_aborted)) {
+            float violation = 0.0f;
+            const float cost = rollout(&limits, initial, seed, work.trial, &violation, 0,
+                                       refinement_reserve_us, &trial_aborted);
+            if (!trial_aborted && isfinite(cost) && violation <= constraint_tolerance &&
+                (best_violation > constraint_tolerance || cost < best_cost)) {
+                memcpy(work.best, work.trial, sizeof(work.best));
+                best_cost = rollout(&limits, initial, seed, work.best, &best_violation,
+                                    1, 0u, &aborted);
+                if (aborted)
+                    return finish_solve(STATUS_DEADLINE_MISSED);
+            }
+        }
+    }
+#endif
 
     out->step_norm = 0.0f;
     for (unsigned sweep = 0; sweep < SWEEPS; ++sweep) {

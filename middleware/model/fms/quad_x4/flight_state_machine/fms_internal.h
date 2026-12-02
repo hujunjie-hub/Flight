@@ -116,6 +116,7 @@ typedef struct {
   uint32_t origin_id;
   uint32_t directive_epoch;
   uint8_t mode;
+  uint8_t planned;
   uint8_t active;
 } FmsRouteSegment;
 #endif
@@ -315,6 +316,9 @@ uint8_t fms_capable_for_mode(const FmsEngine *e, const FmsInputs *in, uint8_t mo
 uint32_t fms_mode_required_nav(uint8_t mode);
 uint8_t fms_mode_is_auto(uint8_t mode);
 uint8_t fms_mode_is_pilot(uint8_t mode);
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+void fms_route_segment_tick(FmsEngine *e, const FmsInputs *in);
+#endif
 
 /* ---- engine (fms.c) ---- */
 Status fms_engine_init(FmsEngine *e, const ProductFmsConfig *config);

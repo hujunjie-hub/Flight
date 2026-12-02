@@ -11,7 +11,7 @@ inner=$control/inner_loop/quad_x4
 outer=$control/outer_loop/quad_x4
 fms=middleware/model/fms/quad_x4
 
-"${CC:-cc}" -std=c99 -O2 -Wall -Wextra -Werror -ffp-contract=off \
+"${CC:-cc}" -std=c99 -O2 -Wall -Wextra -Werror -ffp-contract=off -DFLIGHT_HOST_TEST \
     -ffunction-sections -fdata-sections \
     -I middleware/contracts -I "$control" -I "$inner" \
     -I middleware/model/fms -I "$fms" \
@@ -26,7 +26,8 @@ fms=middleware/model/fms/quad_x4
     "$inner/attitude_rate_control/rate_adrc.c" \
     "$inner/control_allocation/control_allocation.c" \
     "$inner/simulation_config/quad_x4_controller_sim_config.c" \
-    "$fms/flight_safety/fms_safety.c" "$fms/flight_state_machine/fms.c" \
+    "$fms/flight_safety/fms_safety.c" "$fms/flight_safety/actuation_permit.c" \
+    "$fms/flight_state_machine/fms.c" \
     -Wl,--gc-sections -lm -o "$binary"
 "$binary"
 

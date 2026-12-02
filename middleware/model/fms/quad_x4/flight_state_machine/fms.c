@@ -1166,7 +1166,7 @@ static void fms_route_rebind(FmsEngine *e)
  * The mission snapshot and token still describe the commissioned waypoint.
  * The bounded step leaves margin against the 6.2 s M5 planning horizon and
  * M5 still verifies the actual interpolated path and its complete envelope. */
-static void fms_route_segment_tick(FmsEngine *e, const FmsInputs *in)
+void fms_route_segment_tick(FmsEngine *e, const FmsInputs *in)
 {
   FmsRouteSegment *route = &e->route;
   const uint8_t mode = e->flight.flight_mode;
@@ -1182,17 +1182,23 @@ static void fms_route_segment_tick(FmsEngine *e, const FmsInputs *in)
       !fms_finite3(in->nav->core.position_ned_m) || !fms_finite3(in->nav->core.velocity_ned_mps)) {
     if (route->active && route->directive_epoch == e->flight.directive_epoch)
       fms_route_rebind(e);
+    route->planned = 0u;
     route->active = 0u;
     return;
   }
 
   const NavStateCore *nav = &in->nav->core;
   const uint64_t token = mission ? e->mission.token : 0u;
-  const uint8_t same_route = route->active && route->mode == mode &&
+  const uint8_t same_route = route->planned && route->mode == mode &&
       route->mission_token == token && route->authority_epoch == e->authority.epoch &&
       route->directive_epoch == e->flight.directive_epoch &&
       route->state_epoch == in->nav->state_epoch && route->origin_id == in->nav->origin_id;
   if (same_route) {
+    /* The final leg remains bound until this route's identity changes. A
+     * tracking overshoot must not insert a new intermediate target into an
+     * already authorized approach or restart the landing sequence. */
+    if (!route->active)
+      return;
     const float dx = nav->position_ned_m[0] - route->position_ned_m[0];
     const float dy = nav->position_ned_m[1] - route->position_ned_m[1];
     const float dz = nav->position_ned_m[2] - route->position_ned_m[2];
@@ -1222,7 +1228,13 @@ static void fms_route_segment_tick(FmsEngine *e, const FmsInputs *in)
   const uint8_t replacing_target = route->active && route->directive_epoch == e->flight.directive_epoch;
   route->active = fms_finite(pieces) && pieces > 1.0f &&
       (mission || goal[2] - nav->position_ned_m[2] >= 0.6f);
+  route->planned = 1u;
   route->settled_since_us = 0u;
+  route->mission_token = token;
+  route->authority_epoch = e->authority.epoch;
+  route->state_epoch = in->nav->state_epoch;
+  route->origin_id = in->nav->origin_id;
+  route->mode = mode;
   if (route->active) {
     const float fraction = 1.0f / pieces;
     route->position_ned_m[0] = nav->position_ned_m[0] + fraction * dx;
@@ -1230,11 +1242,6 @@ static void fms_route_segment_tick(FmsEngine *e, const FmsInputs *in)
     route->position_ned_m[2] = nav->position_ned_m[2] + fraction * dz;
     route->yaw_rad = wp ? wp->yaw_rad : 0.0f;
     route->arrival_radius_m = fminf(0.15f, fraction * distance * 0.25f);
-    route->mission_token = token;
-    route->authority_epoch = e->authority.epoch;
-    route->state_epoch = in->nav->state_epoch;
-    route->origin_id = in->nav->origin_id;
-    route->mode = mode;
   }
   if (replacing_target || route->active) fms_route_rebind(e);
   route->directive_epoch = e->flight.directive_epoch;

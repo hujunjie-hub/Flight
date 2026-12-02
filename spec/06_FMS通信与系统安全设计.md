@@ -61,6 +61,8 @@ $$
 
 普通返航先检查 Home、导航和路径能力。由任务或位置保持交接时，等到保持控制绑定有效再切入返航，准备最长 6 s。到达 Home 附近且确认接地才完成操作。[任务推进代码](../middleware/model/fms/quad_x4/mission_lifecycle/mission_lifecycle.c) · [返航操作跟踪](../middleware/model/fms/quad_x4/flight_state_machine/fms.c)
 
+SIL 分段规划会记录当前目标及其任务、授权、指令和导航绑定。中间段达到位置、速度和停留条件后，推进至下一段。进入最终段后，即使短时越过 Home，也沿同一参考收敛。目标或绑定变化后才重新分段，避免重新签发中间目标而打断进近。[仿真航段规划](../middleware/model/fms/quad_x4/flight_state_machine/fms.c)
+
 ## 4. 故障怎么改变决策
 
 ### 4.1 先分级，再选择动作
