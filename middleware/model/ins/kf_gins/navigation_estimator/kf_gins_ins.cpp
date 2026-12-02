@@ -28,11 +28,15 @@
 #if defined(FLIGHT_M3_COST_PROBE)
 extern "C" {
 volatile long long m3_time_probe[224];
-volatile uint32_t m3_gnss_policy_denial[5];
 extern volatile long long m3_cursor_probe[8]; /* defined in ins_replay.cpp */
 extern volatile long long m3_apply_probe[8];  /* defined in ins_replay.cpp */
 extern volatile long long m3_nis_kind[5];     /* defined in ins_replay.cpp */
 extern volatile uint32_t SystemCoreClock;
+}
+#endif
+#if defined(FLIGHT_M3_COST_PROBE) || defined(FLIGHT_BENCH_CLOSED_LOOP)
+extern "C" {
+volatile uint32_t m3_gnss_policy_denial[5];
 }
 #endif
 
@@ -67,6 +71,7 @@ volatile std::uint32_t g_m3_replay_status[kfg::kErrCovarianceDegraded + 1];
 #ifdef FLIGHT_BENCH_CLOSED_LOOP
 /* Published active consistency rejections by observation kind, excluding probes. */
 volatile std::uint32_t g_m3_active_innovation_rejects[4];
+volatile std::uint32_t g_m3_gnss_admitted_catchup;
 #endif
 volatile std::uint32_t g_m3_commit_stale;     /* candidate could not be committed (stale) */
 volatile std::uint32_t g_m3_span_rejects;     /* admission refused: replay span bound */
@@ -1631,12 +1636,16 @@ extern "C" Status ins_model_push_imu(const ImuSample *sample, bool publish_state
 }
 
 extern "C" Status
-ins_model_push_measurement(const SensorMeasurement *measurement) {
+ins_model_push_measurement(const SensorMeasurement *measurement, uint64_t admitted_at_us) {
   if (!nav_ptr || !nav.initialized)
     return STATUS_NOT_READY;
   ClockInstant now{};
-  if (!measurement || !clock_now(now) ||
-      !header_valid(&measurement->header, now.monotonic_us) ||
+  if (!measurement || !clock_now(now))
+    return STATUS_INVALID_ARGUMENT;
+  const bool queued_gnss = measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS &&
+      ins::admittedGnssStillUsable(measurement->header, admitted_at_us, now.monotonic_us);
+  const uint64_t header_check_us = queued_gnss ? admitted_at_us : now.monotonic_us;
+  if (!header_valid(&measurement->header, header_check_us) ||
       !same_clock(&measurement->header, &nav.snapshot.header)) {
 #if defined(FLIGHT_M3_COST_PROBE)
     if (measurement &&
@@ -1850,14 +1859,20 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
     same_clock(&source->policy.header,h) &&
     source->policy.effective_time_us<=h->timestamp_sample_us &&
     source->policy.header.valid_until_us>now.monotonic_us && source->policy.policy_expires_at_us>now.monotonic_us;
-  const bool payload_header_valid = header_valid(h, now.monotonic_us) &&
+  const bool payload_header_valid = header_valid(h, header_check_us) &&
       same_clock(h, &measurement->header) &&
       h->timestamp_sample_us == measurement->header.timestamp_sample_us &&
+      (!queued_gnss || (h->valid_until_us == measurement->header.valid_until_us &&
+                       h->source_id == measurement->header.source_id &&
+                       h->source_clock_domain_id == measurement->header.source_clock_domain_id &&
+                       h->source_mapping_epoch == measurement->header.source_mapping_epoch)) &&
       calibration == p.calibration_version;
   if (!payload_header_valid || (!normal_allowed && !probe_allowed)) {
-#if defined(FLIGHT_M3_COST_PROBE)
+#if defined(FLIGHT_M3_COST_PROBE) || defined(FLIGHT_BENCH_CLOSED_LOOP)
     if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS) {
+#if defined(FLIGHT_M3_COST_PROBE)
       ++m3_probe_gnss_gate_reject;
+#endif
       if (!payload_header_valid) ++m3_gnss_policy_denial[0];
       else if (!source) ++m3_gnss_policy_denial[1];
       else if (source->policy.use_state == SENSOR_USE_REJECT) ++m3_gnss_policy_denial[2];
@@ -2241,7 +2256,7 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
     auto &r=records[k];
     const auto accepted = nav.history.acceptObservation(
         r, now.monotonic_us, h->source_mapping_epoch,
-        source_event_validity_us(h->source_id));
+        source_event_validity_us(h->source_id) + (queued_gnss ? ins::kGnssQueueBudgetUs : 0u));
     if (accepted != ins::AcceptStatus::kAccepted) {
 #if defined(FLIGHT_M3_COST_PROBE)
       if (measurement->measurement_kind == PRODUCT_MEASUREMENT_GNSS)
@@ -2276,6 +2291,10 @@ ins_model_push_measurement(const SensorMeasurement *measurement) {
     ++m3_push_accept_gnss;
 #endif
   g_m3_admitted += count;
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+  if (queued_gnss)
+    ++g_m3_gnss_admitted_catchup;
+#endif
   nav.pending = true;
   nav.pending_start = std::min(nav.pending_start, h->timestamp_sample_us);
   if (nav.candidate_ready && h->timestamp_sample_us <= nav.pending_target_time)

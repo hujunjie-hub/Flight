@@ -23,7 +23,12 @@ Status ins_push_imu_for_update(const ImuSample *sample)
 
 Status estimator_push_measurement(const SensorMeasurement *sample)
 {
-    return ins_model_push_measurement(sample);
+    return ins_model_push_measurement(sample, 0u);
+}
+
+Status ins_push_queued_measurement(const SensorMeasurement *sample, uint64_t admitted_at_us)
+{
+    return ins_model_push_measurement(sample, admitted_at_us);
 }
 
 Status estimator_set_sensor_policy(const SensorUsePolicy *policy, uint64_t evaluation_time_us)

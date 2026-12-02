@@ -72,10 +72,13 @@ static uint64_t last_aiding_us[2];
  * [2] push rejects baro [3] push rejects gnss [4] push rejects mag
  * [5] measurements taken [6] gnss measurements [7] baro measurements. */
 volatile int32_t task_diag_probe[8];
-/* TEMPORARY bench diagnostic: why M3 rejected an M2-submitted observation.
+#endif
+#if defined(FLIGHT_M3_COST_PROBE) || defined(FLIGHT_BENCH_CLOSED_LOOP)
+/* Bench diagnostic: why M3 rejected an M2-submitted observation.
  * Indexed [(sensor_instance_id-1)*16 + (-Status)] so the failure cause is a
  * board-visible fact instead of an inference. */
 volatile uint32_t m3_push_reject_hist[64];
+volatile uint32_t m3_push_expired[4];
 #endif
 #if defined(FLIGHT_M3_COST_PROBE)
 /* TEMPORARY H723 bring-up FDIR recovery probe: why a consistent shadow
@@ -316,7 +319,8 @@ static void process_aiding_measurements(uint64_t now)
 {
   for (unsigned count = 0; count < RUNTIME_MEASUREMENT_CAPACITY; ++count) {
     SensorMeasurement m;
-    if(!runtime_data_take_measurement(&m)) break;
+    uint64_t admitted_at_us;
+    if(!runtime_data_take_measurement(&m, &admitted_at_us)) break;
     task_sensor_metrics_measurement(&m, &fast_bundle.nav, now);
     /* Reception evidence: a source that was isolated for missing data becomes
      * usable (probation) as soon as valid samples flow again. Without this, a
@@ -344,15 +348,20 @@ static void process_aiding_measurements(uint64_t now)
       last_aiding_us[k]=sample_us;
     }
 #endif
-    const Status push_status = estimator_push_measurement(&m);
+    const Status push_status = ins_push_queued_measurement(&m, admitted_at_us);
     if(push_status) {
-#if defined(FLIGHT_M3_COST_PROBE)
+#if defined(FLIGHT_M3_COST_PROBE) || defined(FLIGHT_BENCH_CLOSED_LOOP)
       {
         const unsigned instance = m.sensor_instance_id;
         const unsigned code = (unsigned)(-push_status);
-        if (instance >= 1u && instance <= RUNTIME_SENSOR_COUNT && code >= 1u && code < 16u)
+        if (instance >= 1u && instance <= RUNTIME_SENSOR_COUNT && code >= 1u && code < 16u) {
           ++m3_push_reject_hist[(instance - 1u) * 16u + code];
+          if (m.header.valid_until_us <= now)
+            ++m3_push_expired[instance - 1u];
+        }
       }
+#endif
+#if defined(FLIGHT_M3_COST_PROBE)
       if (m.measurement_kind == PRODUCT_MEASUREMENT_BARO) ++task_diag_probe[2];
       else if (m.measurement_kind == PRODUCT_MEASUREMENT_GNSS) ++task_diag_probe[3];
       else if (m.measurement_kind == PRODUCT_MEASUREMENT_MAG) ++task_diag_probe[4];

@@ -25,10 +25,14 @@ static uint8_t event_queue_ready;
 static uint8_t request_queue_ready;
 static uint8_t measurement_queue_ready;
 enum { EVENT_CAPACITY = 32 };
+typedef struct {
+    SensorMeasurement measurement;
+    uint64_t admitted_at_us;
+} QueuedMeasurement;
 static struct rt_messagequeue event_queue, request_queue, measurement_queue;
 rt_align(RT_ALIGN_SIZE) static uint8_t event_pool[RT_MQ_BUF_SIZE(sizeof(RuntimeEvent), EVENT_CAPACITY)];
 rt_align(RT_ALIGN_SIZE) static uint8_t request_pool[RT_MQ_BUF_SIZE(sizeof(OperationRequest), PRODUCT_MAX_PENDING_OPERATION_REQUESTS)];
-rt_align(RT_ALIGN_SIZE) static uint8_t measurement_pool[RT_MQ_BUF_SIZE(sizeof(SensorMeasurement), RUNTIME_MEASUREMENT_CAPACITY)];
+rt_align(RT_ALIGN_SIZE) static uint8_t measurement_pool[RT_MQ_BUF_SIZE(sizeof(QueuedMeasurement), RUNTIME_MEASUREMENT_CAPACITY)];
 static uint32_t event_sequence;
 static uint32_t event_authority, event_directive, event_permit;
 #ifdef FLIGHT_LOGGER_ENABLE
@@ -134,7 +138,7 @@ int runtime_data_init(uint64_t start_us)
     request_queue_ready = 1u;
 
     result = rt_mq_init(&measurement_queue, "fltmeas", measurement_pool,
-                        sizeof(SensorMeasurement), sizeof(measurement_pool), RT_IPC_FLAG_FIFO);
+                        sizeof(QueuedMeasurement), sizeof(measurement_pool), RT_IPC_FLAG_FIFO);
     if (result != RT_EOK)
     {
         goto init_failed;
@@ -508,7 +512,8 @@ Status runtime_submit_measurement(const SensorMeasurement *measurement)
 #endif
         return result;
     }
-    if (rt_mq_send(&measurement_queue, measurement, sizeof(*measurement)) != RT_EOK)
+    const QueuedMeasurement entry = { *measurement, runtime_now_us() };
+    if (rt_mq_send(&measurement_queue, &entry, sizeof(entry)) != RT_EOK)
     {
         runtime_stats.queue_overruns++;
 #if defined(FLIGHT_M3_COST_PROBE)
@@ -525,10 +530,15 @@ Status runtime_submit_measurement(const SensorMeasurement *measurement)
     return STATUS_OK;
 }
 
-bool runtime_data_take_measurement(SensorMeasurement *out)
+bool runtime_data_take_measurement(SensorMeasurement *out, uint64_t *admitted_at_us)
 {
-    return measurement_queue_ready && out &&
-           rt_mq_recv(&measurement_queue, out, sizeof(*out), 0) == (rt_ssize_t)sizeof(*out);
+    QueuedMeasurement entry;
+    if (!measurement_queue_ready || !out || !admitted_at_us ||
+        rt_mq_recv(&measurement_queue, &entry, sizeof(entry), 0) != (rt_ssize_t)sizeof(entry))
+        return false;
+    *out = entry.measurement;
+    *admitted_at_us = entry.admitted_at_us;
+    return true;
 }
 
 #endif /* !FLIGHT_RUNTIME_DATA_LIFECYCLE_TEST */

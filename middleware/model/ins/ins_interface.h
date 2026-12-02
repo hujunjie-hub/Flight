@@ -12,6 +12,8 @@ Status ins_set_replay_budget(uint32_t budget_us, uint32_t period_us);
 /* Serialized owner only. Follow a successful propagation with an update before
  * copying the snapshot and capability together for the control loop. */
 Status ins_push_imu_for_update(const ImuSample *sample);
+/* Only the navigation owner may supply the timestamp of a Runtime FIFO entry. */
+Status ins_push_queued_measurement(const SensorMeasurement *sample, uint64_t admitted_at_us);
 /* The navigation owner may defer auxiliary work for one update when the
  * scheduler reserves a control window. Both outputs come from that update. */
 Status ins_update_control_state(uint64_t now_us, bool defer_aiding,

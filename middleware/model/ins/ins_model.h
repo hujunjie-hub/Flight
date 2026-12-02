@@ -9,7 +9,7 @@ EXTERN_C_BEGIN
 Status ins_model_validate(const ProductProfile *profile);
 Status ins_model_init(const ProductEstimatorConfig *config);
 Status ins_model_push_imu(const ImuSample *sample, bool publish_state);
-Status ins_model_push_measurement(const SensorMeasurement *sample);
+Status ins_model_push_measurement(const SensorMeasurement *sample, uint64_t admitted_at_us);
 Status ins_model_set_sensor_policy(const SensorUsePolicy *policy, uint64_t evaluation_time_us);
 Status ins_model_push_gap(const SensorDataGapEvent *event);
 Status ins_model_get_sensor_consistency(uint32_t sensor_instance_id, SensorConsistencyEvidence *out);

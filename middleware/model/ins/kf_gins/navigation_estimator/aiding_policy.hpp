@@ -6,6 +6,20 @@
 namespace ins {
 
 constexpr uint64_t kBufferedImuPropagationAgeUs = 16000u;
+constexpr uint64_t kGnssQueueBudgetUs = 3000u;
+
+/* A native PVT must reach the FCU within its original 50 ms lease. Once the
+ * runtime FIFO owns the validated sample, bound the local handoff separately. */
+inline bool admittedGnssStillUsable(const ContractHeader &input, uint64_t admitted_at_us,
+                                   uint64_t now) {
+    return admitted_at_us != 0u && now >= admitted_at_us &&
+           now - admitted_at_us <= kGnssQueueBudgetUs && now >= input.valid_until_us &&
+           input.source_id == SOURCE_GNSS && input.source_clock_domain_id == CLOCK_DOMAIN_UTC_POSIX &&
+           input.source_mapping_epoch != 0u &&
+           input.timestamp_sample_us <= UINT64_MAX - GNSS_EVENT_VALIDITY_US &&
+           input.valid_until_us == input.timestamp_sample_us + GNSS_EVENT_VALIDITY_US &&
+           header_valid(&input, admitted_at_us);
+}
 
 /* The native FIFO can hold valid propagation input after its live lease has
  * expired. Only the local propagation check gets the bounded catch-up window. */

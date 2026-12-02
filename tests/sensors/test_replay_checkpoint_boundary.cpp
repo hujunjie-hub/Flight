@@ -107,6 +107,29 @@ void test_delayed_policy_transition() {
     assert(!permitsDelayedGnss(current, previous, sample, 201u));
 }
 
+void test_gnss_queue_admission() {
+    ContractHeader sample{};
+    sample.schema_major = CONTRACT_SCHEMA_MAJOR;
+    sample.schema_minor = CONTRACT_SCHEMA_MINOR;
+    sample.profile_id = PRODUCT_PROFILE_ID;
+    sample.source_id = SOURCE_GNSS;
+    sample.boot_id = sample.time_epoch = sample.source_mapping_epoch = 1u;
+    sample.clock_domain_id = CLOCK_DOMAIN_FCU_MONOTONIC;
+    sample.source_clock_domain_id = CLOCK_DOMAIN_UTC_POSIX;
+    sample.timestamp_sample_us = 100000u;
+    sample.timestamp_publish_us = 149000u;
+    sample.valid_until_us = 150000u;
+    sample.validity_flags = VALIDITY_PAYLOAD_VALID | VALIDITY_TIME_VALID;
+    sample.timestamp_flags = TIMESTAMP_FLAG_UNCERTAINTY_BOUNDED;
+    sample.timestamp_quality = TIMESTAMP_QUALITY_EXTERNAL_MAPPED;
+    assert(admittedGnssStillUsable(sample, 149500u, 150300u));
+    assert(!admittedGnssStillUsable(sample, 150000u, 150300u));
+    assert(!admittedGnssStillUsable(sample, 149500u, 152501u));
+    assert(!admittedGnssStillUsable(sample, 0u, 150300u));
+    sample.source_mapping_epoch = 0u;
+    assert(!admittedGnssStillUsable(sample, 149500u, 150300u));
+}
+
 void test_buffered_imu_propagation() {
     ContractHeader sample{};
     sample.schema_major = CONTRACT_SCHEMA_MAJOR;
@@ -157,6 +180,7 @@ void test_small_rotations() {
 int main()
 {
     test_delayed_policy_transition();
+    test_gnss_queue_admission();
     test_buffered_imu_propagation();
     test_small_rotations();
     constexpr std::uint64_t start = 1000000;
