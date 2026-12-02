@@ -125,7 +125,6 @@ Status control_backend_init(const ProductControllerConfig *c) {
   next.health.common.health_state = MODULE_HEALTH_INITIALIZING;
   m6 = next;
   position_control_reset();
-  mpc_consumer_reset();
   reset_status = mpc_reset();
   if (reset_status != STATUS_OK) {
     m6.initialized = 0;

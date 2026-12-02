@@ -16,46 +16,6 @@ static uint64_t next_solve_release_us;
  * trajectory path reports zero jobs instead of a fake success rate. */
 static MpcRunStats mpc_run_stats;
 static NmpcFeedback last_feedback;
-/* Per-job evidence.  The buffer exists only in Host builds; the firmware keeps
- * the aggregate counters and reports zero records.  Recording happens after the
- * decision it documents, so no control path depends on it.
- *
- * The 34 s FMT-SIM acceptance scenario produces ~1.4 k jobs (50 Hz worker), so a
- * 1024-entry buffer silently dropped the tail and the MATLAB evidence gate
- * refused to reconcile the aggregates.  2048 keeps a full accounting for the
- * whole scenario with headroom; the target build allocates nothing here. */
-#if defined(FLIGHT_HOST_TEST)
-#define MPC_DIAG_CAPACITY 2048u
-static MpcJobRecord mpc_job_records[MPC_DIAG_CAPACITY];
-static uint32_t mpc_job_record_written;
-#endif
-static uint32_t mpc_job_total;
-
-uint32_t mpc_job_record_count(void) { return mpc_job_total; }
-
-uint32_t mpc_copy_job_records(uint32_t first, MpcJobRecord *out,
-                              uint32_t capacity, uint32_t *total)
-{
-#if defined(FLIGHT_HOST_TEST)
-  uint32_t available = mpc_job_record_written;
-  uint32_t count = 0;
-  if (total) *total = mpc_job_total;
-  if (first < available) {
-    count = available - first;
-    if (count > capacity) count = capacity;
-    if (out && count)
-      memcpy(out, &mpc_job_records[first], count * sizeof(mpc_job_records[0]));
-  }
-  return count;
-#else
-  (void)first;
-  (void)out;
-  (void)capacity;
-  if (total) *total = mpc_job_total;
-  return 0u;
-#endif
-}
-
 static int lock_exchange(void) {
   return !__atomic_exchange_n(&exchange_lock, 1u, __ATOMIC_ACQUIRE);
 }
@@ -78,9 +38,6 @@ void mpc_note_worker(uint64_t now_us, int ready) {
   mpc_run_stats.last_worker_us = now_us;
   if (!ready) mpc_run_stats.worker_skips++;
 }
-void mpc_get_run_stats(MpcRunStats *out) {
-  if (out) *out = mpc_run_stats;
-}
 Status mpc_reset(void) {
   /* Lifecycle only; both update tasks must have stopped. */
   memset(&published_plan, 0, sizeof(published_plan));
@@ -91,11 +48,6 @@ Status mpc_reset(void) {
   solve_sequence = 0;
   next_solve_release_us = 0;
   exchange_lock = 0;
-#if defined(FLIGHT_HOST_TEST)
-  memset(mpc_job_records, 0, sizeof(mpc_job_records));
-  mpc_job_record_written = 0;
-#endif
-  mpc_job_total = 0;
   return STATUS_OK;
 }
 int mpc_read(MpcSnapshot *out) {
@@ -105,90 +57,21 @@ int mpc_read(MpcSnapshot *out) {
   unlock_exchange();
   return out->header.boot_id != 0;
 }
-/* Close one job record.  Every early return of mpc_solve() goes through here so
- * the rejecting check is named rather than inferred from the shared Status. */
-static Status mpc_stop(MpcJobRecord *record, const MpcSnapshot *out,
-                       uint32_t outcome, Status status) {
-  record->outcome = outcome;
-  record->status = (uint32_t)status;
-  if (out) record->solver_status = out->solver_status;
-  ++mpc_job_total;
-#if defined(FLIGHT_HOST_TEST)
-  if (mpc_job_record_written < MPC_DIAG_CAPACITY)
-    mpc_job_records[mpc_job_record_written++] = *record;
-#else
-  (void)record;
-  (void)out;
-#endif
-  return status;
-}
-
-static void mpc_record_begin(MpcJobRecord *record, const ControllerInput *in,
-                             const float prev[3]) {
-  memset(record, 0, sizeof(*record));
-  record->job = mpc_run_stats.jobs + 1u;
-  record->solver_status = CONTROL_SOLVER_NOT_RUN;
-  memcpy(record->seed, prev, sizeof(record->seed));
-  if (in->navigation) {
-    record->sample_us = in->navigation->header.timestamp_sample_us;
-    record->control_us = in->control_time_us;
-  }
-  record->eval_us = in->evaluation_time_us;
-}
-
-#if defined(FLIGHT_HOST_TEST)
-/* outcomes are patched after mpc_solve(): the deadline and the expiry are
- * decided by the caller, not by the solver. */
-static void mpc_record_last_expiry(uint64_t expires_us) {
-  if (mpc_job_record_written)
-    mpc_job_records[mpc_job_record_written - 1u].expires_us = expires_us;
-}
-static void mpc_record_last_deadline(uint32_t solver_status) {
-  if (!mpc_job_record_written) return;
-  {
-    MpcJobRecord *last = &mpc_job_records[mpc_job_record_written - 1u];
-    /* A job that already failed earlier keeps its first failing stage. */
-    if (last->outcome == MPC_OUTCOME_OK) last->outcome = MPC_OUTCOME_DEADLINE;
-    last->solver_status = solver_status;
-  }
-}
-#else
-static void mpc_record_last_expiry(uint64_t expires_us) { (void)expires_us; }
-static void mpc_record_last_deadline(uint32_t solver_status) {
-  (void)solver_status;
-}
-#endif
-
-Status mpc_solve(const ControllerInput *in,
-                 const ProductControllerConfigPayload *cfg,
-                 const float prev[3], uint64_t deadline_us, MpcSnapshot *out)
+static Status mpc_solve(const ControllerInput *in,
+                        const ProductControllerConfigPayload *cfg,
+                        const float prev[3], uint64_t deadline_us, MpcSnapshot *out)
 {
-  MpcJobRecord record;
   NmpcResult plan = {0};
-  mpc_record_begin(&record, in, prev);
   const Status status = nmpc_plan(in, cfg, prev, deadline_us, &plan);
-  record.primal_violation = plan.constraint_violation;
-  record.prim_res = plan.constraint_violation;
-  record.dual_res = plan.step_norm;
   if (status == STATUS_OK) {
     out->solver_status = CONTROL_SOLVER_SOLVED_INACCURATE;
     memcpy(out->acceleration, plan.acceleration, sizeof(out->acceleration));
-    memcpy(record.accel, plan.acceleration, sizeof(record.accel));
-    return mpc_stop(&record, out, MPC_OUTCOME_OK, STATUS_OK);
-  }
-  if (status == STATUS_OUT_OF_RANGE) {
+  } else if (status == STATUS_OUT_OF_RANGE) {
     out->solver_status = CONTROL_SOLVER_PRIMAL_INFEASIBLE;
-    return mpc_stop(&record, out, MPC_OUTCOME_PRIMAL, status);
-  }
-  if (status == STATUS_MODEL_OUT_OF_DOMAIN || status == STATUS_INVALID_ARGUMENT)
-    return mpc_stop(&record, out, MPC_OUTCOME_DOMAIN, status);
-  if (status == STATUS_NUMERIC_ERROR)
-    return mpc_stop(&record, out, MPC_OUTCOME_NON_FINITE, status);
-  if (status == STATUS_DEADLINE_MISSED) {
+  } else if (status == STATUS_DEADLINE_MISSED) {
     out->solver_status = CONTROL_SOLVER_DEADLINE_EXCEEDED;
-    return mpc_stop(&record, out, MPC_OUTCOME_DEADLINE, status);
   }
-  return mpc_stop(&record, out, MPC_OUTCOME_REFERENCE, status);
+  return status;
 }
 static void publish_feedback(const MpcSnapshot *result, const ClockInstant *start,
                              const ClockInstant *end, Status status, NmpcFeedback *out)
@@ -317,7 +200,6 @@ Status control_backend_outer_update(const ControllerInput *in, NmpcFeedback *fee
       end.monotonic_us - start.monotonic_us >= NMPC_DEADLINE_US) {
     s = STATUS_DEADLINE_MISSED;
     result.solver_status = CONTROL_SOLVER_DEADLINE_EXCEEDED;
-    mpc_record_last_deadline(result.solver_status);
   }
   mpc_run_stats.jobs++;
   mpc_run_stats.last_solver_status = (int32_t)result.solver_status;
@@ -376,7 +258,6 @@ Status control_backend_outer_update(const ControllerInput *in, NmpcFeedback *fee
     result.solver_status = CONTROL_SOLVER_NUMERICAL_FAILURE;
   if (s)
     result.expires_at_us = 0;
-  mpc_record_last_expiry(result.expires_at_us);
   memcpy(result.position, in->navigation->core.position_ned_m,
          sizeof(result.position));
   memcpy(result.velocity, in->navigation->core.velocity_ned_mps,

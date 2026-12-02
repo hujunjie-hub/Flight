@@ -62,11 +62,6 @@ static void fms_mission_epoch_next(FmsEngine *e)
   e->mission.mission_epoch = epoch;
 }
 
-uint8_t fms_mission_running(const FmsEngine *e)
-{
-  return (uint8_t)(e->mission.state == MISSION_STATE_RUNNING);
-}
-
 static Status fms_mission_validate_payload(FmsEngine *e, const FmsInputs *in,
                                           const ProductMissionPayload *m,
                                           uint32_t hash)

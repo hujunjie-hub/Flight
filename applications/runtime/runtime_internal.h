@@ -63,7 +63,6 @@ typedef struct {
   uint32_t control_reference_id;
   RuntimeSensorHealth sensors[RUNTIME_SENSOR_COUNT];
   RuntimeSensorMetrics metrics;
-  uint64_t metrics_gnss_updated_us;
   ControlPlan control_plan;
   GroundStopCertificate ground_stop_certificate;
   uint32_t bundle_revision;

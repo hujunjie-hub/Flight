@@ -39,11 +39,6 @@ void fms_authority_set(FmsEngine *e, uint8_t owner, uint16_t source_id, uint16_t
   fms_record_decision(e, DECISION_ACCEPT, reason, 0u);
 }
 
-uint8_t fms_authority_pilot(const FmsEngine *e)
-{
-  return (uint8_t)(e->authority.owner == AUTHORITY_PILOT);
-}
-
 /* ------------------------------------------------------------------ */
 /* mode transitions                                                   */
 /* ------------------------------------------------------------------ */

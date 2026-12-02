@@ -95,16 +95,6 @@ float parameter_store_value(unsigned index)
     return index < GROUND_PARAMETER_COUNT ? values[index] : 0.0f;
 }
 
-float parameter_store_minimum(unsigned index)
-{
-    return index < GROUND_PARAMETER_COUNT ? ground_parameters[index].minimum : 0.0f;
-}
-
-float parameter_store_maximum(unsigned index)
-{
-    return index < GROUND_PARAMETER_COUNT ? ground_parameters[index].maximum : 0.0f;
-}
-
 int parameter_store_writable(unsigned index)
 {
     return index < GROUND_PARAMETER_COUNT && ground_parameters[index].writable;
@@ -127,12 +117,6 @@ void parameter_store_set_apply_hook(int (*hook)(const ProductControllerConfigPay
 void parameter_store_set_value_hook(void (*hook)(unsigned index))
 {
     value_hook = hook;
-}
-
-void parameter_store_read_payload(ProductControllerConfigPayload *payload)
-{
-    if (payload)
-        ground_payload_from_values(payload, values);
 }
 
 int parameter_store_store(unsigned index, float value)

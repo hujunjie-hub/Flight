@@ -174,16 +174,6 @@ sensor_status_t sensor_mag_build_sample(sensor_context_t *context,
     return SENSOR_OK;
 }
 
-void sensor_gnss_reset(sensor_gnss_state_t *state)
-{
-    if (state != NULL) {
-        state->has_previous = false;
-        state->latitude_deg = 0.0;
-        state->longitude_deg = 0.0;
-        state->sample_time_us = 0u;
-    }
-}
-
 sensor_status_t sensor_gnss_build_sample(const sensor_gnss_config_t *config, sensor_context_t *context,
                                  sensor_gnss_state_t *state, const sensor_gnss_pvt_t *pvt,
                                  uint64_t sample_time_us, uint64_t arrival_us, uint32_t mapping_epoch,

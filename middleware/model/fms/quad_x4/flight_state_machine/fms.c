@@ -19,8 +19,6 @@ uint64_t fms_add_us(uint64_t base, uint64_t delta)
   return base + delta;
 }
 
-uint8_t fms_u64_le(uint64_t a, uint64_t b) { return (uint8_t)(a <= b); }
-
 uint8_t fms_finite(float v)
 {
   return (uint8_t)((v == v) && (v != INFINITY) && (v != -INFINITY));
@@ -29,11 +27,6 @@ uint8_t fms_finite(float v)
 uint8_t fms_finite3(const float v[3])
 {
   return (uint8_t)(fms_finite(v[0]) && fms_finite(v[1]) && fms_finite(v[2]));
-}
-
-uint8_t fms_finite4(const float v[4])
-{
-  return (uint8_t)(fms_finite(v[0]) && fms_finite(v[1]) && fms_finite(v[2]) && fms_finite(v[3]));
 }
 
 static uint8_t fms_seq_slot(uint16_t message_type)
@@ -67,8 +60,6 @@ uint32_t fms_next_sequence(FmsEngine *e, uint16_t message_type)
   e->seq[slot] = value;
   return value;
 }
-
-void fms_clear_header(ContractHeader *h) { memset(h, 0, sizeof(*h)); }
 
 void fms_fill_header(FmsEngine *e, ContractHeader *h, uint16_t message_type,
                     uint32_t frame_id, uint64_t sample_us, uint64_t ttl_us)
@@ -1073,12 +1064,6 @@ uint8_t fms_mode_is_pilot(uint8_t mode)
 {
   return (uint8_t)(mode == FLIGHT_MODE_MANUAL_RATE || mode == FLIGHT_MODE_MANUAL_ATTITUDE ||
                    mode == FLIGHT_MODE_ALT_HOLD || mode == FLIGHT_MODE_POS_HOLD);
-}
-
-uint8_t fms_mode_is_auto(uint8_t mode)
-{
-  return (uint8_t)(mode == FLIGHT_MODE_AUTO_MISSION || mode == FLIGHT_MODE_AUTO_RETURN ||
-                   mode == FLIGHT_MODE_AUTO_LAND || mode == FLIGHT_MODE_EMERGENCY_LAND);
 }
 
 static uint8_t fms_navigation_capable(const FmsEngine *e, const FmsInputs *in,

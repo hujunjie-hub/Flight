@@ -55,9 +55,7 @@ Status runtime_get_fms(FmsStateSnapshot *state, PreArmCheckResult *prearm)
 
 Status runtime_get_sensor_metrics(RuntimeSensorMetrics *out)
 {
-    /* Sensor-owner snapshots arrive every 500 ms. The two producers have
-     * independent freshness, so continued updates from one cannot mask loss
-     * of the other. */
+    /* Sensor-owner snapshots arrive every 500 ms. */
     const uint64_t max_age_us = 1000000u;
     uint64_t now_us;
     if (!out)
@@ -69,15 +67,10 @@ Status runtime_get_sensor_metrics(RuntimeSensorMetrics *out)
         return STATUS_NOT_READY;
     }
     *out = runtime_data.metrics;
-    const uint64_t gnss_time = runtime_data.metrics_gnss_updated_us;
     runtime_data_unlock();
     if (now_us < out->updated_us || now_us - out->updated_us > max_age_us)
     {
-        out->validity_mask &= RUNTIME_METRIC_GNSS_CONSTELLATIONS;
-    }
-    if (now_us < gnss_time || now_us - gnss_time > max_age_us)
-    {
-        out->validity_mask &= ~RUNTIME_METRIC_GNSS_CONSTELLATIONS;
+        out->validity_mask = 0u;
     }
     return STATUS_OK;
 }
@@ -89,8 +82,7 @@ void runtime_merge_sensor_metrics(const RuntimeSensorMetrics *metrics)
         return;
     }
     RuntimeSensorMetrics *slot = &runtime_data.metrics;
-    const uint32_t bits = metrics->validity_mask &
-        (RUNTIME_METRIC_ALL_BITS & ~RUNTIME_METRIC_GNSS_CONSTELLATIONS);
+    const uint32_t bits = metrics->validity_mask & RUNTIME_METRIC_ALL_BITS;
     if (bits & RUNTIME_METRIC_ATTITUDE_ERROR)
     {
         slot->attitude_error_deg = metrics->attitude_error_deg;
@@ -111,26 +103,8 @@ void runtime_merge_sensor_metrics(const RuntimeSensorMetrics *metrics)
     {
         slot->vibration_rms_g = metrics->vibration_rms_g;
     }
-    slot->validity_mask = (slot->validity_mask & RUNTIME_METRIC_GNSS_CONSTELLATIONS) | bits;
+    slot->validity_mask = bits;
     slot->updated_us = metrics->updated_us;
-    runtime_data_unlock();
-}
-
-void runtime_update_gnss_constellations(uint8_t visibility_mask, uint8_t gps, uint8_t beidou,
-                                        uint8_t galileo, uint8_t other, uint64_t now_us)
-{
-    if (!runtime_running() || !runtime_data_lock(RT_WAITING_FOREVER))
-    {
-        return;
-    }
-    RuntimeSensorMetrics *slot = &runtime_data.metrics;
-    slot->gnss_visibility_mask = visibility_mask;
-    slot->gps_sats = gps;
-    slot->beidou_sats = beidou;
-    slot->galileo_sats = galileo;
-    slot->other_sats = other;
-    slot->validity_mask |= RUNTIME_METRIC_GNSS_CONSTELLATIONS;
-    runtime_data.metrics_gnss_updated_us = now_us;
     runtime_data_unlock();
 }
 

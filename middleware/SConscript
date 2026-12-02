@@ -22,7 +22,7 @@ modules = [
     ('SimulationLink', 'FLIGHT_SIM_LINK', 'communication/sim', ['hil_link.c']),
     ('MavlinkProtocol', 'FLIGHT_RUNTIME_ENABLE', 'protocol/mavlink', ['mavlink_frame.c', 'mavlink_action.c', 'mavlink_rtcm.c']),
     ('MavlinkHilProtocol', 'FLIGHT_SIM_LINK', 'protocol/mavlink', ['mavlink_hil.c']),
-    ('GnssProtocols', 'SENSOR_PROCESSING_ENABLE', 'protocol', ['nmea/nmea.c', 'unicore_ascii/unicore_ascii.c']),
+    ('GnssProtocols', 'SENSOR_PROCESSING_ENABLE', 'protocol', ['unicore_ascii/unicore_ascii.c']),
     ('SensorProcessing', 'SENSOR_PROCESSING_ENABLE', 'sensor',
      ['sample_normalization/sensor_sample.c', 'calibration/sensor_calibration.c',
       'calibration/sensor_calibration_service.c', 'measurement_filter/sensor_filter.c']),

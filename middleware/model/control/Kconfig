@@ -1,9 +1,9 @@
 config CONTROLLER_ENABLE
-    bool "M6 QUAD controller (MPC/SO3/rate PID/allocation)"
+    bool "M6 quad controller (NMPC, SO(3), ADRC and rate PID)"
     default n
     help
-      Builds the fixed 15-variable/190-row OSQP 1.0.0 embedded solver,
-      QUAD LTI ControlModelPort and ControllerPort. GNU Arm toolchain only.
-      The 50 Hz integrator calls control_outer_update separately from the 1 kHz
-      controller_update. This option does not create threads or enable motors.
+      Builds the constrained nonlinear position controller, attitude and rate
+      loops, and X4 control allocation. GNU Arm toolchain only. The 50 Hz outer
+      loop runs separately from the 1 kHz controller update. Motor output is
+      managed by the actuator guard and output policy.
       Target WCET and board/vehicle calibration remain unverified.

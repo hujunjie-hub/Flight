@@ -2,13 +2,8 @@
 #define CONTROLLER_INTERNAL_H
 #include "contract_checks/algorithm_checks.h"
 #include "control_backend.h"
-#include "mpc_diagnostics.h"
 #include "rate_adrc.h"
 EXTERN_C_BEGIN
-/* MpcRunStats and its getter are declared in mpc_diagnostics.h: the Host SIL
- * adapter that serializes the counters must include the producer's definition,
- * not a copy. */
-void mpc_note_worker(uint64_t now_us, int ready);
 #define CONTROL_GRAVITY_MPS2 9.80665f
 /* FLIGHT-29: navigation accelerations the airframe cannot produce are failed
  * closed instead of being converted into attitude commands. Kept far above the
@@ -121,8 +116,5 @@ Status position_control_altitude(const ControllerInput *input, float dt,
 Status mpc_reset(void);
 int mpc_read(MpcSnapshot *out);
 void mpc_seed(const float a[3], uint32_t sequence);
-Status mpc_solve(const ControllerInput *in,
-                      const ProductControllerConfigPayload *cfg,
-                      const float previous_accel[3], uint64_t deadline_us, MpcSnapshot *out);
 EXTERN_C_END
 #endif

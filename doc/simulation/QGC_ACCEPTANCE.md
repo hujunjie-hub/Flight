@@ -1,5 +1,7 @@
 # Flight SIL 与 QGroundControl 交付验收
 
+> 历史验收记录。文中的 Host 脚本、QGC 动作及计划来自当时的交付包。当前仓库的板端联机入口见 [HIL 接入](HIL_LINK.md)，现行门禁见 [验收与放行](../../spec/09_需求验证实施与发布管理.md)。
+
 验收环境为 Windows、QGroundControl 5.1.5 和 FMT-SIM 的 Ground/HIL 场景。地面站通过本机回环连接 Flight SIL。任务和飞行动作进入生产 FMS、制导、控制和执行器守卫，执行器守卫的虚拟提交驱动 FMT-SIM。
 
 ## 使用

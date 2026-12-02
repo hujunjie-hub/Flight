@@ -21,8 +21,6 @@ int parameter_store_find_exposed(const char *name);
 
 const char *parameter_store_name(unsigned index);
 float parameter_store_value(unsigned index);
-float parameter_store_minimum(unsigned index);
-float parameter_store_maximum(unsigned index);
 int parameter_store_writable(unsigned index);
 /* Returns the index or -1.  name may be the 16-byte MAVLink param_id. */
 int parameter_store_find(const char *name);
@@ -42,7 +40,6 @@ int parameter_store_set(unsigned index, float value);
 int parameter_store_store(unsigned index, float value);
 
 /* Copy the current store into a controller payload (used by diagnostics). */
-void parameter_store_read_payload(ProductControllerConfigPayload *payload);
 
 /* Versioned, board-bound calibration bytes. Restore validates the entire
  * record before changing any catalog value. */

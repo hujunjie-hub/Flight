@@ -298,23 +298,19 @@ typedef struct {
 
 /* ---- shared helpers (fms.c) ---- */
 uint64_t fms_add_us(uint64_t base, uint64_t delta);
-uint8_t fms_u64_le(uint64_t a, uint64_t b); /* a <= b without overflow */
 uint32_t fms_next_sequence(FmsEngine *e, uint16_t message_type);
 void fms_fill_header(FmsEngine *e, ContractHeader *h, uint16_t message_type,
                     uint32_t frame_id, uint64_t sample_us, uint64_t ttl_us);
-void fms_clear_header(ContractHeader *h);
 void fms_zero_output(FmsOutputView *out);
 void fms_tracking_limits_update(FmsEngine *engine, const FmsInputs *input,
                                 const FmsInputView *view);
 uint8_t fms_finite(float v);
 uint8_t fms_finite3(const float v[3]);
-uint8_t fms_finite4(const float v[4]);
 void fms_record_decision(FmsEngine *e, uint16_t code, uint16_t reason, uint32_t request_id);
 void fms_ack(FmsEngine *e, FmsOutputView *out, const OperationRequest *req,
             uint16_t ack_state, uint16_t reason_code);
 uint8_t fms_capable_for_mode(const FmsEngine *e, const FmsInputs *in, uint8_t mode, uint8_t entering);
 uint32_t fms_mode_required_nav(uint8_t mode);
-uint8_t fms_mode_is_auto(uint8_t mode);
 uint8_t fms_mode_is_pilot(uint8_t mode);
 #if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
 void fms_route_segment_tick(FmsEngine *e, const FmsInputs *in);
@@ -341,14 +337,12 @@ void fms_mission_tick(FmsEngine *e, const FmsInputs *in);
 void fms_mission_on_pilot_takeover(FmsEngine *e);
 void fms_mission_on_failsafe(FmsEngine *e);
 void fms_mission_suspend(FmsEngine *e, uint16_t reason);
-uint8_t fms_mission_running(const FmsEngine *e);
 
 /* ---- authority/mode (operator_authority.c) ---- */
 void fms_authority_init(FmsEngine *e);
 void fms_mode_capability_tick(FmsEngine *e, const FmsInputs *in);
 void fms_authority_update(FmsEngine *e, const FmsInputs *in);
 void fms_authority_set(FmsEngine *e, uint8_t owner, uint16_t source_id, uint16_t reason);
-uint8_t fms_authority_pilot(const FmsEngine *e);
 uint8_t fms_mode_transition(FmsEngine *e, uint8_t mode, const FmsInputs *in,
                            uint8_t internal_request);
 void fms_failsafe_update(FmsEngine *e, const FmsInputs *in);

@@ -111,7 +111,6 @@ sensor_status_t sensor_gnss_build_sample(const sensor_gnss_config_t *config, sen
                                  uint64_t sample_time_us, uint64_t arrival_us, uint32_t mapping_epoch,
                                  GnssSample *out);
 
-void sensor_gnss_reset(sensor_gnss_state_t *state);
 
 #ifdef __cplusplus
 }

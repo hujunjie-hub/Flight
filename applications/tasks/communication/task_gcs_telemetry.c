@@ -152,13 +152,7 @@ static void publish_fcu_sensor_metrics(uint64_t now, uint64_t boot) {
     wire_float(p + FCU_SENSOR_METRICS_BARO_DRIFT_M_PER_MIN, metrics.baro_drift_m_per_min);
   if (metrics.validity_mask & RUNTIME_METRIC_VIBRATION)
     wire_float(p + FCU_SENSOR_METRICS_VIBRATION_RMS_G, metrics.vibration_rms_g);
-  if (metrics.validity_mask & RUNTIME_METRIC_GNSS_CONSTELLATIONS) {
-    p[FCU_SENSOR_METRICS_GNSS_VISIBILITY_MASK] = metrics.gnss_visibility_mask;
-    p[FCU_SENSOR_METRICS_GPS_SATS] = metrics.gps_sats;
-    p[FCU_SENSOR_METRICS_BEIDOU_SATS] = metrics.beidou_sats;
-    p[FCU_SENSOR_METRICS_GALILEO_SATS] = metrics.galileo_sats;
-    p[FCU_SENSOR_METRICS_OTHER_SATS] = metrics.other_sats;
-  }
+  /* The constellation fields remain zero with validity bit 4 clear. */
   telemetry_link_send(FCU_SENSOR_METRICS_ID, FCU_SENSOR_METRICS_CRC, p, FCU_SENSOR_METRICS_LEN);
 }
 
