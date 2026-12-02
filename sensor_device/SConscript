@@ -27,8 +27,8 @@ group.extend(DefineGroup('DShotDevice', ['actuator/dshot.c'],
     depend=['BSP_USING_FLIGHT_DRIVERS'], CPPPATH=[os.path.join(cwd, 'actuator')],
     LOCAL_CFLAGS=' -std=c99'))
 group.extend(DefineGroup('StatusLedDevice', ['led/pg7_led.c'],
-    depend=['FLIGHT_RUNTIME_ENABLE', 'BSP_USING_FLIGHT_DRIVERS'],
-    CPPPATH=[cwd, os.path.join(cwd, '../board/CubeMX_Config/Inc')],
+    depend=['FLIGHT_RUNTIME_ENABLE', 'BSP_USING_FLIGHT_DRIVERS', 'BSP_USING_GPIO', 'RT_USING_PIN'],
+    CPPPATH=[cwd, os.path.join(cwd, '../board')],
     LOCAL_CFLAGS=' -std=c99'))
 telemetry_paths = [cwd, os.path.join(cwd, '../board')]
 group.extend(DefineGroup('TelemetryDevices', ['telemetry/elrs/elrs.c', 'telemetry/data_radio/data_radio.c'],

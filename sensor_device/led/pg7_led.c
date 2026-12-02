@@ -1,56 +1,58 @@
 #include "pg7_led.h"
-#include "main.h"
-#include <stdbool.h>
+#include <board.h>
+#include <rtdevice.h>
 
-static Pg7LedPattern current_pattern;
-static uint64_t pattern_started_us;
-static bool output_lit;
+static struct rt_device pg7_led_device;
 
-void pg7_led_init(void)
+static rt_err_t pg7_led_init(rt_device_t dev)
 {
-    GPIO_InitTypeDef gpio = {
-        .Pin = LED_Pin,
-        .Mode = GPIO_MODE_OUTPUT_PP,
-        .Pull = GPIO_NOPULL,
-        .Speed = GPIO_SPEED_FREQ_LOW,
-    };
-
-    __HAL_RCC_GPIOG_CLK_ENABLE();
+    (void)dev;
     /* LED2's anode is fed from 3.3 V through R10, and PG7 sinks its current.
      * Preload the inactive high level before enabling the output. */
-    HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin, GPIO_PIN_SET);
-    HAL_GPIO_Init(LED_GPIO_Port, &gpio);
-    current_pattern = PG7_LED_OFF;
-    pattern_started_us = 0u;
-    output_lit = false;
+    rt_pin_write(PG7_LED_PIN, PIN_HIGH);
+    rt_pin_mode(PG7_LED_PIN, PIN_MODE_OUTPUT);
+    return RT_EOK;
 }
 
-static bool pattern_lit(Pg7LedPattern pattern, uint64_t elapsed_us)
+static rt_err_t pg7_led_open(rt_device_t dev, rt_uint16_t oflag)
 {
-    switch (pattern) {
-    case PG7_LED_SLOW_FLASH:
-        return elapsed_us % 2000000u < 100000u;
-    case PG7_LED_DOUBLE_FLASH: {
-        const uint32_t phase_us = (uint32_t)(elapsed_us % 1000000u);
-        return phase_us < 100000u || (phase_us >= 200000u && phase_us < 300000u);
-    }
-    case PG7_LED_FAST_FLASH:
-        return elapsed_us % 200000u < 100000u;
-    default:
-        return false;
-    }
+    if ((oflag & RT_DEVICE_OFLAG_RDWR) != RT_DEVICE_OFLAG_WRONLY)
+        return -RT_EINVAL;
+    dev->open_flag = RT_DEVICE_OFLAG_WRONLY;
+    return RT_EOK;
 }
 
-void pg7_led_update(Pg7LedPattern pattern, uint64_t now_us)
+static rt_err_t pg7_led_close(rt_device_t dev)
 {
-    if (pattern != current_pattern || now_us < pattern_started_us) {
-        current_pattern = pattern;
-        pattern_started_us = now_us;
-    }
-
-    const bool lit = pattern_lit(pattern, now_us - pattern_started_us);
-    if (lit != output_lit) {
-        HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin, lit ? GPIO_PIN_RESET : GPIO_PIN_SET);
-        output_lit = lit;
-    }
+    (void)dev;
+    rt_pin_write(PG7_LED_PIN, PIN_HIGH);
+    return RT_EOK;
 }
+
+static rt_ssize_t pg7_led_write(rt_device_t dev, rt_off_t pos, const void *buffer, rt_size_t size)
+{
+    (void)dev;
+    if (pos != 0 || !buffer || size != sizeof(rt_uint8_t))
+        return -RT_EINVAL;
+    const rt_uint8_t lit = *(const rt_uint8_t *)buffer;
+    if (lit > 1u)
+        return -RT_EINVAL;
+    rt_pin_write(PG7_LED_PIN, lit ? PIN_LOW : PIN_HIGH);
+    return sizeof(lit);
+}
+
+static const struct rt_device_ops pg7_led_ops = {
+    .init = pg7_led_init,
+    .open = pg7_led_open,
+    .close = pg7_led_close,
+    .write = pg7_led_write,
+};
+
+static int pg7_led_register(void)
+{
+    pg7_led_device.type = RT_Device_Class_Miscellaneous;
+    pg7_led_device.ops = &pg7_led_ops;
+    return rt_device_register(&pg7_led_device, PG7_LED_DEVICE_NAME,
+                              RT_DEVICE_FLAG_WRONLY | RT_DEVICE_FLAG_STANDALONE);
+}
+INIT_DEVICE_EXPORT(pg7_led_register);

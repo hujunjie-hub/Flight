@@ -6,32 +6,61 @@
 #include "sample_acquisition/sensor_input.h"
 #include "telemetry_link/telemetry_link.h"
 
-#if defined(BSP_USING_FLIGHT_DRIVERS) && !defined(FLIGHT_HOST_TEST) && !defined(FLIGHT_HOST_SIL)
+#if defined(BSP_USING_FLIGHT_DRIVERS) && defined(BSP_USING_GPIO) && defined(RT_USING_PIN) && \
+    !defined(FLIGHT_HOST_TEST) && !defined(FLIGHT_HOST_SIL)
+#include <rtdevice.h>
 #include "fms_contract/fms_contract.h"
 #include "led/pg7_led.h"
 #define FLIGHT_HAS_PG7_LED 1
 
+typedef enum {
+    STATUS_LED_OFF,
+    STATUS_LED_SLOW_FLASH,
+    STATUS_LED_DOUBLE_FLASH,
+    STATUS_LED_FAST_FLASH,
+} StatusLedPattern;
+
 typedef struct {
+    rt_device_t device;
     uint64_t last_poll_us;
     uint64_t valid_until_us;
-    Pg7LedPattern pattern;
+    uint64_t pattern_started_us;
+    StatusLedPattern requested_pattern;
+    StatusLedPattern active_pattern;
+    rt_uint8_t output_lit;
 } FlightLedStatus;
 
-static Pg7LedPattern status_led_pattern(uint8_t arm_state, uint8_t failsafe_level)
+static StatusLedPattern status_led_pattern(uint8_t arm_state, uint8_t failsafe_level)
 {
     if (failsafe_level >= FAILSAFE_ACTION_REQUIRED &&
         (arm_state == ARM_STATE_ARMED || arm_state == ARM_STATE_DISARMING))
-        return PG7_LED_FAST_FLASH;
+        return STATUS_LED_FAST_FLASH;
     if (arm_state == ARM_STATE_ARMED)
-        return PG7_LED_DOUBLE_FLASH;
+        return STATUS_LED_DOUBLE_FLASH;
     if (arm_state == ARM_STATE_DISARMED)
-        return PG7_LED_SLOW_FLASH;
-    return PG7_LED_OFF;
+        return STATUS_LED_SLOW_FLASH;
+    return STATUS_LED_OFF;
+}
+
+static rt_uint8_t status_led_lit(StatusLedPattern pattern, uint64_t elapsed_us)
+{
+    switch (pattern) {
+    case STATUS_LED_SLOW_FLASH:
+        return elapsed_us % 2000000u < 100000u;
+    case STATUS_LED_DOUBLE_FLASH: {
+        const uint32_t phase_us = (uint32_t)(elapsed_us % 1000000u);
+        return phase_us < 100000u || (phase_us >= 200000u && phase_us < 300000u);
+    }
+    case STATUS_LED_FAST_FLASH:
+        return elapsed_us % 200000u < 100000u;
+    default:
+        return 0u;
+    }
 }
 
 static void poll_status_led(FlightLedStatus *led, uint64_t now_us)
 {
-    if (now_us >= led->last_poll_us && now_us - led->last_poll_us < 20000u)
+    if (!led->device || (now_us >= led->last_poll_us && now_us - led->last_poll_us < 20000u))
         return;
     if (now_us < led->last_poll_us)
         led->valid_until_us = 0u;
@@ -47,10 +76,19 @@ static void poll_status_led(FlightLedStatus *led, uint64_t now_us)
         now_us = runtime_now_us();
         led->valid_until_us = runtime_data_header_is_current(&header, now_us)
             ? header.valid_until_us : 0u;
-        led->pattern = status_led_pattern(arm_state, failsafe_level);
+        led->requested_pattern = status_led_pattern(arm_state, failsafe_level);
     }
 
-    pg7_led_update(now_us < led->valid_until_us ? led->pattern : PG7_LED_OFF, now_us);
+    const StatusLedPattern pattern = now_us < led->valid_until_us
+        ? led->requested_pattern : STATUS_LED_OFF;
+    if (pattern != led->active_pattern || now_us < led->pattern_started_us) {
+        led->active_pattern = pattern;
+        led->pattern_started_us = now_us;
+    }
+    const rt_uint8_t lit = status_led_lit(pattern, now_us - led->pattern_started_us);
+    if (lit != led->output_lit &&
+        rt_device_write(led->device, 0, &lit, sizeof(lit)) == (rt_ssize_t)sizeof(lit))
+        led->output_lit = lit;
 }
 #endif
 
@@ -109,8 +147,9 @@ static void task_communication_entry(void *parameter)
 #endif
     (void)parameter;
 #ifdef FLIGHT_HAS_PG7_LED
-    FlightLedStatus led = {0};
-    pg7_led_init();
+    FlightLedStatus led = {.device = rt_device_find(PG7_LED_DEVICE_NAME)};
+    if (led.device && rt_device_open(led.device, RT_DEVICE_OFLAG_WRONLY) != RT_EOK)
+        led.device = RT_NULL;
 #endif
     while (runtime_running()) {
 #ifdef FLIGHT_M3_COST_PROBE
@@ -129,7 +168,8 @@ static void task_communication_entry(void *parameter)
         rt_thread_delay_until(&last, period);
     }
 #ifdef FLIGHT_HAS_PG7_LED
-    pg7_led_update(PG7_LED_OFF, runtime_now_us());
+    if (led.device)
+        (void)rt_device_close(led.device);
 #endif
 }
 

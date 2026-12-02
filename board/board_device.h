@@ -23,6 +23,7 @@
 #define GNSS_STATUS_PIN GET_PIN(C, 0)
 #define TELEMETRY_UART_NAME "uart2"
 #define RC_UART_NAME "uart3"
+#define PG7_LED_PIN GET_PIN(G, 7)
 
 #define SPI_IRQ_PRIORITY 4u
 #define I2C_IRQ_PRIORITY(instance) (((instance) == I2C2) ? 9u : 7u)
