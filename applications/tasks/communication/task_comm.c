@@ -6,6 +6,54 @@
 #include "sample_acquisition/sensor_input.h"
 #include "telemetry_link/telemetry_link.h"
 
+#if defined(BSP_USING_FLIGHT_DRIVERS) && !defined(FLIGHT_HOST_TEST) && !defined(FLIGHT_HOST_SIL)
+#include "fms_contract/fms_contract.h"
+#include "led/pg7_led.h"
+#define FLIGHT_HAS_PG7_LED 1
+
+typedef struct {
+    uint64_t last_poll_us;
+    uint64_t valid_until_us;
+    Pg7LedPattern pattern;
+} FlightLedStatus;
+
+static Pg7LedPattern status_led_pattern(uint8_t arm_state, uint8_t failsafe_level)
+{
+    if (failsafe_level >= FAILSAFE_ACTION_REQUIRED &&
+        (arm_state == ARM_STATE_ARMED || arm_state == ARM_STATE_DISARMING))
+        return PG7_LED_FAST_FLASH;
+    if (arm_state == ARM_STATE_ARMED)
+        return PG7_LED_DOUBLE_FLASH;
+    if (arm_state == ARM_STATE_DISARMED)
+        return PG7_LED_SLOW_FLASH;
+    return PG7_LED_OFF;
+}
+
+static void poll_status_led(FlightLedStatus *led, uint64_t now_us)
+{
+    if (now_us >= led->last_poll_us && now_us - led->last_poll_us < 20000u)
+        return;
+    if (now_us < led->last_poll_us)
+        led->valid_until_us = 0u;
+    led->last_poll_us = now_us;
+
+    /* Skip a contended read without stalling RC or telemetry. The cached
+     * indication expires with its FMS snapshot. */
+    if (runtime_data_lock(0)) {
+        const ContractHeader header = runtime_data.fms.header;
+        const uint8_t arm_state = runtime_data.fms.arm_state;
+        const uint8_t failsafe_level = runtime_data.fms.failsafe_level;
+        runtime_data_unlock();
+        now_us = runtime_now_us();
+        led->valid_until_us = runtime_data_header_is_current(&header, now_us)
+            ? header.valid_until_us : 0u;
+        led->pattern = status_led_pattern(arm_state, failsafe_level);
+    }
+
+    pg7_led_update(now_us < led->valid_until_us ? led->pattern : PG7_LED_OFF, now_us);
+}
+#endif
+
 #ifdef FLIGHT_M3_COST_PROBE
 /* Loop starts, completed stages, most recent stage, maximum start gap. */
 volatile uint32_t flight_bench_communication_probe[7];
@@ -17,9 +65,8 @@ static void record_communication_stage(unsigned stage)
 }
 #endif
 
-static void task_communication_step(void)
+static void task_communication_step(uint64_t now)
 {
-    uint64_t now = runtime_now_us();
     runtime_data_mark_heartbeat(RUNTIME_OWNER_COMMUNICATION, now);
 #if defined(FLIGHT_HOST_TEST) && !defined(FLIGHT_SIM_LINK)
     /* Host compositions have no separate native device thread. */
@@ -61,6 +108,10 @@ static void task_communication_entry(void *parameter)
     rt_tick_t previous_start = last;
 #endif
     (void)parameter;
+#ifdef FLIGHT_HAS_PG7_LED
+    FlightLedStatus led = {0};
+    pg7_led_init();
+#endif
     while (runtime_running()) {
 #ifdef FLIGHT_M3_COST_PROBE
         const rt_tick_t start = rt_tick_get();
@@ -70,9 +121,16 @@ static void task_communication_entry(void *parameter)
             flight_bench_communication_probe[6] = gap;
         record_communication_stage(0);
 #endif
-        task_communication_step();
+        const uint64_t now_us = runtime_now_us();
+        task_communication_step(now_us);
+#ifdef FLIGHT_HAS_PG7_LED
+        poll_status_led(&led, now_us);
+#endif
         rt_thread_delay_until(&last, period);
     }
+#ifdef FLIGHT_HAS_PG7_LED
+    pg7_led_update(PG7_LED_OFF, runtime_now_us());
+#endif
 }
 
 const TaskDescriptor task_communication = {
