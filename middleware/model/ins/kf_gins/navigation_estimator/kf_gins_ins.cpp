@@ -61,6 +61,13 @@ volatile std::uint32_t g_m3_epoch_invalidated[4]; /* pending records retired on 
 volatile std::uint32_t g_m3_retry_exhausted;  /* bounded replay retries used up before a drop */
 volatile std::uint32_t g_m3_replay_deadline;  /* replay job missed its deadline */
 volatile std::uint32_t g_m3_replay_numeric;   /* replay aborted on a numeric failure */
+#if defined(FLIGHT_BENCH_CLOSED_LOOP) || defined(FLIGHT_M3_COST_PROBE)
+volatile std::uint32_t g_m3_replay_status[kfg::kErrCovarianceDegraded + 1];
+#endif
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+/* Published active consistency rejections by observation kind, excluding probes. */
+volatile std::uint32_t g_m3_active_innovation_rejects[4];
+#endif
 volatile std::uint32_t g_m3_commit_stale;     /* candidate could not be committed (stale) */
 volatile std::uint32_t g_m3_span_rejects;     /* admission refused: replay span bound */
 /* Pushes that reached M3 from M2 (post-decimation); with the M2 submission
@@ -798,7 +805,13 @@ static void publish_evaluations(const ins::ReplayCandidate &candidate,unsigned m
     if(evaluation.accepted) {
       if(e.accepted_count<UINT16_MAX) ++e.accepted_count;
       if(mode==2 && e.probation_pass_count<UINT16_MAX) ++e.probation_pass_count;
-    } else if(e.rejected_count<UINT16_MAX) ++e.rejected_count;
+    } else if(e.rejected_count<UINT16_MAX) {
+      ++e.rejected_count;
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+      if (mode == 1u)
+        ++g_m3_active_innovation_rejects[kind];
+#endif
+    }
     e.header=base_header(now,now); e.header.message_type=MSG_SENSOR_CONSISTENCY_EVIDENCE;
     e.header.valid_until_us=std::min(now+200000,s.policy.policy_expires_at_us);
     e.header.event_time_uncertainty_us=0; e.header.timestamp_quality=TIMESTAMP_QUALITY_HARDWARE_CAPTURED;
@@ -2767,6 +2780,9 @@ extern "C" Status ins_model_update(uint64_t now, bool defer_aiding) {
           result = STATUS_NOT_READY;
         } else if (status != kfg::kOk) {
           ++g_m3_replay_numeric;
+#if defined(FLIGHT_BENCH_CLOSED_LOOP) || defined(FLIGHT_M3_COST_PROBE)
+          ++g_m3_replay_status[static_cast<unsigned>(status)];
+#endif
 #if defined(FLIGHT_M3_COST_PROBE)
           ++m3_probe_replay_numeric;
 #endif
@@ -2987,19 +3003,25 @@ extern "C" Status ins_model_get_snapshot(NavigationSnapshot *out) {
   return nav.ready ? (out->core.valid_mask ? STATUS_OK : STATUS_STALE_DATA)
                    : STATUS_NOT_READY;
 }
-extern "C" Status ins_model_read_control_state(NavigationSnapshot *snapshot,
-                                                NavigationCapability *capability) {
+extern "C" Status ins_model_update_control_state(uint64_t now, bool defer_aiding,
+                                                 NavigationSnapshot *snapshot,
+                                                 NavigationCapability *capability) {
   if (!snapshot || !capability)
     return STATUS_INVALID_ARGUMENT;
   if (!nav_ptr || !nav.initialized)
     return STATUS_NOT_READY;
-  ClockInstant clock{};
-  if (!clock_now(clock))
-    return STATUS_STALE_DATA;
-  publish(clock.monotonic_us);
+  const Status status = ins_model_update(now, defer_aiding);
+  if (status == STATUS_STALE_DATA) {
+    /* A replay clock failure can return before publishing. Refresh the live
+     * state's freshness when the clock can be read again. */
+    ClockInstant clock{};
+    if (!clock_now(clock))
+      return status;
+    publish(clock.monotonic_us);
+  }
   *snapshot = nav.snapshot;
   *capability = nav.capability;
-  return STATUS_OK;
+  return status;
 }
 extern "C" Status ins_model_get_origin(NavigationOriginSnapshot *out) {
   if (!out)

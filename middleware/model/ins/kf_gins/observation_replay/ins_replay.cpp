@@ -60,6 +60,36 @@ static inline unsigned m3_ap_cyc() { return *(volatile unsigned *)0xE0001004u; }
 namespace ins {
 namespace {
 
+enum class ReplayClockFault : unsigned {
+    kBeginMissingImu,
+    kBeginBeforeCheckpoint,
+    kOffsetOutsideWindow,
+    kTargetBehindCursor,
+    kMergeMissingImu,
+    kObservationOffBoundary,
+    kFinalSequence,
+    kUnappliedObservation,
+    kFinalCovariancePhase,
+    kMissingNextImu,
+    kDiscontinuousImu,
+    kCount,
+};
+
+#if defined(FLIGHT_BENCH_CLOSED_LOOP) || defined(FLIGHT_M3_COST_PROBE)
+extern "C" {
+volatile std::uint32_t g_m3_replay_clock_faults[static_cast<unsigned>(ReplayClockFault::kCount)];
+}
+#endif
+
+inline kfg::Status replayClockFault(ReplayClockFault cause) {
+#if defined(FLIGHT_BENCH_CLOSED_LOOP) || defined(FLIGHT_M3_COST_PROBE)
+    ++g_m3_replay_clock_faults[static_cast<unsigned>(cause)];
+#else
+    (void)cause;
+#endif
+    return kfg::kErrTimeDiscontinuity;
+}
+
 #if defined(FLIGHT_M3_COST_PROBE)
 void recordVelocityRejection(const kfg::QuadCore &core, const ObservationRecord &record,
                              std::uint64_t imu_time_us, bool shadow_only)
@@ -752,14 +782,14 @@ kfg::Status ReplayCursor::begin(const InsHistory &h, std::uint32_t index,
         if(!imu_count || r.sample_time_us>imu_end) continue;
         std::uint64_t endpoint=0;
         if(!h.nearestImuTime(r.sample_time_us,&endpoint))
-            return kfg::kErrTimeDiscontinuity;
+            return replayClockFault(ReplayClockFault::kBeginMissingImu);
         if(endpoint == base_time_ && !r.pending_since_us)
             continue; /* The committed checkpoint already includes this boundary. */
         if(endpoint<=base_time_)
-            return kfg::kErrTimeDiscontinuity;
+            return replayClockFault(ReplayClockFault::kBeginBeforeCheckpoint);
         if(endpoint>target) continue;
         const auto offset_us = endpoint - base_time_;
-        if (offset_us > UINT32_MAX) return kfg::kErrTimeDiscontinuity;
+        if (offset_us > UINT32_MAX) return replayClockFault(ReplayClockFault::kOffsetOutsideWindow);
         std::uint32_t j=count_;
         while(j && observationLess(r,record(h,order_[j-1]))) {
             order_[j]=order_[j-1]; quantized_offset_us_[j]=quantized_offset_us_[j-1]; --j;
@@ -778,7 +808,7 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
 #if defined(FLIGHT_M3_COST_PROBE)
     ++m3_cursor_probe[4];
 #endif
-    if(target<time_) return kfg::kErrTimeDiscontinuity;
+    if(target<time_) return replayClockFault(ReplayClockFault::kTargetBehindCursor);
     /* Spec 05 §5.3 step 3: observations that arrive while the replay is in
      * flight must be merged into the candidate, not silently dropped. The
      * active cursor therefore absorbs new journal records whose quantized IMU
@@ -804,9 +834,11 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
                 return kfg::kErrTimeDiscontinuity;
             }
             std::uint64_t endpoint=0;
-            if(!h.nearestImuTime(r.sample_time_us,&endpoint) || endpoint<=base_time_)
-                return kfg::kErrTimeDiscontinuity;
+            if(!h.nearestImuTime(r.sample_time_us,&endpoint))
+                return replayClockFault(ReplayClockFault::kMergeMissingImu);
             if(endpoint<=time_) {
+                /* This also covers a sample just after the checkpoint whose
+                 * nearest retained IMU boundary is the checkpoint itself. */
                 restart_required_=true;
                 return kfg::kErrTimeDiscontinuity;
             }
@@ -814,7 +846,7 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
              * for the next replay; they are not part of the current candidate. */
             if(endpoint>target) continue;
             const auto offset_us = endpoint - base_time_;
-            if (offset_us > UINT32_MAX) return kfg::kErrTimeDiscontinuity;
+            if (offset_us > UINT32_MAX) return replayClockFault(ReplayClockFault::kOffsetOutsideWindow);
             /* Insert (slot, endpoint) keeping ascending (endpoint, order) order. */
             std::uint32_t pos=count_;
             while(pos>0u && (quantized_offset_us_[pos-1u]>offset_us ||
@@ -832,7 +864,8 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
     }
     const auto elapsed_us = time_ - base_time_;
     if(next_<count_ && quantized_offset_us_[next_]<=elapsed_us) {
-        if(quantized_offset_us_[next_]!=elapsed_us || !increment_.dt) return kfg::kErrTimeDiscontinuity;
+        if(quantized_offset_us_[next_]!=elapsed_us || !increment_.dt)
+            return replayClockFault(ReplayClockFault::kObservationOffBoundary);
 #if defined(FLIGHT_M3_COST_PROBE)
         ++m3_cursor_probe[7];
 #endif
@@ -883,7 +916,8 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
             if(sequence_!=target_sequence) ++m3_cursor_probe[2];
             if(next_!=count_) ++m3_cursor_probe[3];
 #endif
-            return kfg::kErrTimeDiscontinuity;
+            return replayClockFault(sequence_ != target_sequence ? ReplayClockFault::kFinalSequence
+                                                                 : ReplayClockFault::kUnappliedObservation);
         }
         /* A consistency probe returns evidence only. A correction needs a
          * complete covariance boundary to yield a replayable checkpoint. */
@@ -894,7 +928,7 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
 #if defined(FLIGHT_M3_COST_PROBE)
                 ++m3_cursor_probe[5];
 #endif
-                return kfg::kErrTimeDiscontinuity;
+                return replayClockFault(ReplayClockFault::kFinalCovariancePhase);
             }
             const auto result=shadow.saveCheckpoint(&out->checkpoint,revision_,origin_,state_,time_,sequence_);
             if(result!=kfg::kOk) {
@@ -936,9 +970,11 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
      * calls, so a saved logical ring index would silently select a new slot. */
     std::uint32_t index=0;
     std::uint64_t t=0;
-    if(!h.nextImuAfter(time_,&index,&t)) return kfg::kErrTimeDiscontinuity;
+    if(!h.nextImuAfter(time_,&index,&t))
+        return replayClockFault(ReplayClockFault::kMissingNextImu);
     const auto &s=h.imuSlot(index);
-    if(t>target || t-time_!=s.dt_us) return kfg::kErrTimeDiscontinuity;
+    if(t>target || t-time_!=s.dt_us)
+        return replayClockFault(ReplayClockFault::kDiscontinuousImu);
     increment_.dt=s.dt_us*1e-6;
     increment_.dtheta=kfg::vec3(s.dtheta[0],s.dtheta[1],s.dtheta[2]);
     increment_.dvel=kfg::vec3(s.dvel[0],s.dvel[1],s.dvel[2]);

@@ -131,6 +131,11 @@ si_status_t si_report(si_manager_t *manager, uint32_t source_id, si_evidence_t e
     }
 
     switch (evidence) {
+    case SI_EVIDENCE_SAMPLE_RECEIVED:
+        if (now_us > source->last_received_us)
+            source->last_received_us = now_us;
+        break;
+
     case SI_EVIDENCE_SAMPLE_REJECTED:
         /* A single gated observation must never isolate a source. */
         source->accept_streak = 0u;
@@ -294,9 +299,11 @@ si_status_t si_tick(si_manager_t *manager, uint64_t now_us) {
         if (!source->registered) {
             continue;
         }
-        /* Timeout is measured against the last accepted sample; a source that
-         * never produced one is not aged out before its first sample. */
-        uint64_t reference=source->last_valid_us;
+        /* Admitted observations establish liveness even if innovations fail
+         * the estimation gate. Sources without a separate reception report
+         * retain the accepted-sample timeout behavior. */
+        uint64_t reference = source->last_received_us ? source->last_received_us
+                                                     : source->last_valid_us;
         if(source->state==SI_SOURCE_PROBATION && source->state_since_us>reference)
             reference=source->state_since_us;
         if ((reference != 0u) && (now_us > reference) &&

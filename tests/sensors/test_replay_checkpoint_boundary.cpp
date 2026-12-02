@@ -175,7 +175,7 @@ int main()
         const auto time = start + 1000u * tick;
         assert(active.propagate(increment) == kOk);
         assert(history.pushImu(time, increment, tick));
-        if (time == base || time == base + 10000u)
+        if (time == base - 10000u || time == base || time == base + 10000u)
             assert(history.pushCheckpoint(active, 0, 1, 1, time, tick));
     }
     const auto historical = baro_observation(base + 150u, 1u);
@@ -193,9 +193,20 @@ int main()
     assert(done && candidate.checkpoint.sample_time_us == target);
     assert(candidate.intermediate_written >= 2u);
     assert(candidate.applied_observations == 0u);
+
+    /* A new observation physically follows the base by 250 us but quantizes
+     * to the base IMU tick. Rebase without spending a numeric-failure retry. */
+    assert(cursor.begin(history, checkpoint, 0, shadow, nullptr, 0, target) == kOk);
     const auto pending = baro_observation(base + 250u, 2u);
     assert(history.acceptObservation(pending, target, 0, 100000) == AcceptStatus::kAccepted);
+    assert(cursor.step(history, target, 80, shadow, &candidate, &done) == kErrTimeDiscontinuity);
+    assert(cursor.restartRequired() && !done);
     assert(cursor.begin(history, checkpoint, 0, shadow, nullptr, 0, target) == kErrTimeDiscontinuity);
+    assert(history.findCheckpoint(base - 1u, &checkpoint));
+    assert(cursor.begin(history, checkpoint, 0, shadow, nullptr, 0, target) == kOk);
+    for (unsigned n = 0; n < 128 && !done; ++n)
+        assert(cursor.step(history, target, 80, shadow, &candidate, &done) == kOk);
+    assert(done && candidate.applied_observations == 2u);
     history.reset();
     assert(history.imuCount() == 0u && history.journalCount() == 0u);
     assert(!history.findCheckpoint(target, &checkpoint));

@@ -43,7 +43,8 @@ typedef enum {
     SI_EVIDENCE_SAMPLE_ACCEPTED = 2, /* one observation passed gating */
     SI_EVIDENCE_DEVICE_FAULT = 3,    /* hard device/driver fault */
     SI_EVIDENCE_RECEPTION_RESTORED = 5, /* samples flow again after isolation */
-    SI_EVIDENCE_RECOVERED = 4        /* driver/device reports health again */
+    SI_EVIDENCE_RECOVERED = 4,       /* driver/device reports health again */
+    SI_EVIDENCE_SAMPLE_RECEIVED = 6 /* admitted sample, independent of consistency */
 } si_evidence_t;
 
 typedef enum {
@@ -70,6 +71,7 @@ typedef struct {
     uint32_t accept_streak;
     uint64_t first_reject_us;
     uint64_t last_valid_us;
+    uint64_t last_received_us;
     uint64_t state_since_us;
     uint64_t timeout_us;
     uint32_t isolation_count;

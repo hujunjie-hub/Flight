@@ -144,8 +144,9 @@ static inline int imu_burst_checksum_valid(const uint8_t bytes[2u * IMU_TRANSFER
 
 #define IMU_SLOTS 4u
 /* DMA descriptors only bridge the ISR and ingest thread. The CPU-only FIFO
- * also absorbs missed navigation wakeups when Mission and replay overlap. */
-#define IMU_RAW_SLOTS 16u
+ * has room for the startup bursts measured during peripheral recovery. The
+ * estimator's live and buffered-data leases are independent of this size. */
+#define IMU_RAW_SLOTS 32u
 #define IMU_CAP_VALID 0x01u
 #define IMU_CAP_OVERCAPTURE 0x02u
 

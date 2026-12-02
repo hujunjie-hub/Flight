@@ -15,7 +15,8 @@ Status ins_model_push_gap(const SensorDataGapEvent *event);
 Status ins_model_get_sensor_consistency(uint32_t sensor_instance_id, SensorConsistencyEvidence *out);
 Status ins_model_update(uint64_t now_us, bool defer_aiding);
 Status ins_model_get_snapshot(NavigationSnapshot *output);
-Status ins_model_read_control_state(NavigationSnapshot *snapshot, NavigationCapability *capability);
+Status ins_model_update_control_state(uint64_t now_us, bool defer_aiding,
+                                      NavigationSnapshot *snapshot, NavigationCapability *capability);
 Status ins_model_get_origin(NavigationOriginSnapshot *output);
 Status ins_model_stop(void);
 Status ins_model_get_capability(NavigationCapability *output);

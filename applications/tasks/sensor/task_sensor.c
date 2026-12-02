@@ -130,8 +130,9 @@ static void publish_sensor_health(uint64_t now) {
     h.use_state=policies[i].use_state;h.reject_count=sensor_rejects[i];h.gap_count=sensor_gaps[i];
     h.health_state=s->state==SI_SOURCE_ISOLATED ? 5 : s->state==SI_SOURCE_PROBATION ? 7 :
       s->state==SI_SOURCE_SUSPECT ? (s->recovery_degraded ? 4 : 3) : s->last_valid_us ? 2 : 1;
+    const uint64_t reception = s->last_received_us ? s->last_received_us : s->last_valid_us;
     h.reason_code=h.health_state==1 ? 2 : h.health_state==2 ? 0 :
-      s->last_valid_us && now>=s->last_valid_us && now-s->last_valid_us>s->timeout_us ? 17 : 11;
+      reception && now >= reception && now - reception > s->timeout_us ? 17 : 11;
     if(i==1 && !(estimator_config->aiding_mask&PRODUCT_AIDING_MAG)) {
       h.health_state=4;h.reason_code=19;h.use_state=SENSOR_USE_REJECT;
     }
@@ -357,6 +358,10 @@ static void process_aiding_measurements(uint64_t now)
       else if (m.measurement_kind == PRODUCT_MEASUREMENT_MAG) ++task_diag_probe[4];
 #endif
       runtime_stats.measurement_rejected++;
+    } else if (m.measurement_kind == PRODUCT_MEASUREMENT_GNSS) {
+      /* An admitted PVT proves the receiver is delivering data. Its later
+       * innovation result still owns the consistency streak and weighting. */
+      (void)si_report(&integrity, m.sensor_instance_id, SI_EVIDENCE_SAMPLE_RECEIVED, now);
     }
 #if defined(FLIGHT_M3_COST_PROBE)
     ++task_diag_probe[5];
@@ -439,10 +444,9 @@ static void process_imu_batch(uint64_t *now)
       const bool imu_backlog = decoded && update_us > sample.header.timestamp_sample_us &&
           update_us - sample.header.timestamp_sample_us > 1500u;
       runtime_stats.navigation_status =
-          ins_update_with_replay_deferred(update_us,
+          ins_update_control_state(update_us,
               imu_backlog || runtime_planning_replay_window_active() ||
-              runtime_mpc_replay_window_active(update_us));
-      (void)ins_read_control_state(&fast_bundle.nav, &fast_nav_cap);
+              runtime_mpc_replay_window_active(update_us), &fast_bundle.nav, &fast_nav_cap);
       consume_consistency(runtime_now_us());
       runtime_stats.nav_updates++; runtime_stats.last_navigation_us=fast_bundle.nav.header.timestamp_sample_us;
       if(runtime_data_lock(0)) {

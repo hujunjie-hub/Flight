@@ -46,19 +46,15 @@ Status estimator_update(uint64_t now_us)
     return ins_model_update(now_us, false);
 }
 
-Status ins_update_with_replay_deferred(uint64_t now_us, bool defer_aiding)
+Status ins_update_control_state(uint64_t now_us, bool defer_aiding,
+                                NavigationSnapshot *snapshot, NavigationCapability *capability)
 {
-    return ins_model_update(now_us, defer_aiding);
+    return ins_model_update_control_state(now_us, defer_aiding, snapshot, capability);
 }
 
 Status estimator_get_snapshot(NavigationSnapshot *output)
 {
     return ins_model_get_snapshot(output);
-}
-
-Status ins_read_control_state(NavigationSnapshot *snapshot, NavigationCapability *capability)
-{
-    return ins_model_read_control_state(snapshot, capability);
 }
 
 Status estimator_get_origin(NavigationOriginSnapshot *output)

@@ -12,10 +12,10 @@ Status ins_set_replay_budget(uint32_t budget_us, uint32_t period_us);
 /* Serialized owner only. Follow a successful propagation with an update before
  * copying the snapshot and capability together for the control loop. */
 Status ins_push_imu_for_update(const ImuSample *sample);
-Status ins_read_control_state(NavigationSnapshot *snapshot, NavigationCapability *capability);
 /* The navigation owner may defer auxiliary work for one update when the
- * scheduler reserves a control window. IMU propagation and publication stay live. */
-Status ins_update_with_replay_deferred(uint64_t now_us, bool defer_aiding);
+ * scheduler reserves a control window. Both outputs come from that update. */
+Status ins_update_control_state(uint64_t now_us, bool defer_aiding,
+                                NavigationSnapshot *snapshot, NavigationCapability *capability);
 /* Serialized M3-owner query. A late first position fix is staged, not fused
  * into an unanchored local frame. M4 must authorize the origin rebuild. */
 Status ins_get_pending_origin(ContractHeader *candidate,uint32_t *next_origin_id);

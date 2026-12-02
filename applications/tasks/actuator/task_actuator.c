@@ -8,6 +8,11 @@
 #include "output_guard/actuator_guard.h"
 #include "device_adapter/actuator_device.h"
 
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+/* Deadline-bounded status publication timeouts. */
+volatile uint32_t flight_bench_actuator_publish_timeouts;
+#endif
+
 static void task_actuator_record_error(Status status)
 {
     if (status != STATUS_OK && status != STATUS_NOT_READY &&
@@ -100,13 +105,20 @@ static void task_actuator_step(void)
 #endif
     task_actuator_record_error(actuator_get_capability(&capability));
     task_actuator_record_error(actuator_get_commit_receipt(&receipt));
-    if (runtime_data_lock(0))
+    /* Keep the frame gate and DMA poll ahead of the IPC wait. A single tick
+     * lets the mutex owner inherit M7 priority so status and capability can
+     * reach M6 before their existing 5 ms freshness limit. */
+    if (runtime_data_lock(1))
     {
         runtime_data.actuator = status;
         runtime_data.actuator_cap = capability;
         runtime_data.receipt = receipt;
         runtime_data_unlock();
     }
+#ifdef FLIGHT_BENCH_CLOSED_LOOP
+    else
+        ++flight_bench_actuator_publish_timeouts;
+#endif
 }
 
 /* The bench closed-loop image runs the real guard receipt state machine at the
