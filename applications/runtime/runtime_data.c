@@ -494,6 +494,25 @@ Status runtime_submit_mission(const MissionUploadCandidate *candidate)
     return STATUS_OK;
 }
 
+#ifdef FLIGHT_M5_HOST_PLANNER
+Status runtime_submit_obstacle_observations(const ProductObstacleObservation *observations,
+                                            uint16_t count)
+{
+    if (observations == NULL || count == 0u || count > PRODUCT_MAX_GUIDANCE_OBSERVATIONS_PER_UPDATE)
+        return STATUS_INVALID_ARGUMENT;
+    if (!runtime_running() || !runtime_data_lock(0))
+        return STATUS_NOT_READY;
+    if (runtime_data.obstacle_count != 0u) {
+        runtime_data_unlock();
+        return STATUS_BUFFER_FULL;
+    }
+    memcpy(runtime_data.obstacle_observations, observations, count * sizeof(*observations));
+    runtime_data.obstacle_count = count;
+    runtime_data_unlock();
+    return STATUS_OK;
+}
+#endif
+
 Status runtime_submit_measurement(const SensorMeasurement *measurement)
 {
 #if defined(FLIGHT_M3_COST_PROBE)

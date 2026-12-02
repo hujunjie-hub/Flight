@@ -1,5 +1,5 @@
 /*
- * M5-05 Host/SIL minimum-jerk trajectory optimization.
+ * M5-05 minimum-jerk trajectory optimization.
  *
  * Consumes the M5-04 time-scaled A* path and returns minimum-jerk
  * position/yaw quintics. Output is a candidate only; M5-06 must validate it.
@@ -8,7 +8,7 @@
 #define M5_PATH_SMOOTHER_H
 
 #if !defined(FLIGHT_M5_HOST_PLANNER)
-#error "M5 path smoother is Host/SIL only; H723/NONE does not compile this module"
+#error "M5 path smoother requires the optional planner"
 #endif
 
 #include "trajectory_planning/m5_time_scaler.h"

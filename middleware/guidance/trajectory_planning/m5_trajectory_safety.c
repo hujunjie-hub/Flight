@@ -623,6 +623,7 @@ static uint8_t validate_reference_shape(
   if (r == NULL || nav == NULL || dir == NULL || env == NULL ||
       in->map == NULL || in->evaluation_time_us == 0u ||
       in->expected_map_revision == 0u || in->reserved0 != 0u ||
+      in->rolling_lease > 1u ||
       in->geofence_count > PRODUCT_MAX_GEOFENCE_POLYGONS ||
       (in->geofence_count != 0u && in->geofences == NULL) ||
       in->response_delay_us > M5_SAFETY_MAX_RESPONSE_DELAY_US ||
@@ -703,12 +704,12 @@ static uint8_t validate_reference_shape(
   *proof_end_us = r->header.timestamp_sample_us + preview_us +
                   (uint64_t)in->response_delay_us;
 
-  /* The reference and authority must remain valid through the entire
-     preview plus response-delay horizon, not merely at validation time. */
-  if (r->header.valid_until_us < *proof_end_us ||
+  /* Rolling references renew on each publication; their acceptance lease is
+     limited below. Map and track evidence still covers the full horizon. */
+  if (!in->rolling_lease && (r->header.valid_until_us < *proof_end_us ||
       dir->header.valid_until_us < *proof_end_us ||
       dir->directive_expires_at_us < *proof_end_us ||
-      env->header.valid_until_us < *proof_end_us) {
+      env->header.valid_until_us < *proof_end_us)) {
     return 0u;
   }
 
@@ -744,7 +745,8 @@ static uint8_t validate_reference_shape(
     for (i = 0u; i < in->geofence_count; ++i) {
       const ProductGeofenceSnapshot *f = &in->geofences[i];
       if (!header_valid(&f->header, &nav->header, MSG_PRODUCT_GEOFENCE_SNAPSHOT,
-                        in->evaluation_time_us, *proof_end_us) ||
+                        in->evaluation_time_us,
+                        in->rolling_lease ? in->evaluation_time_us + 1u : *proof_end_us) ||
           f->validity != PRODUCT_GEOFENCE_VALID ||
           f->frame_id != FRAME_LOCAL_NED ||
           f->origin_id != nav->origin_id ||
@@ -778,7 +780,11 @@ static uint8_t validate_reference_shape(
 
   *valid_until_us = earlier_u64(
       earlier_u64(r->header.valid_until_us, dir->header.valid_until_us),
-      earlier_u64(env->header.valid_until_us, nav->header.valid_until_us));
+      env->header.valid_until_us);
+  /* A rolling preview uses this state sample as its initial boundary. M6
+     separately checks current navigation on every consumption cycle. */
+  if (!in->rolling_lease)
+    *valid_until_us = earlier_u64(*valid_until_us, nav->header.valid_until_us);
   *valid_until_us = earlier_u64(*valid_until_us, dir->directive_expires_at_us);
   *valid_until_us = earlier_u64(*valid_until_us, in->map->source_deadline_us);
   if (in->geofence_count != 0u) {

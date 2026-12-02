@@ -89,7 +89,10 @@ static uint8_t guidance_context_same(const GuidanceRefContext *a, const Guidance
   return 1u;
 }
 
-static void guidance_new_reference(GuidanceState *m5)
+#ifndef FLIGHT_M5_HOST_PLANNER
+static
+#endif
+void guidance_new_reference(GuidanceState *m5)
 {
   m5->id_next = (m5->id_next == 0u) ? 1u : m5->id_next;
   m5->epoch_next = (m5->epoch_next == 0u) ? 1u : m5->epoch_next;
@@ -185,7 +188,14 @@ Status guidance_init(const ProductGuidanceConfig *config)
       !guidance_finite(p->clearance_margin_m) || p->clearance_margin_m < 0 ||
       !guidance_finite(p->uncertainty_inflation_factor) || p->uncertainty_inflation_factor < 0 ||
       p->planning_deadline_us == 0 || p->primitive_table_version != 1u) return STATUS_INVALID_ARGUMENT;
+#ifdef FLIGHT_M5_HOST_PLANNER
+  if (p->obstacle_source_mode > 2u) return STATUS_UNSUPPORTED;
+  if (p->obstacle_source_mode != 0u && (p->max_dynamic_prediction_us < 1000000u ||
+      p->uncertainty_inflation_factor <= 0.0f)) return STATUS_INVALID_ARGUMENT;
+  m5_advanced_reset();
+#else
   if (p->obstacle_source_mode != 0u) return STATUS_UNSUPPORTED;
+#endif
   {
     unsigned i;
     for (i = 0; i < 3; ++i)
@@ -206,6 +216,9 @@ Status guidance_init(const ProductGuidanceConfig *config)
 
 Status guidance_stop(void)
 {
+#ifdef FLIGHT_M5_HOST_PLANNER
+  m5_advanced_reset();
+#endif
   memset(&g_m5, 0, sizeof(g_m5));
   return STATUS_OK;
 }
@@ -233,6 +246,9 @@ Status guidance_update(const GuidanceInput *in, GuidanceOutput *out)
     g_m5.health.consecutive_error_count++;
     return st;
   }
+#ifdef FLIGHT_M5_HOST_PLANNER
+  m5_advanced_update_map(&g_m5.config, in);
+#endif
 
   if (!guidance_directive_mode(in->directive, &kind)) {
     guidance_fill_status(&g_m5, in, out, GUIDANCE_STATE_INACTIVE, GUIDANCE_REFERENCE_NONE,
@@ -272,6 +288,9 @@ Status guidance_update(const GuidanceInput *in, GuidanceOutput *out)
     g_m5.active = guidance_permit_matches(in, g_m5.ref_epoch, in->authority_status->authority_epoch, in->directive->directive_epoch);
     guidance_fill_status(&g_m5, in, out, g_m5.active ? GUIDANCE_STATE_ACTIVE : GUIDANCE_STATE_READY,
                    kind, GUIDANCE_PLAN_REASON_NONE, GUIDANCE_ITEM_RESULT_TRACKING);
+#ifdef FLIGHT_M5_HOST_PLANNER
+    out->guidance_status.reference_expires_at_us = out->reference.header.valid_until_us;
+#endif
     guidance_fill_feasibility(in, &g_m5, out, 1u, GUIDANCE_PLAN_REASON_NONE, GUIDANCE_PLAN_CONSTRAINT_NONE);
   } else {
     uint16_t reason = GUIDANCE_PLAN_REASON_NONE;

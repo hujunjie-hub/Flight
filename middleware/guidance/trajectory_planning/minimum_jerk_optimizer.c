@@ -1,7 +1,7 @@
 /*
  * Fixed-time minimum-jerk quintic spline optimizer.
  *
- * This bounded math kernel is enabled for Host/SIL planner builds only.
+ * This bounded math kernel is enabled in optional planner builds.
  * H723/NONE keeps the direct single-segment quintic path and does not allocate
  * this workspace. The caller owns a fixed GuidanceMinimumJerkWorkspace.
  *

@@ -400,6 +400,16 @@ static uint8_t plan(GuidanceState *s, const GuidanceInput *in, const float goal[
     return 0;
 }
 
+void guidance_fill_trajectory_identity(const GuidanceState *s, MotionReference *r)
+{
+    r->reference_id = s->ref_id; r->reference_epoch = s->ref_epoch;
+    r->state_epoch = s->ctx.state_epoch; r->origin_id = s->ctx.origin_id;
+    r->authority_epoch = s->ctx.authority_epoch; r->directive_epoch = s->ctx.directive_epoch;
+    r->mission_epoch = s->ctx.mission_epoch; r->current_item_id = s->ctx.current_item_id;
+    r->execution_token = s->ctx.execution_token; r->reference_kind = GUIDANCE_REFERENCE_TRAJECTORY;
+    r->point_count = GUIDANCE_PREVIEW_POINTS;
+}
+
 Status guidance_build_trajectory(GuidanceState *s, const GuidanceInput *in, GuidanceOutput *out,
                             const float *handoff_acceleration, uint16_t *reason, uint16_t *constraint)
 {
@@ -417,10 +427,13 @@ Status guidance_build_trajectory(GuidanceState *s, const GuidanceInput *in, Guid
     reserve_route_jerk = in->directive->policy_id == 2u && route_operation(in) && !has_landing_plane;
 #endif
     *reason = GUIDANCE_PLAN_REASON_NONE; *constraint = GUIDANCE_PLAN_CONSTRAINT_NONE; s->violation_offset_us = 0;
-    if (in->directive->operation_code == PRODUCT_OP_MISSION &&
-        (in->authorized_mission->mission.flags & PRODUCT_MISSION_REQUIRES_OBSTACLE_AVOIDANCE)) {
+    const uint8_t avoidance = in->directive->operation_code == PRODUCT_OP_MISSION &&
+        (in->authorized_mission->mission.flags & PRODUCT_MISSION_REQUIRES_OBSTACLE_AVOIDANCE);
+#ifndef FLIGHT_M5_HOST_PLANNER
+    if (avoidance) {
         *reason = GUIDANCE_PLAN_REASON_OBSTACLE_UNKNOWN; *constraint = GUIDANCE_PLAN_CONSTRAINT_COLLISION; return STATUS_UNSUPPORTED;
     }
+#endif
     float route_speed = 0.0f;
     uint8_t limit_route_speed = in->directive->operation_code == PRODUCT_OP_MISSION;
     if (limit_route_speed) {
@@ -450,6 +463,10 @@ Status guidance_build_trajectory(GuidanceState *s, const GuidanceInput *in, Guid
     if ((in->geofence_count && !guidance_home_ok(in)) || !target(in, s, goal, &yaw)) {
         *reason = GUIDANCE_PLAN_REASON_GEOFENCE_INVALID; *constraint = GUIDANCE_PLAN_CONSTRAINT_GEOFENCE; return STATUS_INVALID_ARGUMENT;
     }
+#ifdef FLIGHT_M5_HOST_PLANNER
+    if (avoidance)
+        return m5_advanced_trajectory(s, in, goal, yaw, r, reason, constraint);
+#endif
     if (has_landing_plane) {
         (void)landing_hold_latch(in, s);
         landing_stage_target(in, s, goal);
@@ -489,12 +506,7 @@ Status guidance_build_trajectory(GuidanceState *s, const GuidanceInput *in, Guid
         if (fabsf(goal[i]) >= 8.0f || fabsf(in->navigation->core.position_ned_m[i]) >= 8.0f)
             step_us = PRODUCT_ROUTE_PREVIEW_STEP_US;
     }
-    r->reference_id = s->ref_id; r->reference_epoch = s->ref_epoch;
-    r->state_epoch = s->ctx.state_epoch; r->origin_id = s->ctx.origin_id;
-    r->authority_epoch = s->ctx.authority_epoch; r->directive_epoch = s->ctx.directive_epoch;
-    r->mission_epoch = s->ctx.mission_epoch; r->current_item_id = s->ctx.current_item_id;
-    r->execution_token = s->ctx.execution_token; r->reference_kind = GUIDANCE_REFERENCE_TRAJECTORY;
-    r->point_count = GUIDANCE_PREVIEW_POINTS;
+    guidance_fill_trajectory_identity(s, r);
     for (i = 0; i <= GUIDANCE_PREVIEW_POINTS; ++i) {
         MotionReferencePoint *p = i == 0 ? &r->anchor : &r->points[i-1];
         p->offset_us = i * step_us; p->valid_mask = 0x1Fu;

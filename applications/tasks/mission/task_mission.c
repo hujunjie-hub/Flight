@@ -319,6 +319,19 @@ static bool task_mission_step(rt_tick_t next_release) {
   gin.authority_status=&fms_output.authority_status; gin.authorized_mission=&fms_output.authorized_mission;
   gin.active_permit=&fms_output.actuation_permit; gin.geofences=fms_output.geofences;
   gin.geofence_count=fms_output.geofence_count; gin.control_time_us=planning_nav.header.timestamp_sample_us;
+#ifdef FLIGHT_M5_HOST_PLANNER
+  static ProductObstacleObservation observations[PRODUCT_MAX_GUIDANCE_OBSERVATIONS_PER_UPDATE];
+  if (planning_status == STATUS_OK && runtime_data_lock(0)) {
+    gin.observation_count = runtime_data.obstacle_count;
+    if (gin.observation_count != 0u) {
+      memcpy(observations, runtime_data.obstacle_observations,
+             gin.observation_count * sizeof(observations[0]));
+      gin.observations = observations;
+      runtime_data.obstacle_count = 0u;
+    }
+    runtime_data_unlock();
+  }
+#endif
   gin.evaluation_time_us=runtime_now_us();
   if (planning_status == STATUS_OK) {
     const Status guidance_status = guidance_update(&gin, &guidance_output);
@@ -453,7 +466,9 @@ static bool task_mission_step(rt_tick_t next_release) {
  * output view to this task; its measured high-water mark reached 92.5% of the
  * product stack, so the acceptance image gets a larger stack. Product builds
  * keep the budgeted 4096 B. */
-#ifdef FLIGHT_BENCH_CLOSED_LOOP
+#if defined(FLIGHT_M5_HOST_PLANNER)
+static uint8_t task_mission_stack[8192] __attribute__((aligned(8)));
+#elif defined(FLIGHT_BENCH_CLOSED_LOOP)
 static uint8_t task_mission_stack[6144] __attribute__((aligned(8)));
 #else
 static uint8_t task_mission_stack[4096] __attribute__((aligned(8)));

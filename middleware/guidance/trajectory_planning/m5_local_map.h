@@ -1,14 +1,13 @@
 /*
- * M5-02 fixed-capacity rolling local map for Host/SIL advanced planning.
+ * M5-02 fixed-capacity rolling local map for the optional planner.
  *
- * This module is deliberately excluded from the H723/NONE production profile.
  * It owns copies of observations; it never retains Port input pointers.
  */
 #ifndef M5_LOCAL_MAP_H
 #define M5_LOCAL_MAP_H
 
 #if !defined(FLIGHT_M5_HOST_PLANNER)
-#error "M5 local map is Host/SIL only; do not enable it in the H723/NONE profile"
+#error "M5 local map requires the optional planner"
 #endif
 
 #include "ports/port_api.h"

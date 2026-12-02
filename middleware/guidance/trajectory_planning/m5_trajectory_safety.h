@@ -1,15 +1,14 @@
 /*
  * M5-06 independent continuous trajectory safety validator.
  *
- * Host/SIL only. The input is the exact anchor+24 preview that M6 will
- * consume, not the M5-05 optimizer's internal coefficients. A successful
- * result is evidence for M5-07 gating; it is not an actuation permit.
+ * The validator checks the exact anchor and 24 preview points consumed by M6.
+ * A successful result supplies evidence for M5-07 publication gating.
  */
 #ifndef M5_TRAJECTORY_SAFETY_H
 #define M5_TRAJECTORY_SAFETY_H
 
 #if !defined(FLIGHT_M5_HOST_PLANNER)
-#error "M5-06 Host/SIL validator is not part of the H723/NONE production profile"
+#error "M5-06 trajectory validation requires the optional planner"
 #endif
 
 #include "trajectory_planning/m5_local_map.h"
@@ -69,7 +68,8 @@ typedef struct {
   const SafetyEnvelope *safety_envelope;
   const ProductGeofenceSnapshot *geofences;
   uint16_t geofence_count;
-  uint16_t reserved0;
+  uint8_t rolling_lease; /* Keep the proof horizon and limit reference use to live authority. */
+  uint8_t reserved0;
   uint32_t expected_map_revision; /* copied from the M5-05 candidate */
   uint32_t response_delay_us;
   float max_dynamic_obstacle_accel_mps2; /* product-approved upper bound */

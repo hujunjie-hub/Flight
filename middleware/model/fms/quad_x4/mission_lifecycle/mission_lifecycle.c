@@ -80,7 +80,9 @@ static Status fms_mission_validate_payload(FmsEngine *e, const FmsInputs *in,
   if ((m->flags & ~PRODUCT_MISSION_REQUIRES_OBSTACLE_AVOIDANCE) != 0u) {
     return STATUS_INVALID_ARGUMENT;
   }
+#if !defined(FLIGHT_M5_HOST_PLANNER)
   if (m->flags & PRODUCT_MISSION_REQUIRES_OBSTACLE_AVOIDANCE) return STATUS_UNSUPPORTED;
+#endif
   for (i = 0u; i < m->waypoint_count; ++i) {
     const ProductMissionWaypoint *wp = &m->waypoints[i];
     if (wp->waypoint_id == 0u || wp->flags != 0u) {

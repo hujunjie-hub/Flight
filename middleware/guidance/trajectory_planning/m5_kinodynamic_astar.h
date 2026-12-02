@@ -1,13 +1,11 @@
 /*
  * M5-03 fixed-capacity Kinodynamic A* interface.
- *
- * Host/SIL only. H723/NONE must not compile, allocate or call this planner.
  */
 #ifndef M5_KINODYNAMIC_ASTAR_H
 #define M5_KINODYNAMIC_ASTAR_H
 
 #if !defined(FLIGHT_M5_HOST_PLANNER)
-#error "Kinodynamic A* is Host/SIL only; H723/NONE does not admit the planner arena"
+#error "Kinodynamic A* requires the optional planner"
 #endif
 
 #include "guidance_update/guidance_internal.h"
@@ -101,6 +99,9 @@ typedef struct {
   uint64_t planning_deadline_monotonic_us;
   M5PlannerNowFn monotonic_now;
   void *clock_context;
+  /* Draft against current static cells, then retime. The rolling preview is
+     certified before use; moving tracks still use prediction time. */
+  uint8_t rolling_preview;
 } M5AstarRequest;
 
 typedef struct {

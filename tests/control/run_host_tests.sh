@@ -31,6 +31,28 @@ fms=middleware/model/fms/quad_x4
     -Wl,--gc-sections -lm -o "$binary"
 "$binary"
 
+guidance=middleware/guidance
+plan=$guidance/trajectory_planning
+for variant in default advanced; do
+    set --
+    if [ "$variant" = advanced ]; then
+        set -- -DFLIGHT_M5_HOST_PLANNER \
+            "$plan/m5_advanced_guidance.c" "$plan/m5_local_map.c" \
+            "$plan/m5_kinodynamic_astar.c" "$plan/m5_time_scaler.c" \
+            "$plan/m5_path_smoother.c" "$plan/minimum_jerk_optimizer.c" \
+            "$plan/m5_trajectory_safety.c"
+    fi
+    "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -ffp-contract=off \
+        -frounding-math -fexcess-precision=standard \
+        -I middleware/contracts -I "$guidance" -I middleware/model/fms \
+        tests/control/test_m5_optional.c \
+        "$guidance/guidance_update/guidance.c" "$guidance/guidance_update/guidance_config.c" \
+        "$guidance/guidance_update/guidance_input_checks.c" "$guidance/pilot_and_landing/pilot_and_landing.c" \
+        "$plan/mission_trajectory.c" "$plan/trajectory_math.c" "$plan/trajectory_validation.c" \
+        middleware/model/fms/geofence_geometry/geofence_geometry.c "$@" -lm -o "$binary"
+    "$binary"
+done
+
 "${CC:-cc}" -std=c99 -O2 -Wall -Wextra -Werror -Wno-unused-function \
     -I middleware/contracts -I middleware/param -I middleware/protocol \
     tests/control/test_parameter_restart.c middleware/param/parameter_store.c \

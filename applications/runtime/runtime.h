@@ -20,6 +20,11 @@ Status runtime_submit_request(const OperationRequest *request);
 Status runtime_submit_operator(const OperatorInput *input);
 Status runtime_submit_mission(const MissionUploadCandidate *candidate);
 Status runtime_submit_measurement(const SensorMeasurement *measurement);
+#ifdef FLIGHT_M5_HOST_PLANNER
+/* In-process obstacle producer. A full slot is reported so the producer can retry. */
+Status runtime_submit_obstacle_observations(const ProductObstacleObservation *observations,
+                                            uint16_t count);
+#endif
 /* Session tuning entry point: applies a controller payload only while the FMS
  * reports DISARMED. Returns STATUS_NOT_PERMITTED while armed. */
 Status runtime_apply_controller_parameters(const ProductControllerConfigPayload *payload);

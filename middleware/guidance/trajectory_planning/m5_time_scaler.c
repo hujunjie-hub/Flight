@@ -1,5 +1,5 @@
 /*
- * M5-04 bounded Host/SIL time parameterization.
+ * M5-04 bounded time parameterization.
  *
  * Each segment is rebuilt from the same endpoint p/v/a boundary states. Its
  * duration grows on the 200 ms lattice until Bernstein v/a/jerk bounds pass.

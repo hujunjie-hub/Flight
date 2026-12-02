@@ -1157,6 +1157,9 @@ void fms_route_segment_tick(FmsEngine *e, const FmsInputs *in)
   const uint8_t mode = e->flight.flight_mode;
   const uint8_t mission = mode == FLIGHT_MODE_AUTO_MISSION &&
                          e->mission.state == MISSION_STATE_RUNNING &&
+#ifdef FLIGHT_M5_HOST_PLANNER
+                         !(e->mission.active.flags & PRODUCT_MISSION_REQUIRES_OBSTACLE_AVOIDANCE) &&
+#endif
                          e->mission.current_index < e->mission.wp_count;
   const uint8_t returning = mode == FLIGHT_MODE_AUTO_RETURN && e->home.valid;
   const uint32_t needed = NAV_VALID_HORIZONTAL_POSITION | NAV_VALID_VERTICAL_POSITION |

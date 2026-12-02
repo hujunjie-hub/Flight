@@ -1,7 +1,5 @@
 /*
  * M5-02 bounded local occupancy map.
- *
- * Host/SIL only. The H723/NONE profile neither compiles nor allocates this map.
  */
 
 #if defined(FLIGHT_M5_HOST_PLANNER)
@@ -300,6 +298,8 @@ static void update_cell(M5LocalMap *map, uint16_t voxel, int delta,
 {
   M5MapCell *cell = &map->cells[voxel];
   int value = (int)cell->log_odds + delta;
+  /* A fresh occupied hit must revoke any previously confirmed clearance. */
+  if (delta > 0 && value < 4) value = 4;
   if (value < -32) value = -32;
   if (value > 32) value = 32;
   cell->log_odds = (int8_t)value;
@@ -503,20 +503,22 @@ Status m5_local_map_ingest(M5LocalMap *map, const NavigationSnapshot *nav,
   for (i = 0u; i < count; ++i) {
     const ProductObstacleObservation *o = &observations[i];
     if (o->source_health == PRODUCT_OBS_SOURCE_DEGRADED) map->degraded = 1u;
-    if (o->observation_kind == PRODUCT_OBS_FREE_SPACE_RAY) {
-      if (!update_free_ray(map, o)) {
-        map->valid = 0u;
-        return STATUS_OUT_OF_RANGE;
-      }
-    } else {
-      int existing = find_track(map, o->observation_id, o->sensor_instance_id);
-      if (!update_occupied(map, o)) {
-        map->valid = 0u;
-        return STATUS_OUT_OF_RANGE;
-      }
-      if (track_slot[i] >= 0) update_track(map, o, track_slot[i]);
-      else if (existing >= 0) memset(&map->tracks[existing], 0, sizeof(map->tracks[existing]));
+    if (o->observation_kind == PRODUCT_OBS_FREE_SPACE_RAY && !update_free_ray(map, o)) {
+      map->valid = 0u;
+      return STATUS_OUT_OF_RANGE;
     }
+  }
+  /* Occupied evidence takes precedence over intersecting rays in the batch. */
+  for (i = 0u; i < count; ++i) {
+    const ProductObstacleObservation *o = &observations[i];
+    if (o->observation_kind != PRODUCT_OBS_OCCUPIED_PRIMITIVE) continue;
+    int existing = find_track(map, o->observation_id, o->sensor_instance_id);
+    if (!update_occupied(map, o)) {
+      map->valid = 0u;
+      return STATUS_OUT_OF_RANGE;
+    }
+    if (track_slot[i] >= 0) update_track(map, o, track_slot[i]);
+    else if (existing >= 0) memset(&map->tracks[existing], 0, sizeof(map->tracks[existing]));
   }
   map->last_ingest_us = now_us;
   /* Each non-empty batch refreshes the aggregate lease. Cells not touched by

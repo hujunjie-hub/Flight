@@ -2,12 +2,8 @@
  * M5 Guidance: minimum-jerk reference generation, preview resampling,
  * dynamics/geofence/time validation and the READY/ACTIVE reference lifecycle.
  *
- * First-version H723 production scope: OBSTACLE_SOURCE_MODE NONE only.
- * Missions that require obstacle avoidance are rejected and H723 does not
- * compile or allocate the map, A-star, time-scaler or optimizer arenas.
- * Host/SIL-only M5-02 through M5-05 kernels are separate behind FLIGHT_M5_HOST_PLANNER;
- * they do not imply M5-06
- * collision proof, real-sensor assurance, H723 timing or flight release.
+ * The default image uses obstacle source NONE. The optional planner builds a
+ * rolling map and validates avoidance previews before handing them to M6.
  */
 #ifndef GUIDANCE_INTERNAL_H
 #define GUIDANCE_INTERNAL_H
@@ -101,7 +97,7 @@ typedef struct {
 } GuidanceQuintic;
 
 /*
- * Caller-owned fixed workspace for the Host/SIL minimum-jerk kernel.
+ * Caller-owned fixed workspace for the optional minimum-jerk kernel.
  * H723/NONE does not instantiate this object. H is stored as three lower
  * off-diagonals plus the diagonal (block-tridiagonal, scalar bandwidth 3).
  */
@@ -118,7 +114,7 @@ typedef struct {
   GuidanceQuintic candidate[GUIDANCE_MIN_JERK_MAX_SEGMENTS][3];
 } GuidanceMinimumJerkWorkspace;
 CONTRACT_STATIC_ASSERT(sizeof(GuidanceMinimumJerkWorkspace) <= 2304u,
-                       "Host/SIL minimum-jerk workspace exceeds fixed memory budget");
+                       "M5 minimum-jerk workspace exceeds fixed memory budget");
 
 typedef struct {
   uint8_t valid;
@@ -214,6 +210,15 @@ Status guidance_build_vertical_land(GuidanceState *state, const GuidanceInput *i
                                     uint16_t *constraint);
 void guidance_publish_header(const GuidanceInput *in, GuidanceState *state, ContractHeader *header,
                           uint16_t type, uint16_t kind);
+void guidance_fill_trajectory_identity(const GuidanceState *state, MotionReference *reference);
+#ifdef FLIGHT_M5_HOST_PLANNER
+void guidance_new_reference(GuidanceState *state);
+void m5_advanced_reset(void);
+void m5_advanced_update_map(const ProductGuidanceConfig *config, const GuidanceInput *input);
+Status m5_advanced_trajectory(GuidanceState *state, const GuidanceInput *input,
+                              const float goal[3], float yaw, MotionReference *reference,
+                              uint16_t *reason, uint16_t *constraint);
+#endif
 void guidance_quintic_hermite_eval(float p0, float v0, float a0, float p1, float v1, float a1,
                               float h, float s, float *p, float *v);
 float guidance_wrap_pi(float angle);

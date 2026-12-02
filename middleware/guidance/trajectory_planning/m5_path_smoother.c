@@ -1,5 +1,5 @@
 /*
- * M5-05 bounded Host/SIL minimum-jerk path smoother.
+ * M5-05 bounded minimum-jerk path smoother.
  *
  * Consumes the M5-04 time-scaled A* path and returns position/yaw quintic
  * candidates. Any result, including fallback, requires independent M5-06

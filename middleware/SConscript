@@ -38,6 +38,12 @@ modules = [
      ['device_adapter/actuator_device.c', 'output_guard/actuator_guard.c']),
 ]
 
+if GetDepend('FLIGHT_M5_ADVANCED_PLANNER') or os.environ.get('FLIGHT_M5_ADVANCED_PLANNER') == '1':
+    modules.append(('M5AdvancedPlanner', 'GUIDANCE_ENABLE', 'guidance/trajectory_planning', [
+        'm5_advanced_guidance.c', 'm5_local_map.c', 'm5_kinodynamic_astar.c',
+        'm5_time_scaler.c', 'm5_path_smoother.c', 'minimum_jerk_optimizer.c',
+        'm5_trajectory_safety.c']))
+
 group = []
 navigation_flags = navigation_compile_flags(GetDepend, os.environ)
 sensor_flags = {
@@ -46,8 +52,9 @@ sensor_flags = {
 }
 for name, dependency, directory, filenames in modules:
     sources = [os.path.join(directory, filename) for filename in filenames]
+    language = ' -std=c11' if name == 'M5AdvancedPlanner' else ' -std=c99'
     group.extend(DefineGroup(name, sources, depend=[dependency], CPPPATH=paths,
-        LOCAL_CFLAGS=' -std=c99' + sensor_flags.get(name, ''),
+        LOCAL_CFLAGS=language + sensor_flags.get(name, ''),
         LIBS=['m']))
 
 group.extend(SConscript('model/SConscript'))

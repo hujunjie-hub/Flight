@@ -1,5 +1,5 @@
 /*
- * M5-03 bounded Kinodynamic A* for Host/SIL.
+ * M5-03 bounded Kinodynamic A* for the optional planner.
  *
  * Search state, memory, primitive ordering and tie-breaking are fixed by
  * spec/04 §7. H723/NONE does not compile or allocate this planner.
@@ -438,6 +438,15 @@ static uint8_t make_edge(const M5AstarRequest *r, const M5AstarNode *node,
     }
   }
   memcpy(end_velocity, velocity_lattice, sizeof(float) * 3u);
+  if (r->rolling_preview) {
+    const ProductSafetyEnvelopePayload *envelope = &r->safety_envelope->vehicle_extension;
+    for (axis = 0u; axis < 3u; ++axis) {
+      if (fabsf(end_velocity[axis]) > r->guidance_config->payload.max_velocity_ned_mps[axis] ||
+          fabsf(end_velocity[axis]) > envelope->max_velocity_ned_mps[axis]) return 0u;
+    }
+    if (hypotf(hypotf(end_velocity[0], end_velocity[1]), end_velocity[2]) >
+        r->safety_envelope->max_linear_speed_mps) return 0u;
+  }
 
   end_yaw_bin = yaw_bin;
   if (primitive->kind == M5_PRIMITIVE_YAW) {
@@ -463,7 +472,10 @@ static uint8_t make_edge(const M5AstarRequest *r, const M5AstarNode *node,
     guidance_quintic_boundary(yaw0, yaw_rate0, 0.0f, yaw_unwrapped, 0.0f, 0.0f,
                               duration, &q[3]);
   }
-  for (subdivision = 0u; subdivision < M5_ASTAR_EDGE_SUBDIVISIONS; ++subdivision) {
+  /* In rolling mode these primitive durations are a search lattice. The time
+     scaler and the independent preview check certify the retimed output. */
+  for (subdivision = 0u; !r->rolling_preview && subdivision < M5_ASTAR_EDGE_SUBDIVISIONS;
+       ++subdivision) {
     uint16_t constraint = GUIDANCE_PLAN_CONSTRAINT_NONE;
     float t0 = duration * (float)subdivision / (float)M5_ASTAR_EDGE_SUBDIVISIONS;
     float t1 = duration * (float)(subdivision + 1u) / (float)M5_ASTAR_EDGE_SUBDIVISIONS;
@@ -585,7 +597,7 @@ static int edge_map_clear(const M5AstarRequest *r, const GuidanceQuintic q[4],
             uint64_t elapsed_us = (uint64_t)((edge_start_s + t1) * 1e6f);
             uint64_t query_time_us;
             if (r->evaluation_time_us > UINT64_MAX - elapsed_us) return 0;
-            query_time_us = r->evaluation_time_us + elapsed_us;
+            query_time_us = r->evaluation_time_us + (r->rolling_preview ? 0u : elapsed_us);
             if (!m5_local_map_voxel_state(r->map, voxel, query_time_us, &state) ||
                 state != M5_MAP_CELL_FREE_CONFIRMED) return 0;
           }
@@ -611,7 +623,7 @@ static M5PlannerResult validate_request(const M5AstarRequest *r)
   uint16_t start_voxel, goal_voxel;
   if (r == NULL || r->map == NULL || r->navigation == NULL ||
       r->guidance_config == NULL || r->safety_envelope == NULL ||
-      r->monotonic_now == NULL || r->evaluation_time_us == 0u)
+      r->monotonic_now == NULL || r->evaluation_time_us == 0u || r->rolling_preview > 1u)
     return M5_PLANNER_INVALID_INPUT;
   if (r->planning_deadline_monotonic_us <= r->evaluation_time_us)
     return M5_PLANNER_DEADLINE_MISSED;

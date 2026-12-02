@@ -72,6 +72,10 @@ typedef struct {
   MissionUploadCandidate mission;
   FmsStateSnapshot fms;
   PreArmCheckResult prearm;
+#ifdef FLIGHT_M5_HOST_PLANNER
+  ProductObstacleObservation obstacle_observations[PRODUCT_MAX_GUIDANCE_OBSERVATIONS_PER_UPDATE];
+  uint16_t obstacle_count;
+#endif
   uint8_t have_operator, mission_slot_state, have_demand, bundle_ready;
 } RuntimeData;
 
