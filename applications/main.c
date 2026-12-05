@@ -11,6 +11,9 @@
 #include <rtthread.h>
 #ifdef FLIGHT_RUNTIME_ENABLE
 #include "runtime.h"
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+#include "runtime_internal.h"
+#endif
 #define LOG_TAG "main"
 #include <ulog.h>
 #endif
@@ -34,6 +37,10 @@ int main(void)
     flight_bench_cpu_install();
 #endif
 #ifdef FLIGHT_RUNTIME_ENABLE
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+    if (!runtime_gcs_provision_load())
+        LOG_W("Ground signing credential unavailable.");
+#endif
     if (runtime_start() != RT_EOK)
         LOG_E("Flight runtime initialization failed; output inhibited.");
 #endif

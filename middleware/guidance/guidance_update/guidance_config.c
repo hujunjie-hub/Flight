@@ -24,8 +24,10 @@ void guidance_default_config(ProductGuidanceConfig *config)
   config->payload.vehicle_radius_m = 0.25f;
   config->payload.clearance_margin_m = 0.3f;
   config->payload.uncertainty_inflation_factor = 2.0f;
-#ifdef FLIGHT_M5_HOST_PLANNER
-  config->payload.obstacle_source_mode = 2u; /* External simulation observations. */
+#if defined(FLIGHT_M5_ONBOARD_SOURCE)
+  config->payload.obstacle_source_mode = PRODUCT_OBSTACLE_SOURCE_ONBOARD;
+#elif defined(FLIGHT_M5_HOST_PLANNER)
+  config->payload.obstacle_source_mode = PRODUCT_OBSTACLE_SOURCE_SIMULATION;
 #endif
   config->payload.planning_deadline_us = 20000u;
   config->payload.primitive_table_version = 1u;

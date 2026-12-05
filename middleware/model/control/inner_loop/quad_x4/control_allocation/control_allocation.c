@@ -363,15 +363,3 @@ Status control_allocate_from_previous(const float inv[4][4], const float eff[4][
   *out = result;
   return STATUS_OK;
 }
-
-Status control_allocate(const float inv[4][4], const float eff[4][4],
-                   const float wrench[4], const float lo[4], const float hi[4],
-                   ControlAllocation *out) {
-  float lower = 0, upper = 0;
-  int i;
-  for (i = 0; i < 4; ++i) {
-    lower += lo[i];
-    upper += hi[i];
-  }
-  return control_allocate_limited(inv, eff, wrench, lo, hi, lower, upper, out);
-}

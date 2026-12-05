@@ -4,7 +4,7 @@
 |---|---|
 | [upstream](upstream/) | 锁定的上游参考源 |
 | [trimmed_core](trimmed_core/) | 固定矩阵、WGS-84、传播及观测 |
-| [backend_adapter](backend_adapter/) | IMU 增量和私有接口 |
+| [backend_adapter](backend_adapter/) | IMU 增量适配 |
 | [navigation_estimator](navigation_estimator/) | 生命周期、对准、观测门控和发布 |
 | [observation_replay](observation_replay/) | 历史日志和延迟回放 |
 | [tools](tools/) | 来源校验与数据集对照 |

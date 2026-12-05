@@ -28,17 +28,10 @@ mavproxy.exe "--master=COM8,115200" --out=tcpin:127.0.0.1:5761 --out=tcpin:127.0
 mavproxy.exe --master=udpin:127.0.0.1:14560 --out=tcpin:127.0.0.1:5761 --out=tcpin:127.0.0.1:5760 --cmd="set mavfwd True"
 ```
 
-## MAVSDK 动作
+## MAVSDK 连接
 
-动态 SIL 使用 [FMT-SIM 场景](HIL_LINK.md) 启动。路由器监听 14560，启动脚本的 `-GroundPort` 也设为 14560。单独使用 MAVSDK 时，可将 `-GroundPort` 设为 14540 直连。待导航对齐和预解锁检查完成后，在独立场景执行以下任一组动作。
+在 MAVSDK 客户端使用上表中的 UDP 或 TCP 端口。连接 H723 台架后，可检查心跳、版本、公开参数和扩展系统状态。台架固件收到飞行动作时返回带策略原因的 `MAV_RESULT_DENIED`。
 
-```powershell
-# Linux UDP 或直接连接 SIL
-uv run tools/flight_mavsdk.py status arm takeoff land disarm --altitude 2
-# Windows MAVProxy 的 TCP 链路
-uv run tools/flight_mavsdk.py status arm takeoff rtl disarm --altitude 2 --address tcpout://127.0.0.1:5760
-```
-
-命令由 MAVSDK Action 发送。动态 SIL 将解锁、上锁、起飞、降落和返航转换成 FMS 请求，按 FMS 进度或结果应答。起飞高度使用相对 Home 的米值。H723 台架可用 `status` 检查连接，并支持版本、公开参数和扩展系统状态查询。收到飞行动作时，台架固件返回带策略原因的 `MAV_RESULT_DENIED`。板端实飞动作依赖签名会话与通过验收的输出策略。
+板端 HIL 验证见 [标准串口 HIL 桥接](HIL_LINK.md#3-标准串口-hil-桥接)。原有动态 SIL 命令来自已归档的交付包。
 
 [MAVSDK Action 文档](https://mavsdk.mavlink.io/main/en/cpp/guide/taking_off_landing.html) · [MAVProxy 路由选项](https://ardupilot.org/mavproxy/docs/getting_started/starting.html) · [mavlink-router 配置参考](https://github.com/mavlink-router/mavlink-router/blob/master/examples/config.sample)

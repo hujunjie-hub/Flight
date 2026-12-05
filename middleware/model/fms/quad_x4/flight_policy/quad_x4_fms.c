@@ -66,17 +66,6 @@ uint32_t fms_product_mode_required_nav(uint8_t flight_mode)
   }
 }
 
-uint32_t fms_product_mode_prearm_mask(const FmsPolicy *policy, uint8_t flight_mode)
-{
-  uint32_t mask = policy->required_arm_mask;
-  if (flight_mode == FLIGHT_MODE_POS_HOLD || flight_mode == FLIGHT_MODE_AUTO_MISSION ||
-      flight_mode == FLIGHT_MODE_AUTO_RETURN) {
-    mask |= policy->required_position_mask;
-  }
-  return mask;
-}
-
-
 /* Compile-time geometry is installed directly into M4's owned storage. */
 static uint8_t g_geo_configured;
 

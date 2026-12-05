@@ -1,0 +1,2 @@
+# Host regression runners also run under WSL from Windows checkouts.
+tests/**/*.sh text eol=lf

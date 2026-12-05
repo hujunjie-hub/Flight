@@ -19,10 +19,12 @@ on:
       - 'build_support/**'
       - 'tools/bootstrap_rtt_packages.py'
       - 'tools/check_rtt_package_tree.py'
+      - 'tools/generate_fcu_mavlink_layout.py'
       - 'tools/report_arm_enum_abi.py'
       - 'tests/build/**'
       - 'tests/abi/**'
       - 'spec/02_接口契约与公共数据规范.md'
+      - 'spec/contracts/FCU.xml'
       - '.github/workflows/h723-arm-build-validation.yml'
   pull_request:
     branches:
@@ -42,10 +44,12 @@ on:
       - 'build_support/**'
       - 'tools/bootstrap_rtt_packages.py'
       - 'tools/check_rtt_package_tree.py'
+      - 'tools/generate_fcu_mavlink_layout.py'
       - 'tools/report_arm_enum_abi.py'
       - 'tests/build/**'
       - 'tests/abi/**'
       - 'spec/02_接口契约与公共数据规范.md'
+      - 'spec/contracts/FCU.xml'
       - '.github/workflows/h723-arm-build-validation.yml'
   workflow_dispatch:
 
@@ -57,6 +61,10 @@ jobs:
     name: Locked RT-Thread 5.3.0 / Cortex-M7 build
     runs-on: ubuntu-22.04
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [native, m5, lifecycle, gcs-signing, gcs-signing-m5]
     steps:
       - name: Check out Flight
         uses: actions/checkout@v4
@@ -72,17 +80,32 @@ jobs:
       - name: Verify public Host and ARM layouts
         run: python3 tests/abi/abi_report.py
 
+      - name: Verify the generated FCU wire layout
+        if: matrix.profile == 'native'
+        run: |
+          python3 -m pip install pymavlink==2.4.49
+          python3 tools/generate_fcu_mavlink_layout.py --check
+
       - name: Install locked RT-Thread packages
         run: python3 tools/bootstrap_rtt_packages.py
 
       - name: Verify package revisions and generated SCons tree
         run: python3 tools/check_rtt_package_tree.py --root .
 
+      - name: Enable the signed radio profile
+        if: matrix.profile == 'gcs-signing' || matrix.profile == 'gcs-signing-m5'
+        run: printf '\n#define FLIGHT_GCS_SIGNING\n' >> rtconfig.h
+
+      - name: Select the onboard obstacle feed
+        if: matrix.profile == 'gcs-signing-m5'
+        run: printf '\n#define FLIGHT_M5_ONBOARD_OBSERVATIONS\n' >> rtconfig.h
+
       - name: Build Cortex-M7 firmware
         env:
           RTT_ROOT: rt-thread
           RTT_BUILD: release
-          FLIGHT_RUNTIME_TARGET_VALIDATION: "1"
+          FLIGHT_M5_ADVANCED_PLANNER: ${{ (matrix.profile == 'm5' || matrix.profile == 'gcs-signing-m5') && '1' || '0' }}
+          FLIGHT_RUNTIME_TARGET_VALIDATION: ${{ matrix.profile == 'lifecycle' && '1' || '0' }}
         run: scons -Q -j2
 
       - name: Verify firmware outputs
@@ -99,7 +122,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: flight-h723-arm-target-validation
+          name: flight-h723-${{ matrix.profile }}
           path: |
             Flight.elf
             Flight.bin

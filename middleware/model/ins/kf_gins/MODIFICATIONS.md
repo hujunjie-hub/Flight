@@ -1,8 +1,9 @@
 # KF-GINS 修改清单（GPL-3.0 要求）
 
 本包在 `middleware/model/ins/kf_gins/upstream/` 下保存锁定 commit
-`8291a93e49de513fe9d21f819500d39082ded611` 的**原样**源码（逐文件 SHA-256 见
-`UPSTREAM_LOCK.json`，与 `spec/validation/upstream_sources.json` 全部一致，未作任何改写）。
+`8291a93e49de513fe9d21f819500d39082ded611` 的上游参考源码。Git 检出时的换行格式
+可能不同，`tools/gen_locks.py` 按上游原始 CRLF 计算逐文件 SHA-256，结果见
+`UPSTREAM_LOCK.json`。
 
 固件侧实现位于 `middleware/model/ins/kf_gins/trimmed_core/`，是上游源码的**受控修改版**（GPL-3.0 §5 要求标注修改）。
 以下修改按上游文件逐项列出，`[UPSTREAM]` 表示该函数/公式逐行移植未改变数学，`[QUAD]` 表示本项目新增。

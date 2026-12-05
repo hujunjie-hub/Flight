@@ -59,6 +59,5 @@ Status fms_product_build_safety_envelope(const FmsPolicy *policy,
                                         uint32_t envelope_epoch,
                                         SafetyEnvelope *out);
 uint32_t fms_product_mode_required_nav(uint8_t flight_mode);
-uint32_t fms_product_mode_prearm_mask(const FmsPolicy *policy, uint8_t flight_mode);
 
 #endif /* FMS_POLICY_H */

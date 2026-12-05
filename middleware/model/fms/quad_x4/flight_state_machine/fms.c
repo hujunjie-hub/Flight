@@ -513,10 +513,14 @@ static void fms_handle_request(FmsEngine *e, const FmsInputs *in,
     slot->reason = 1u;
   }
 
-  if ((e->flight.terminal_latched || e->flight.critical_energy_latched) &&
+  const uint8_t obstacle_recovery = e->flight.obstacle_recovery_mode != FLIGHT_MODE_NONE;
+  const uint8_t energy_evidence_lost = e->flight.energy_monitor_active && in->energy_state == ENERGY_UNKNOWN;
+  if (((e->flight.terminal_latched || e->flight.critical_energy_latched ||
+        obstacle_recovery || energy_evidence_lost) &&
       (req->command_code == PRODUCT_CMD_TAKEOFF || req->command_code == PRODUCT_CMD_RETURN ||
        req->command_code == PRODUCT_CMD_SET_MODE || req->command_code == PRODUCT_CMD_MISSION_START ||
-       req->command_code == PRODUCT_CMD_MISSION_RESUME)) {
+       req->command_code == PRODUCT_CMD_MISSION_RESUME)) ||
+      (obstacle_recovery && req->command_code == PRODUCT_CMD_LAND)) {
     r.reason_code = 11u;
   } else if (e->authority.latched != 0u && req->header.source_id != SOURCE_RC &&
       (req->command_code == PRODUCT_CMD_TAKEOFF || req->command_code == PRODUCT_CMD_LAND ||
@@ -1133,6 +1137,15 @@ uint8_t fms_capable_for_mode(const FmsEngine *e, const FmsInputs *in, uint8_t mo
   if (mode != FLIGHT_MODE_NONE && entering && !(e->flight.nav_ready_mask & (1u << mode))) return 0u;
   if (mode == FLIGHT_MODE_AUTO_RETURN && (e->home.snap.validity != PRODUCT_HOME_VALID ||
       e->home.snap.origin_id != in->nav->origin_id || e->home.snap.state_epoch != in->nav->state_epoch)) return 0u;
+  if (entering && e->config.payload.geofence_required &&
+      (mode == FLIGHT_MODE_AUTO_MISSION || mode == FLIGHT_MODE_AUTO_RETURN)) {
+    const ProductHomeTargetSnapshot *home = &e->home.snap;
+    if (!e->geofence.fence_count || home->validity != PRODUCT_HOME_VALID ||
+        home->origin_id != in->nav->origin_id || home->state_epoch != in->nav->state_epoch ||
+        home->home_expires_at_us <= in->now_us ||
+        !fms_geofence_contains(&e->geofence, in->nav->core.position_ned_m, home->position_ned_m[2]))
+      return 0u;
+  }
   return 1u;
 }
 
@@ -1155,12 +1168,13 @@ void fms_route_segment_tick(FmsEngine *e, const FmsInputs *in)
 {
   FmsRouteSegment *route = &e->route;
   const uint8_t mode = e->flight.flight_mode;
+#ifdef FLIGHT_M5_HOST_PLANNER
+  const uint8_t mission = 0u; /* M5 owns rolling mission planning when compiled in. */
+#else
   const uint8_t mission = mode == FLIGHT_MODE_AUTO_MISSION &&
                          e->mission.state == MISSION_STATE_RUNNING &&
-#ifdef FLIGHT_M5_HOST_PLANNER
-                         !(e->mission.active.flags & PRODUCT_MISSION_REQUIRES_OBSTACLE_AVOIDANCE) &&
-#endif
                          e->mission.current_index < e->mission.wp_count;
+#endif
   const uint8_t returning = mode == FLIGHT_MODE_AUTO_RETURN && e->home.valid;
   const uint32_t needed = NAV_VALID_HORIZONTAL_POSITION | NAV_VALID_VERTICAL_POSITION |
                           NAV_VALID_HORIZONTAL_VELOCITY | NAV_VALID_VERTICAL_VELOCITY;
@@ -1666,6 +1680,11 @@ Status fms_engine_update(FmsEngine *e, const FmsInputView *iv, FmsOutputView *ou
 #endif
   fms_home_tick(e, &in);
   fms_mode_capability_tick(e, &in);
+  const uint32_t energy_mask = PRODUCT_FMS_EXT_ENERGY_STATE | PRODUCT_FMS_EXT_BATTERY_FRACTION;
+  const uint8_t platform_energy = (uint8_t)(in.ext_ok && in.ext->header.source_id == SOURCE_PLATFORM &&
+      (in.ext->valid_mask & energy_mask) == energy_mask && in.energy_state != ENERGY_UNKNOWN);
+  if (e->flight.arm_state == ARM_STATE_DISARMED || platform_energy)
+    e->flight.energy_monitor_active = platform_energy;
   if (e->flight.arm_state == ARM_STATE_DISARMED) {
     e->flight.critical_energy_latched = 0u;
   } else if (in.energy_state == ENERGY_CRITICAL) {

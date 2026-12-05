@@ -6,13 +6,15 @@
 /* Program Entry, set to mark it as "used" and avoid gc */
 MEMORY
 {
-    ROM (rx) : ORIGIN = 0x08000000, LENGTH = 1024k /* 1024KB flash */
+    ROM (rx) : ORIGIN = 0x08000000, LENGTH = 896k
+    FACTORY (r) : ORIGIN = 0x080E0000, LENGTH = 128k
     RAM (rw) : ORIGIN = 0x24000000, LENGTH =  320k /* 320K sram */
     DTCM (rw) : ORIGIN = 0x20000000, LENGTH = 128k
     DMA_RAM (rw) : ORIGIN = 0x30000000, LENGTH = 32k
 }
 ENTRY(Reset_Handler)
 _system_stack_size = 0x1000;
+__gcs_credential_start = ORIGIN(FACTORY);
 
 SECTIONS
 {

@@ -70,7 +70,7 @@ python middleware/communication/sim/fmt_sim_udp_bridge.py --port COM7 --udp-peer
 
 ## 4. Host SIL 与原生 HIL 设置
 
-以下 FMT-SIM Host 命令与第 5 节的 Host 示例对应保留历史测试环境。当前 `main` 未随仓库提供 `tests/simulation/run_sil.ps1`。现行板端 HIL 验证使用第 3 节的串口入口。
+以下 FMT-SIM Host 命令与第 5 节的 Host 示例对应保留历史测试环境。第 4、5 节中的 `tests/simulation/*` 脚本、QGC 计划与验证工具已随 `b435ea7b` 从仓库裁剪，不再提供，这些命令仅用于追溯历史环境；现行板端 HIL 验证使用第 3 节的串口入口。
 
 本轮使用隔离的 FMT-SIM 实例。它以 `/Game/Maps/MainMenu` 启动，读取
 `FMT_SIM/Content/Settings/settings.jason` 后进入 `Ground`。测试机体为
@@ -131,9 +131,9 @@ pwsh -File tests/simulation/run_sil.ps1 -OutDir build/validation/qgc -FmtSimExe 
 
 Flight Host 通过本机回环接收地面站报文，由 FMS 验证请求，再由制导、控制和执行器守卫驱动 FMT-SIM。地图位置、任务坐标和 Home 使用同一个仿真坐标映射。动作完成回执由 FMS 生成。心跳和上传重试按墙钟计时，导航和飞行时限按仿真时间计时。低帧率时，地面站动作可能比仿真时间显示的持续时间长。按 Ctrl+C 结束联机仿真。
 
-1. 将 [Flight SIL Actions.json](../../tests/simulation/qgc/Flight%20SIL%20Actions.json) 复制到 QGroundControl 保存目录的 `MavlinkActions`，在 Settings → Fly View → MAVLink Actions 的 Fly View Actions 中选中它。飞行视图的 **Actions** 菜单提供仿真专用动作。QGroundControl 仍将载具识别为 Generic。
-2. 在 **Plan** 中打开 [自动降落计划](../../tests/simulation/qgc/Flight%20SIL%20Auto%20Land.plan)或[自动返航计划](../../tests/simulation/qgc/Flight%20SIL%20Auto%20RTL.plan)，等待导航收敛后上传。在 **Fly → Actions** 选择 **SIL 开始任务**。含起飞项的计划从起飞点 1 m 内的地面启动。末项为降落或返航时，FMS 确认接地后由 SIL 请求上锁。任务由 FMS 原子提交，上传完成后可下载比对。
-3. [仅航点计划](../../tests/simulation/qgc/Flight%20SIL%20Two%20Waypoints.plan)沿用手动分阶段流程。先在 **Actions** 解锁、起飞至 2 m，待悬停后开始任务。暂停、恢复和终止需等待上一模式的控制提交恢复。Mission 接收最多 32 个相对高度航点，高度为大于 0 且不超过 10 m，坐标限制在场景原点 100 m 内。Plan 支持清空任务。
+1. 将 `Flight SIL Actions.json`（该文件已随仓库裁剪）复制到 QGroundControl 保存目录的 `MavlinkActions`，在 Settings → Fly View → MAVLink Actions 的 Fly View Actions 中选中它。飞行视图的 **Actions** 菜单提供仿真专用动作。QGroundControl 仍将载具识别为 Generic。
+2. 在 **Plan** 中打开自动降落计划 `Flight SIL Auto Land.plan` 或自动返航计划 `Flight SIL Auto RTL.plan`（两文件均已随仓库裁剪），等待导航收敛后上传。在 **Fly → Actions** 选择 **SIL 开始任务**。含起飞项的计划从起飞点 1 m 内的地面启动。末项为降落或返航时，FMS 确认接地后由 SIL 请求上锁。任务由 FMS 原子提交，上传完成后可下载比对。
+3. 仅航点计划 `Flight SIL Two Waypoints.plan`（已随仓库裁剪）沿用手动分阶段流程。先在 **Actions** 解锁、起飞至 2 m，待悬停后开始任务。暂停、恢复和终止需等待上一模式的控制提交恢复。Mission 接收最多 32 个相对高度航点，高度为大于 0 且不超过 10 m，坐标限制在场景原点 100 m 内。Plan 支持清空任务。
 
 **日志。** 在 **Analyze → Onboard Logs** 可刷新、选择和下载仿真的最新日志。日志保留最近 2048 帧，下载使用当次列表查询生成的快照。QGroundControl 5.1.5 给 Generic 载具的下载文件加 `.bin` 后缀。把下载文件另存为 `.tlog` 后，可以在 **Analyze → Log Viewer → Open .tlog** 打开。Erase All 只清空该仿真实例内存中的记录，要求载具处于上锁状态。
 
@@ -175,7 +175,7 @@ HIL link uart2: rx 12345 frames / 987654 bytes, 0 discarded bytes, tx 5432 frame
   运行及失败位置见 [飞行逻辑验证矩阵](FLIGHT_LOGIC_MATRIX.md)。
 
 目标 UART/DMA、921600 波特率误码、目标 WCET/栈水位及实机台架仍待目标验证。
-`tools/fmt_sim_probe.py`、`tools/fmt_sim_fly.py` 和 `verify_live.ps1` 面向标准
+`tools/fmt_sim_probe.py`、`tools/fmt_sim_fly.py` 和 `verify_live.ps1`（均已随仓库裁剪）面向标准
 `HIL_SENSOR` 流。原生 FMT 状态使用上面的 Host 入口验证。
 
 ## 7. 附带修复与既有阻塞
@@ -186,7 +186,7 @@ HIL link uart2: rx 12345 frames / 987654 bytes, 0 discarded bytes, tx 5432 frame
    使整树可构建。若需要独立变更记录，可把这一行单独拆出——它不依赖 HIL 改动。
 2. **ABI 门禁当前为 FAIL（与本次改动无关）**：`middleware/contracts/
    product_types.h` 于 17:15 被修改，而 `product_abi_lock.h`
-   （17:09）与 `spec/validation/abi_layout.json` 未随之重新生成。
+   （17:09）与布局基线未随之重新生成（历史目录 `spec/validation/` 已随仓库裁剪，现行布局基线为 `tests/abi/abi_layout.json`）。
    `python tests/abi/abi_report.py` 显示 143 个类型 / 981 个字段偏移 **0 失配**、
    host/ARM 0 意外差异，但 lock 哈希不一致（lock `386c8b8f…` vs 计算
    `2e480058…`）。重新生成需要 `--emit-lock` 并同步规范基线，属于 ABI 正式
@@ -196,6 +196,6 @@ HIL link uart2: rx 12345 frames / 987654 bytes, 0 discarded bytes, tx 5432 frame
 
 ## 7. ENG-07 原生 FMT-SIM 本机验收责任
 
-ENG-07 的 Windows 原生 FMT-SIM Land、Return、Mission 动态复测由项目 Owner 本机执行，远程 Agent 不启动原生 FMT-SIM。Agent 负责代码修复、Host/Host SIL/CI、分析用户回传的原始日志并交付下一轮本机复测命令。正式执行、350 ms 门槛、环境指纹、证据归档和回传流程见 [FMT-SIM 本机复测交接方案](../../spec/validation/FMT_SIM_LOCAL_HANDOFF.md)。
+ENG-07 的 Windows 原生 FMT-SIM Land、Return、Mission 动态复测由项目 Owner 本机执行，远程 Agent 不启动原生 FMT-SIM。Agent 负责代码修复、Host/Host SIL/CI、分析用户回传的原始日志并交付下一轮本机复测命令。正式执行、350 ms 门槛、环境指纹、证据归档和回传流程见 FMT-SIM 本机复测交接方案（历史归档，已随仓库裁剪移除）。
 
 原生场景验收固定使用隔离 FMT-SIM Ground/HIL 配置和 UDP 14653，Land、Return、Mission 顺序执行。不得以 650 ms 诊断模式替代 350 ms 严格验收，也不得将 Host SIL/FMT-SIM 结果描述为 H723 真机或物理飞行通过。

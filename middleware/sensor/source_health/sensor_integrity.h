@@ -65,7 +65,6 @@ typedef struct {
 typedef struct {
     uint32_t source_id;
     bool registered;
-    bool critical;
     si_state_t state;
     uint32_t reject_streak;
     uint32_t accept_streak;
@@ -97,18 +96,8 @@ typedef enum {
     SI_ERR_UNKNOWN_SOURCE = 3
 } si_status_t;
 
-/* Outcome of one M2 decode/gate step, as seen by the sensor layer. */
-typedef enum {
-    SI_M2_OK = 0,
-    SI_M2_CHECKSUM = 1, /* payload/transport corruption */
-    SI_M2_LENGTH = 2,   /* wrong burst length */
-    SI_M2_RANGE = 3,    /* physical range / plausibility failure */
-    SI_M2_STALE = 4,    /* no fresh sample or observation too old */
-    SI_M2_NOT_CONFIGURED = 5
-} si_m2_result_t;
-
 si_status_t si_init(si_manager_t *manager, const si_config_t *config);
-si_status_t si_register(si_manager_t *manager, uint32_t source_id, bool critical);
+si_status_t si_register(si_manager_t *manager, uint32_t source_id);
 si_status_t si_set_source_timeout(si_manager_t *manager, uint32_t source_id, uint64_t timeout_us);
 /* A continuously received aiding source can be configured so soft consistency
  * evidence only degrades it instead of isolating it (excluding the only aiding
@@ -131,22 +120,6 @@ si_status_t si_tick(si_manager_t *manager, uint64_t now_us);
 
 si_policy_t si_policy(const si_manager_t *manager, uint32_t source_id);
 si_state_t si_state(const si_manager_t *manager, uint32_t source_id);
-
-/* False when only one instance of this source is registered: the caller must
- * degrade capability instead of claiming a redundant replacement. */
-bool si_has_redundancy(const si_manager_t *manager, uint32_t source_id);
-
-/* Maps one M2 decode/gate outcome onto source evidence:
- *   OK                  -> accepted sample
- *   CHECKSUM / LENGTH   -> hard device/transport fault (immediate isolation)
- *   RANGE / STALE       -> rejected sample (streak rules apply)
- *   NOT_CONFIGURED      -> no source evidence (configuration error)
- */
-si_status_t si_report_m2_result(si_manager_t *manager, uint32_t source_id, si_m2_result_t result,
-                                uint64_t now_us);
-
-/* True when every registered critical source is usable. */
-bool si_critical_usable(const si_manager_t *manager);
 
 #ifdef __cplusplus
 }

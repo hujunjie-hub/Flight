@@ -40,6 +40,7 @@ CONTRACT_STATIC_ASSERT(GUIDANCE_MAX_DURATION_US == 6200000u,
  * vertical descent. The 0.15 m/s target leaves margin to M4's 0.20 m/s
  * ground-stability limit and is shared by the contact-hold handoff. */
 #define GUIDANCE_LANDING_APPROACH_MAX_HORIZONTAL_ERROR_M 0.15f
+#define GUIDANCE_LANDING_FINAL_MAX_HORIZONTAL_ERROR_M 0.30f
 #define GUIDANCE_LANDING_APPROACH_MAX_HORIZONTAL_SPEED_MPS 0.15f
 /* A corroborated contact observation (ground-contact evidence plus the vehicle
  * at or below the Home plane) stops horizontal pursuit immediately. The bound
@@ -151,14 +152,12 @@ typedef struct {
   float plan_duration_s;
   GuidanceQuintic plan[4];          /* N/E/D and unwrapped yaw */
   uint8_t plan_valid;
+#ifdef FLIGHT_M5_HOST_PLANNER
+  uint8_t avoidance_leg_active;
+  float avoidance_leg_goal[3];
+#endif
   uint8_t landing_stage;
-  /* Measured contact point held as a static zero-velocity reference once the
-   * airframe is on the ground. Replanning to that point from a still-moving
-   * reference can be jerk-infeasible and rejects the whole reference, while
-   * deliberately waiting for 0.15 m/s lets the vehicle keep skidding under
-   * position control. A static setpoint stops both without touching M4's
-   * LANDED/DISARM gates. */
-  uint8_t hold_valid;
+  uint8_t landing_hold;
   float hold_position_ned_m[3];
   float hold_yaw_rad;
   uint8_t pilot_valid;
@@ -212,12 +211,19 @@ void guidance_publish_header(const GuidanceInput *in, GuidanceState *state, Cont
                           uint16_t type, uint16_t kind);
 void guidance_fill_trajectory_identity(const GuidanceState *state, MotionReference *reference);
 #ifdef FLIGHT_M5_HOST_PLANNER
-void guidance_new_reference(GuidanceState *state);
+void guidance_rebind_reference(GuidanceState *state);
 void m5_advanced_reset(void);
 void m5_advanced_update_map(const ProductGuidanceConfig *config, const GuidanceInput *input);
+uint64_t m5_advanced_deadline(const GuidanceState *state, const GuidanceInput *input,
+                              uint16_t *reason, uint16_t *constraint);
+Status m5_advanced_verify_reference(GuidanceState *state, const GuidanceInput *input,
+                                    MotionReference *reference, uint64_t deadline,
+                                    uint16_t *reason, uint16_t *constraint);
+uint8_t m5_advanced_detour_running(const GuidanceState *state, const GuidanceInput *input);
+uint8_t m5_advanced_detour_bound(const GuidanceState *state);
 Status m5_advanced_trajectory(GuidanceState *state, const GuidanceInput *input,
                               const float goal[3], float yaw, MotionReference *reference,
-                              uint16_t *reason, uint16_t *constraint);
+                              uint64_t deadline, uint16_t *reason, uint16_t *constraint);
 #endif
 void guidance_quintic_hermite_eval(float p0, float v0, float a0, float p1, float v1, float a1,
                               float h, float s, float *p, float *v);

@@ -159,13 +159,3 @@ elif PLATFORM == 'iccarm':
     
     EXEC_PATH = EXEC_PATH + '/arm/bin/'
     POST_ACTION = 'ielftool --bin $TARGET Flight.bin'
-
-def dist_handle(BSP_ROOT, dist_dir):
-    import sys
-    sdk_dist_path = os.path.normpath(
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools')
-    )
-    if sdk_dist_path not in sys.path:
-        sys.path.append(sdk_dist_path)
-    from sdk_dist import dist_do_building
-    dist_do_building(BSP_ROOT, dist_dir)

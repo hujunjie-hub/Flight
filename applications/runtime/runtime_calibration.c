@@ -539,8 +539,16 @@ static void calibration_complete(const SensorCalibrationStatus *status)
 static void calibration_parameter_changed(unsigned index)
 {
     const char *name = parameter_store_name(index);
-    if (name && (strncmp(name, "CAL_", 4u) == 0 || strncmp(name, "RC_", 3u) == 0))
+    if (!name)
+        return;
+    if (strncmp(name, "RC_MODE_", 8u) == 0 || strncmp(name, "RC_AUX_", 7u) == 0 ||
+        strncmp(name, "RC_REV_", 7u) == 0) {
+#if defined(FLIGHT_NOR_LOG_ENABLE) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+        runtime_calibration_storage_queue();
+#endif
+    } else if (strncmp(name, "CAL_", 4u) == 0 || strncmp(name, "RC_", 3u) == 0) {
         runtime_refresh_calibration();
+    }
 }
 
 

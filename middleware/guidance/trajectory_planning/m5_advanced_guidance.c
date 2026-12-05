@@ -1,5 +1,6 @@
 #ifdef FLIGHT_M5_HOST_PLANNER
 
+#include <math.h>
 #include <string.h>
 #include "trajectory_planning/m5_path_smoother.h"
 #include "trajectory_planning/m5_trajectory_safety.h"
@@ -70,13 +71,22 @@ static void build_goal_hold(const M5AstarRequest *request)
 static M5PlannerResult build_candidate(const GuidanceState *s, const GuidanceInput *in,
                                         const float goal[3], float yaw, uint64_t deadline)
 {
-  const AuthorizedMissionSnapshot *mission = in->authorized_mission;
-  const ProductMissionWaypoint *waypoint = &mission->mission.waypoints[mission->current_item_index];
   const NavStateCore *nav = &in->navigation->core;
+  float arrival_radius = GUIDANCE_LANDING_APPROACH_MAX_HORIZONTAL_ERROR_M;
+  if (in->directive->operation_code == PRODUCT_OP_MISSION) {
+    const AuthorizedMissionSnapshot *mission = in->authorized_mission;
+    arrival_radius = mission->mission.waypoints[mission->current_item_index].acceptance_radius_m;
+  }
+  /* The detour can stop at a nearby lattice point. A continuous reference
+   * then closes the gap, and M4 still checks the authorized acceptance. */
+  const float *p = nav->position_ned_m;
+  const float distance = hypotf(hypotf(goal[0] - p[0], goal[1] - p[1]), goal[2] - p[2]);
+  const float cell_half_diagonal = 0.8660254f * M5_MAP_CELL_SIZE_M;
+  arrival_radius = fmaxf(arrival_radius, fminf(cell_half_diagonal, 0.5f * distance));
   M5AstarRequest request = {
     .map = &planner.map, .navigation = in->navigation, .guidance_config = &s->config,
     .safety_envelope = in->safety_envelope, .goal_yaw_rad = yaw,
-    .acceptance_radius_m = waypoint->acceptance_radius_m, .terminal_speed_max_mps = 0.0f,
+    .acceptance_radius_m = arrival_radius, .terminal_speed_max_mps = 0.0f,
     .yaw_tolerance_rad = 0.2f, .evaluation_time_us = in->evaluation_time_us,
     .planning_deadline_monotonic_us = deadline, .monotonic_now = planner_now, .rolling_preview = 1u,
     .start_yaw_rad = guidance_yaw_from_quat(nav->q_nb_wxyz),
@@ -93,14 +103,24 @@ static M5PlannerResult build_candidate(const GuidanceState *s, const GuidanceInp
   if (planner.path.segment_count == 0u) {
     build_goal_hold(&request);
   } else {
-    /* Voxel snapping can leave a lattice velocity at an unmoved knot. Use
-     * rest-to-rest interior boundaries for retiming; smoothing then proposes
-     * continuous knot velocities that must pass the independent verifier. */
+    /* Retime with rest-to-rest knots before proposing a smooth curve. Keep
+     * the full time-indexed path when a moving track affects the search. */
     for (unsigned i = 1u; i < planner.path.segment_count; ++i)
       memset(planner.path.velocity_ned_mps[i], 0, sizeof(planner.path.velocity_ned_mps[i]));
-    if (m5_time_scaler_build(&planner.path, &s->config, in->safety_envelope,
-            in->navigation, in->evaluation_time_us, &planner.timed_path) != M5_TIME_SCALER_OK)
-      return M5_PLANNER_TRAJECTORY_REJECTED;
+    const uint8_t can_stop_early = !m5_local_map_has_tracks(&planner.map);
+    for (;;) {
+      const M5TimeScalerResult timing = m5_time_scaler_build(&planner.path, &s->config, in->safety_envelope,
+              in->navigation, in->evaluation_time_us, &planner.timed_path);
+      if (timing == M5_TIME_SCALER_OK) break;
+      if (timing != M5_TIME_SCALER_CAPACITY_EXCEEDED || !can_stop_early ||
+          planner.path.segment_count == 1u)
+        return M5_PLANNER_TRAJECTORY_REJECTED;
+      if (planner_now(NULL) >= deadline) return M5_PLANNER_DEADLINE_MISSED;
+      /* Stop at an intermediate knot when the full detour cannot fit one
+       * planning window. The original target stays active for the next leg. */
+      --planner.path.segment_count;
+      planner.path.total_cost_s = (float)planner.path.offset_us[planner.path.segment_count] * 1e-6f;
+    }
     if (planner_now(NULL) >= deadline) return M5_PLANNER_DEADLINE_MISSED;
     const M5SmootherResult smooth = m5_path_smoother_build(&planner.timed_path,
         &planner.map, in->navigation, in->evaluation_time_us,
@@ -140,14 +160,10 @@ static void sample_preview(const GuidanceState *s, const GuidanceInput *in, Moti
   guidance_fill_trajectory_identity(s, reference);
 }
 
-static uint8_t verify_preview(GuidanceState *s, const GuidanceInput *in,
-                              MotionReference *reference, uint64_t deadline,
-                              uint16_t *reason, uint16_t *constraint)
+Status m5_advanced_verify_reference(GuidanceState *s, const GuidanceInput *in,
+                                    MotionReference *reference, uint64_t deadline,
+                                    uint16_t *reason, uint16_t *constraint)
 {
-  sample_preview(s, in, reference);
-  guidance_publish_header(in, s, &reference->header, MSG_MOTION_REFERENCE, GUIDANCE_REFERENCE_TRAJECTORY);
-  if (!guidance_validate_reference(in, &s->config, reference, reason, constraint, &s->violation_offset_us))
-    return 0u;
   const M5TrajectorySafetyInput input = {
     .candidate_reference = reference, .map = &planner.map, .navigation = in->navigation,
     .directive = in->directive, .safety_envelope = in->safety_envelope,
@@ -163,20 +179,19 @@ static uint8_t verify_preview(GuidanceState *s, const GuidanceInput *in,
       status == M5_SAFETY_BUDGET_EXCEEDED) {
     *reason = GUIDANCE_PLAN_REASON_BUDGET_EXCEEDED;
     *constraint = GUIDANCE_PLAN_CONSTRAINT_TIME;
-    return 0u;
+    return STATUS_OUT_OF_RANGE;
   }
   if (status != M5_SAFETY_PASS || safety.valid_until_us <= now) {
     *reason = GUIDANCE_PLAN_REASON_CLEARANCE_UNPROVEN;
     *constraint = GUIDANCE_PLAN_CONSTRAINT_COLLISION;
     s->violation_offset_us = safety.first_violation_offset_us;
-    return 0u;
+    return STATUS_OUT_OF_RANGE;
   }
   reference->header.valid_until_us = safety.valid_until_us;
-  return 1u;
+  return STATUS_OK;
 }
 
-Status m5_advanced_trajectory(GuidanceState *s, const GuidanceInput *in,
-                              const float goal[3], float yaw, MotionReference *reference,
+uint64_t m5_advanced_deadline(const GuidanceState *s, const GuidanceInput *in,
                               uint16_t *reason, uint16_t *constraint)
 {
   const uint64_t now = in->evaluation_time_us;
@@ -184,16 +199,43 @@ Status m5_advanced_trajectory(GuidanceState *s, const GuidanceInput *in,
       !m5_local_map_is_ready(&planner.map, in->navigation, now)) {
     *reason = GUIDANCE_PLAN_REASON_OBSTACLE_UNKNOWN;
     *constraint = GUIDANCE_PLAN_CONSTRAINT_COLLISION;
-    return STATUS_NOT_READY;
+    return 0u;
   }
   const uint64_t lease = guidance_deadline(in, GUIDANCE_REFERENCE_TRAJECTORY);
   const uint64_t budget = s->config.payload.planning_deadline_us;
-  const uint64_t deadline = lease > now && lease - now > budget ? now + budget : lease;
-  const uint8_t reused = planner.reference_epoch == s->ref_epoch;
-  if (reused && in->control_time_us >= planner.start_us &&
-      verify_preview(s, in, reference, deadline, reason, constraint))
-    return STATUS_OK;
+  return lease > now && lease - now > budget ? now + budget : lease;
+}
 
+uint8_t m5_advanced_detour_bound(const GuidanceState *s)
+{
+  return planner.reference_epoch == s->ref_epoch;
+}
+
+uint8_t m5_advanced_detour_running(const GuidanceState *s, const GuidanceInput *in)
+{
+  return m5_advanced_detour_bound(s) && in->control_time_us >= planner.start_us &&
+      in->control_time_us - planner.start_us < planner.trajectory.total_duration_us;
+}
+
+static Status verify_detour(GuidanceState *s, const GuidanceInput *in,
+                            MotionReference *reference, uint64_t deadline,
+                            uint16_t *reason, uint16_t *constraint)
+{
+  sample_preview(s, in, reference);
+  guidance_publish_header(in, s, &reference->header, MSG_MOTION_REFERENCE, GUIDANCE_REFERENCE_TRAJECTORY);
+  if (!guidance_validate_reference(in, &s->config, reference, reason, constraint, &s->violation_offset_us))
+    return STATUS_OUT_OF_RANGE;
+  return m5_advanced_verify_reference(s, in, reference, deadline, reason, constraint);
+}
+
+Status m5_advanced_trajectory(GuidanceState *s, const GuidanceInput *in,
+                              const float goal[3], float yaw, MotionReference *reference,
+                              uint64_t deadline, uint16_t *reason, uint16_t *constraint)
+{
+  if (m5_advanced_detour_running(s, in)) {
+    const Status status = verify_detour(s, in, reference, deadline, reason, constraint);
+    if (status == STATUS_OK || *reason == GUIDANCE_PLAN_REASON_BUDGET_EXCEEDED) return status;
+  }
   planner.reference_epoch = 0u;
   s->violation_offset_us = 0u;
   const M5PlannerResult result = build_candidate(s, in, goal, yaw, deadline);
@@ -206,9 +248,12 @@ Status m5_advanced_trajectory(GuidanceState *s, const GuidanceInput *in,
                   GUIDANCE_PLAN_CONSTRAINT_COLLISION;
     return STATUS_OUT_OF_RANGE;
   }
-  /* A rebuilt path has new binding even if the waypoint and authority match. */
-  if (reused) guidance_new_reference(s);
-  if (!verify_preview(s, in, reference, deadline, reason, constraint)) return STATUS_OUT_OF_RANGE;
+  if (verify_detour(s, in, reference, deadline, reason, constraint) != STATUS_OK)
+    return STATUS_OUT_OF_RANGE;
+  /* Tie each replacement path to a new actuation permit. */
+  guidance_rebind_reference(s);
+  guidance_fill_trajectory_identity(s, reference);
+  s->plan_valid = 0u;
   planner.reference_epoch = s->ref_epoch;
   return STATUS_OK;
 }

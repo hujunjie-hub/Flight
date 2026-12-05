@@ -290,7 +290,88 @@ static void test_sim_return_brakes_overshoot(void)
     directive.payload.target_valid_mask = 0u;
     assert(nmpc_plan(&fixture.input, &fixture.config.payload, previous, 0u, &landing) == STATUS_OK);
     assert(landing.acceleration[0] > 0.0f && landing.acceleration[0] <= 0.30001f);
-    assert(landing.constraint_violation <= 0.001f && landing.cost < feedforward.cost);
+    assert(landing.constraint_violation <= 0.001f && landing.acceleration[0] >= feedforward.acceleration[0]);
+}
+
+static void test_mission_recovers_a_missed_waypoint_stop(void)
+{
+    NmpcFixture fixture;
+    NmpcResult feedforward, waypoint;
+    VehicleDirective directive = {.policy_id = 1u};
+    const float previous[3] = {0};
+    assert(nmpc_fixture_init(&fixture) == STATUS_OK);
+    fixture.input.directive = &directive;
+    fixture.navigation.core.position_ned_m[0] = -0.25f;
+    fixture.navigation.core.position_ned_m[2] = 0.24f;
+    fixture.navigation.core.velocity_ned_mps[0] = -0.6f;
+    fixture.navigation.core.velocity_ned_mps[2] = 0.05f;
+    assert(nmpc_plan(&fixture.input, &fixture.config.payload, previous, 0u, &feedforward) == STATUS_OK);
+    directive.operation_code = PRODUCT_OP_MISSION;
+    assert(nmpc_plan(&fixture.input, &fixture.config.payload, previous, 0u, &waypoint) == STATUS_OK);
+    assert(waypoint.acceleration[0] > 0.0f && waypoint.acceleration[2] < 0.0f);
+    assert(waypoint.constraint_violation <= 0.001f && waypoint.cost < feedforward.cost);
+}
+
+static void test_stationary_target_corrects_on_first_move(void)
+{
+    NmpcFixture fixture;
+    NmpcResult plan;
+    const float previous[3] = {0};
+    assert(nmpc_fixture_init(&fixture) == STATUS_OK);
+    fixture.navigation.core.position_ned_m[0] = -0.50f;
+    assert(nmpc_plan(&fixture.input, &fixture.config.payload, previous, 0u, &plan) == STATUS_OK);
+    assert(plan.acceleration[0] >= 0.20f && plan.acceleration[0] <= 0.30001f);
+    assert(plan.constraint_violation <= 0.001f);
+}
+
+static void test_stationary_landing_reduces_horizontal_drift(void)
+{
+    NmpcFixture fixture;
+    NmpcResult cruise, landing;
+    VehicleDirective directive = {.operation_code = PRODUCT_OP_RETURN, .policy_id = 1u};
+    const float previous[3] = {0};
+    assert(nmpc_fixture_init(&fixture) == STATUS_OK);
+    fixture.input.directive = &directive;
+    fixture.navigation.core.position_ned_m[0] = -0.25f;
+    directive.payload.target_valid_mask = PRODUCT_DIRECTIVE_TARGET_POSITION;
+    assert(nmpc_plan(&fixture.input, &fixture.config.payload, previous, 0u, &cruise) == STATUS_OK);
+    directive.payload.target_valid_mask = 0u;
+    assert(nmpc_plan(&fixture.input, &fixture.config.payload, previous, 0u, &landing) == STATUS_OK);
+    assert(landing.acceleration[0] > cruise.acceleration[0] + 0.03f);
+    assert(landing.acceleration[0] <= 0.30001f && landing.constraint_violation <= 0.001f);
+}
+
+static void test_contact_is_visible_before_landed_dwell(void)
+{
+    const uint32_t velocity_mask = NAV_VALID_HORIZONTAL_VELOCITY |
+        NAV_VALID_VERTICAL_VELOCITY | NAV_VALID_ACCELERATION;
+    FmsEngine engine = {0};
+    NavigationSnapshot nav = {.core = {.valid_mask = velocity_mask}};
+    NavigationCapability capability = {.capability_mask = velocity_mask};
+    FmsInputs input = {.nav = &nav, .cap = &capability, .nav_ok = 1u, .cap_ok = 1u,
+                       .ground_contact = GROUND_CONTACT_NO_CONTACT, .now_us = 1000000u};
+    fms_land_init(&engine);
+    fms_land_tick(&engine, &input);
+    input.now_us += 200000u;
+    fms_land_tick(&engine, &input);
+    assert(engine.land.state == LANDED_STATE_IN_AIR);
+
+    input.ground_contact = GROUND_CONTACT_CONTACT;
+    input.now_us += 20000u;
+    fms_land_tick(&engine, &input);
+    assert(engine.land.state == LANDED_STATE_UNKNOWN);
+    assert(engine.land.evidence_mask == LANDED_EVIDENCE_GROUND_CONTACT);
+    input.now_us += 1980000u;
+    fms_land_tick(&engine, &input);
+    assert(engine.land.state == LANDED_STATE_UNKNOWN && engine.land.stable_ms == 0u);
+    input.now_us += 20000u;
+    fms_land_tick(&engine, &input);
+    assert(engine.land.state == LANDED_STATE_LANDED && engine.land.stable_ms == 2000u);
+
+    input.ground_contact = GROUND_CONTACT_NO_CONTACT;
+    input.now_us += 20000u;
+    fms_land_tick(&engine, &input);
+    assert(engine.land.state != LANDED_STATE_LANDED);
 }
 
 static void test_fms_feedback(void)
@@ -383,6 +464,10 @@ int main(void)
     test_fms_feedback();
     test_sim_return_keeps_final_leg();
     test_sim_return_brakes_overshoot();
+    test_mission_recovers_a_missed_waypoint_stop();
+    test_stationary_target_corrects_on_first_move();
+    test_stationary_landing_reduces_horizontal_drift();
+    test_contact_is_visible_before_landed_dwell();
     test_control_entry_points(false);
     test_control_entry_points(true);
     puts("PASS: NMPC constraints and cadence, ADRC disturbance rejection, FMS feedback and M6 ports");

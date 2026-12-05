@@ -1,9 +1,13 @@
 #include <math.h>
 #include <string.h>
 #include "guidance_update/guidance_internal.h"
+#ifdef FLIGHT_M5_HOST_PLANNER
+#include "fms_contract/fms_contract.h"
+#endif
 
 enum { LANDING_APPROACH = 1, LANDING_DESCENT = 2, LANDING_BRAKE = 3,
-       LANDING_FINAL = 4, LANDING_PROBE = 5, LANDING_CONTACT_HOLD = 6 };
+       LANDING_FINAL = 4, LANDING_PROBE = 5 };
+enum { LANDING_HOLD_NONE, LANDING_HOLD_HORIZONTAL, LANDING_HOLD_COMPLETE };
 
 static uint8_t finite3(const float v[3])
 { return (uint8_t)(isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2])); }
@@ -54,12 +58,23 @@ static uint8_t target(const GuidanceInput *in, GuidanceState *s, float p[3], flo
     return (uint8_t)(finite3(p) && isfinite(*yaw));
 }
 
+static void apply_horizontal_hold(const GuidanceState *s, ProductMotionPoint *p)
+{
+    for (unsigned axis = 0; axis < 2u; ++axis) {
+        p->position_ned_m[axis] = s->hold_position_ned_m[axis];
+        p->velocity_ned_mps[axis] = 0.0f;
+        p->acceleration_ned_mps2[axis] = 0.0f;
+    }
+    p->yaw_rad = s->hold_yaw_rad;
+    p->yaw_rate_radps = 0.0f;
+}
+
 static void sample(const GuidanceState *s, uint64_t when, ProductMotionPoint *p)
 {
     unsigned axis;
     float t = when > s->plan_start_us ? (float)(when-s->plan_start_us)*1e-6f : 0;
     uint8_t ended = t >= s->plan_duration_s;
-    if (s->hold_valid) {
+    if (s->landing_hold == LANDING_HOLD_COMPLETE) {
         memcpy(p->position_ned_m, s->hold_position_ned_m, sizeof(p->position_ned_m));
         memset(p->velocity_ned_mps, 0, sizeof(p->velocity_ned_mps));
         memset(p->acceleration_ned_mps2, 0, sizeof(p->acceleration_ned_mps2));
@@ -74,6 +89,8 @@ static void sample(const GuidanceState *s, uint64_t when, ProductMotionPoint *p)
     }
     p->yaw_rad = guidance_wrap_pi(guidance_quintic_eval(&s->plan[3], t, 0));
     p->yaw_rate_radps = ended ? 0 : guidance_quintic_eval(&s->plan[3], t, 1); p->valid_mask = 0x1Fu;
+    if (s->landing_hold == LANDING_HOLD_HORIZONTAL)
+        apply_horizontal_hold(s, p);
 }
 
 uint8_t guidance_handoff_acceleration(const GuidanceState *s, const GuidanceInput *in,
@@ -141,38 +158,38 @@ static uint8_t landing_contact_settled(const GuidanceInput *in)
         fabsf(velocity[2]) <= GUIDANCE_LANDING_CONTACT_HOLD_MAX_VERTICAL_SPEED_MPS);
 }
 
-static uint8_t landing_hold_latch(const GuidanceInput *in, GuidanceState *s)
+static void update_landing_hold(const GuidanceInput *in, GuidanceState *s)
 {
     const float *position = in->navigation->core.position_ned_m;
+    const float home_down = in->directive->payload.home.position_ned_m[2];
+    const uint8_t confirmed = landing_confirmed(in);
+    const uint8_t contact = landing_contact_observed(in);
 
-    if (s->hold_valid) {
-        const float home_down = in->directive->payload.home.position_ned_m[2];
-        if (landing_confirmed(in))
-            return 1u; /* M4 latched LANDED: freeze the point for the disarm handoff */
-        if (!landing_contact_observed(in) && finite3(position) &&
-            position[2] < home_down - GUIDANCE_LANDING_CONTACT_HEIGHT_M) {
-            /* Clearly back in the air (for example a small bounce): resume the
-             * final approach instead of holding an airborne point. A one-frame
-             * evidence drop while still at the Home plane keeps the hold. */
-            s->hold_valid = 0u;
-            s->landing_stage = LANDING_FINAL;
-            return 0u;
-        }
-        return 1u;
-    }
     if (!finite3(position))
-        return 0u;
-    if (!landing_confirmed(in) && !(landing_contact_observed(in) && landing_contact_settled(in)))
-        return 0u;
-    /* Latch the measured contact point once. Replanning to it from a still
-     * moving reference is jerk-infeasible and rejected the whole reference,
-     * while waiting for 0.15 m/s let the vehicle skid under position control.
-     * A static zero-velocity setpoint ends both behaviours. */
-    memcpy(s->hold_position_ned_m, position, sizeof(s->hold_position_ned_m));
-    s->hold_yaw_rad = guidance_yaw_from_quat(in->navigation->core.q_nb_wxyz);
-    s->hold_valid = 1u;
-    s->landing_stage = LANDING_CONTACT_HOLD;
-    return 1u;
+        return;
+    if (s->landing_hold == LANDING_HOLD_NONE) {
+        if (!confirmed && !(contact && landing_contact_settled(in)))
+            return;
+        s->hold_position_ned_m[0] = position[0];
+        s->hold_position_ned_m[1] = position[1];
+        s->hold_yaw_rad = guidance_yaw_from_quat(in->navigation->core.q_nb_wxyz);
+    } else if (!confirmed && !contact &&
+               position[2] < home_down - GUIDANCE_LANDING_CONTACT_HEIGHT_M) {
+        /* A bounce that clears the contact band restarts final approach. */
+        s->landing_hold = LANDING_HOLD_NONE;
+        s->landing_stage = LANDING_FINAL;
+        return;
+    }
+    if (confirmed) {
+        if (s->landing_hold != LANDING_HOLD_COMPLETE)
+            s->hold_position_ned_m[2] = position[2];
+        s->landing_hold = LANDING_HOLD_COMPLETE;
+    } else {
+        /* Contact advice can arrive above the plane. Keep the bounded
+         * vertical probe active until M4 confirms sustained contact. */
+        s->landing_hold = LANDING_HOLD_HORIZONTAL;
+        s->landing_stage = LANDING_PROBE;
+    }
 }
 
 static void landing_stage_target(const GuidanceInput *in, GuidanceState *s, float goal[3])
@@ -186,11 +203,6 @@ static void landing_stage_target(const GuidanceInput *in, GuidanceState *s, floa
     const uint8_t plan_complete = (uint8_t)(s->plan_valid &&
         in->control_time_us >= s->plan_start_us &&
         (in->control_time_us - s->plan_start_us) * 1e-6f >= s->plan_duration_s);
-
-    if (s->hold_valid) {
-        memcpy(goal, s->hold_position_ned_m, sizeof(s->hold_position_ned_m));
-        return;
-    }
 
     if (s->landing_stage == 0u) {
         const float horizontal_error = hypotf(position[0] - goal[0], position[1] - goal[1]);
@@ -266,12 +278,16 @@ static void landing_stage_target(const GuidanceInput *in, GuidanceState *s, floa
     }
 
     if (s->landing_stage == LANDING_FINAL) {
+        /* The completed reference is already at the Home plane. Continue
+         * into the bounded probe once the aircraft has settled inside the
+         * braking band. Allow limited drift after the stricter alignment
+         * gate that admitted final descent, while still targeting Home. */
         if (plan_complete &&
             hypotf(position[0] - goal[0], position[1] - goal[1]) <=
-                GUIDANCE_LANDING_APPROACH_MAX_HORIZONTAL_ERROR_M &&
+                GUIDANCE_LANDING_FINAL_MAX_HORIZONTAL_ERROR_M &&
             hypotf(velocity[0], velocity[1]) <=
                 GUIDANCE_LANDING_APPROACH_MAX_HORIZONTAL_SPEED_MPS &&
-            fabsf(position[2] - home_down) <= GUIDANCE_LANDING_CONTACT_HEIGHT_M &&
+            position[2] >= brake_down &&
             fabsf(velocity[2]) <= GUIDANCE_LANDING_MAX_VERTICAL_SPEED_MPS)
             s->landing_stage = LANDING_PROBE;
         if (s->landing_stage == LANDING_FINAL) {
@@ -325,6 +341,8 @@ static uint8_t plan(GuidanceState *s, const GuidanceInput *in, const float goal[
             memcpy(start.acceleration_ned_mps2, in->navigation->core.acceleration_ned_mps2,
                    sizeof(start.acceleration_ned_mps2));
         start.yaw_rad = guidance_yaw_from_quat(in->navigation->core.q_nb_wxyz);
+        if (s->landing_hold == LANDING_HOLD_HORIZONTAL)
+            apply_horizontal_hold(s, &start);
     }
     if (!finite3(start.acceleration_ned_mps2)) { *reason = GUIDANCE_PLAN_REASON_NUMERIC; return 0; }
     for (axis = 0; axis < 3; ++axis) {
@@ -410,6 +428,33 @@ void guidance_fill_trajectory_identity(const GuidanceState *s, MotionReference *
     r->point_count = GUIDANCE_PREVIEW_POINTS;
 }
 
+#ifdef FLIGHT_M5_HOST_PLANNER
+static void avoidance_route_goal(GuidanceState *s, const GuidanceInput *in, float goal[3])
+{
+    const float *position = in->navigation->core.position_ned_m;
+    if (s->avoidance_leg_active) {
+        const float *leg = s->avoidance_leg_goal;
+        const float remaining = hypotf(hypotf(leg[0] - position[0], leg[1] - position[1]),
+                                      leg[2] - position[2]);
+        if (remaining > 0.30f) {
+            memcpy(goal, leg, sizeof(s->avoidance_leg_goal));
+            return;
+        }
+        s->avoidance_leg_active = 0u;
+    }
+    const float distance = hypotf(hypotf(goal[0] - position[0], goal[1] - position[1]),
+                                 goal[2] - position[2]);
+    /* Keep intermediate legs inside the local map and the finite time lattice. */
+    const float limit = fminf(2.5f, 2.5f * in->safety_envelope->max_linear_speed_mps);
+    if (distance > limit && limit > 0.30f) {
+        for (unsigned axis = 0u; axis < 3u; ++axis)
+            goal[axis] = position[axis] + (goal[axis] - position[axis]) * (limit / distance);
+        memcpy(s->avoidance_leg_goal, goal, sizeof(s->avoidance_leg_goal));
+        s->avoidance_leg_active = 1u;
+    }
+}
+#endif
+
 Status guidance_build_trajectory(GuidanceState *s, const GuidanceInput *in, GuidanceOutput *out,
                             const float *handoff_acceleration, uint16_t *reason, uint16_t *constraint)
 {
@@ -427,10 +472,9 @@ Status guidance_build_trajectory(GuidanceState *s, const GuidanceInput *in, Guid
     reserve_route_jerk = in->directive->policy_id == 2u && route_operation(in) && !has_landing_plane;
 #endif
     *reason = GUIDANCE_PLAN_REASON_NONE; *constraint = GUIDANCE_PLAN_CONSTRAINT_NONE; s->violation_offset_us = 0;
-    const uint8_t avoidance = in->directive->operation_code == PRODUCT_OP_MISSION &&
-        (in->authorized_mission->mission.flags & PRODUCT_MISSION_REQUIRES_OBSTACLE_AVOIDANCE);
 #ifndef FLIGHT_M5_HOST_PLANNER
-    if (avoidance) {
+    if (in->directive->operation_code == PRODUCT_OP_MISSION &&
+        (in->authorized_mission->mission.flags & PRODUCT_MISSION_REQUIRES_OBSTACLE_AVOIDANCE)) {
         *reason = GUIDANCE_PLAN_REASON_OBSTACLE_UNKNOWN; *constraint = GUIDANCE_PLAN_CONSTRAINT_COLLISION; return STATUS_UNSUPPORTED;
     }
 #endif
@@ -463,26 +507,50 @@ Status guidance_build_trajectory(GuidanceState *s, const GuidanceInput *in, Guid
     if ((in->geofence_count && !guidance_home_ok(in)) || !target(in, s, goal, &yaw)) {
         *reason = GUIDANCE_PLAN_REASON_GEOFENCE_INVALID; *constraint = GUIDANCE_PLAN_CONSTRAINT_GEOFENCE; return STATUS_INVALID_ARGUMENT;
     }
-#ifdef FLIGHT_M5_HOST_PLANNER
-    if (avoidance)
-        return m5_advanced_trajectory(s, in, goal, yaw, r, reason, constraint);
-#endif
     if (has_landing_plane) {
-        (void)landing_hold_latch(in, s);
-        landing_stage_target(in, s, goal);
+        update_landing_hold(in, s);
+        if (s->landing_hold != LANDING_HOLD_COMPLETE)
+            landing_stage_target(in, s, goal);
     }
-    if (s->hold_valid) {
-        /* The measured contact point is held as a static zero-velocity
-         * reference: no replan, so nothing can be rejected as infeasible
-         * while the vehicle settles for the FMS dwell and disarm handoff. */
+#ifdef FLIGHT_M5_HOST_PLANNER
+    const VehicleDirective *directive = in->directive;
+    const uint8_t position_hold = directive->payload.flight_phase == FLIGHT_PHASE_CRUISE &&
+        (directive->operation_code == PRODUCT_OP_HOLD ||
+         (directive->operation_code == PRODUCT_OP_PILOT &&
+          directive->guidance_mode_code == PRODUCT_GUIDANCE_MODE_POS_HOLD));
+    const uint8_t automatic_avoidance = directive->operation_code == PRODUCT_OP_MISSION || position_hold ||
+        (directive->operation_code == PRODUCT_OP_RETURN &&
+         (!has_landing_plane || s->landing_stage == LANDING_APPROACH));
+    const uint8_t detour_bound = automatic_avoidance && m5_advanced_detour_bound(s);
+    uint64_t avoidance_deadline = 0u;
+    if (automatic_avoidance) {
+        avoidance_deadline = m5_advanced_deadline(s, in, reason, constraint);
+        if (avoidance_deadline == 0u) return STATUS_NOT_READY;
+        if (route_operation(in)) {
+            if (m5_advanced_detour_running(s, in) && s->avoidance_leg_active)
+                memcpy(goal, s->avoidance_leg_goal, sizeof(s->avoidance_leg_goal));
+            else
+                avoidance_route_goal(s, in, goal);
+        }
+        if (m5_advanced_detour_running(s, in)) goto detour;
+        reserve_route_jerk = 1u;
+    }
+#endif
+    if (s->landing_hold == LANDING_HOLD_COMPLETE) {
         memcpy(goal, s->hold_position_ned_m, sizeof(goal));
         yaw = s->hold_yaw_rad;
     } else {
+        const uint8_t horizontal_hold = s->landing_hold == LANDING_HOLD_HORIZONTAL;
+        if (horizontal_hold) {
+            goal[0] = s->hold_position_ned_m[0];
+            goal[1] = s->hold_position_ned_m[1];
+            yaw = s->hold_yaw_rad;
+        }
         landing_approach = has_landing_plane && s->landing_stage == LANDING_APPROACH;
         /* Preserve the tighter envelope for the near-ground segments. */
         if (has_landing_plane &&
             (s->landing_stage == LANDING_BRAKE || s->landing_stage == LANDING_FINAL ||
-             s->landing_stage == LANDING_PROBE || s->landing_stage == LANDING_CONTACT_HOLD)) {
+             s->landing_stage == LANDING_PROBE)) {
             for (i = 0; i < 3; ++i)
                 planning_config.payload.max_jerk_ned_mps3[i] *= GUIDANCE_PREVIEW_JERK_MARGIN;
         }
@@ -495,9 +563,18 @@ Status guidance_build_trajectory(GuidanceState *s, const GuidanceInput *in, Guid
                     fminf(planning_config.payload.max_jerk_ned_mps3[i],
                           in->safety_envelope->vehicle_extension.max_jerk_ned_mps3[i]);
         }
-        if (!s->plan_valid || memcmp(goal, s->ctx.target_ned, sizeof(goal)) || yaw != s->ctx.target_yaw_rad)
-            if (!plan(s, in, goal, yaw, &planning_config, handoff_acceleration, reason, constraint))
+        /* A horizontal latch is applied directly to the published preview.
+         * Replan the probe only when its vertical target changes. */
+        if (!s->plan_valid || goal[2] != s->ctx.target_ned[2] ||
+            (!horizontal_hold && (goal[0] != s->ctx.target_ned[0] ||
+                                  goal[1] != s->ctx.target_ned[1] || yaw != s->ctx.target_yaw_rad)))
+            if (!plan(s, in, goal, yaw, &planning_config, handoff_acceleration, reason, constraint)) {
+#ifdef FLIGHT_M5_HOST_PLANNER
+                if (automatic_avoidance && *constraint != GUIDANCE_PLAN_CONSTRAINT_GEOFENCE)
+                    goto detour;
+#endif
                 return STATUS_OUT_OF_RANGE;
+            }
     }
     /* Keep the wider spacing through hold/land at a distant waypoint. At 8 m
      * the float position quantum doubles, and 20 ms Hermite intervals can
@@ -506,6 +583,9 @@ Status guidance_build_trajectory(GuidanceState *s, const GuidanceInput *in, Guid
         if (fabsf(goal[i]) >= 8.0f || fabsf(in->navigation->core.position_ned_m[i]) >= 8.0f)
             step_us = PRODUCT_ROUTE_PREVIEW_STEP_US;
     }
+#ifdef FLIGHT_M5_HOST_PLANNER
+    if (automatic_avoidance) step_us = GUIDANCE_PREVIEW_US;
+#endif
     guidance_fill_trajectory_identity(s, r);
     for (i = 0; i <= GUIDANCE_PREVIEW_POINTS; ++i) {
         MotionReferencePoint *p = i == 0 ? &r->anchor : &r->points[i-1];
@@ -513,8 +593,31 @@ Status guidance_build_trajectory(GuidanceState *s, const GuidanceInput *in, Guid
         sample(s, in->control_time_us+p->offset_us, &p->point);
     }
     if (!guidance_validate_reference(in, (landing_approach || reserve_route_jerk) ? &s->config : &planning_config,
-                                     r, reason, constraint, &s->violation_offset_us))
+                                     r, reason, constraint, &s->violation_offset_us)) {
+#ifdef FLIGHT_M5_HOST_PLANNER
+        if (automatic_avoidance && *constraint != GUIDANCE_PLAN_CONSTRAINT_GEOFENCE)
+            goto detour;
+#endif
         return STATUS_OUT_OF_RANGE;
+    }
     guidance_publish_header(in, s, &r->header, MSG_MOTION_REFERENCE, GUIDANCE_REFERENCE_TRAJECTORY);
+#ifdef FLIGHT_M5_HOST_PLANNER
+    if (automatic_avoidance) {
+        const Status proof = m5_advanced_verify_reference(s, in, r, avoidance_deadline, reason, constraint);
+        if (proof != STATUS_OK) {
+            if (*reason == GUIDANCE_PLAN_REASON_BUDGET_EXCEEDED) return proof;
+            goto detour;
+        }
+        if (detour_bound) {
+            guidance_rebind_reference(s);
+            guidance_fill_trajectory_identity(s, r);
+        }
+    }
+#endif
     return STATUS_OK;
+
+#ifdef FLIGHT_M5_HOST_PLANNER
+detour:
+    return m5_advanced_trajectory(s, in, goal, yaw, r, avoidance_deadline, reason, constraint);
+#endif
 }

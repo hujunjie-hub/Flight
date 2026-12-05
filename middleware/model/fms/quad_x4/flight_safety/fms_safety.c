@@ -231,6 +231,17 @@ void fms_land_tick(FmsEngine *e, const FmsInputs *in)
       e->land.evidence_mask = evidence;
       e->land.confidence = confidence;
       e->land.stable_ms = (uint32_t)((in->now_us - e->land.since_us) / 1000u);
+    } else if (desired == LANDED_STATE_LANDED) {
+      /* Guidance may act on contact during the dwell. Keep the LANDED
+       * candidate running while publishing advisory evidence for this tick. */
+      if (e->land.state != LANDED_STATE_UNKNOWN) {
+        e->land.state = LANDED_STATE_UNKNOWN;
+        e->land.since_us = in->now_us;
+        e->land.revision++;
+      }
+      e->land.evidence_mask = LANDED_EVIDENCE_GROUND_CONTACT;
+      e->land.confidence = 0.5f;
+      e->land.stable_ms = 0u;
     }
   } else if (desired == e->land.state) {
     e->land.stable_ms = (uint32_t)((in->now_us - e->land.since_us) / 1000u);

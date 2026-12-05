@@ -64,14 +64,11 @@ si_status_t si_init(si_manager_t *manager, const si_config_t *config) {
     return SI_OK;
 }
 
-si_status_t si_register(si_manager_t *manager, uint32_t source_id, bool critical) {
-    si_source_t *existing;
+si_status_t si_register(si_manager_t *manager, uint32_t source_id) {
     if (manager == NULL) {
         return SI_ERR_ARGUMENT;
     }
-    existing = find_source(manager, source_id);
-    if (existing != NULL) {
-        existing->critical = critical;
+    if (find_source(manager, source_id) != NULL) {
         return SI_OK;
     }
     if (manager->count >= SI_MAX_SOURCES) {
@@ -82,7 +79,6 @@ si_status_t si_register(si_manager_t *manager, uint32_t source_id, bool critical
     source->source_id = source_id;
     source->timeout_us = manager->config.timeout_us;
     source->registered = true;
-    source->critical = critical;
     source->state = SI_SOURCE_OK;
     source->soft_isolation_allowed = true;
     return SI_OK;
@@ -352,57 +348,4 @@ si_policy_t si_policy(const si_manager_t *manager, uint32_t source_id) {
 si_state_t si_state(const si_manager_t *manager, uint32_t source_id) {
     const si_source_t *source = find_source_const(manager, source_id);
     return (source == NULL) ? SI_SOURCE_ISOLATED : source->state;
-}
-
-bool si_has_redundancy(const si_manager_t *manager, uint32_t source_id) {
-    const si_source_t *source = find_source_const(manager, source_id);
-    uint32_t i;
-    uint32_t instances = 0u;
-    if ((manager == NULL) || (source == NULL)) {
-        return false;
-    }
-    /* Redundancy is counted over registered instances of the same source id;
-     * the QUAD_X4 baseline has one ADIS16505, one BMP585 and one BMM350. */
-    for (i = 0; i < manager->count; ++i) {
-        if (manager->sources[i].registered && (manager->sources[i].source_id == source_id)) {
-            ++instances;
-        }
-    }
-    return instances > 1u;
-}
-
-si_status_t si_report_m2_result(si_manager_t *manager, uint32_t source_id, si_m2_result_t result,
-                                uint64_t now_us) {
-    if (manager == NULL) {
-        return SI_ERR_ARGUMENT;
-    }
-    switch (result) {
-    case SI_M2_OK:
-        return si_report(manager, source_id, SI_EVIDENCE_SAMPLE_ACCEPTED, now_us);
-    case SI_M2_CHECKSUM:
-    case SI_M2_LENGTH:
-        /* A corrupted burst is a device/bus fact, not a filtering outlier. */
-        return si_report(manager, source_id, SI_EVIDENCE_DEVICE_FAULT, now_us);
-    case SI_M2_RANGE:
-    case SI_M2_STALE:
-        return si_report(manager, source_id, SI_EVIDENCE_SAMPLE_REJECTED, now_us);
-    case SI_M2_NOT_CONFIGURED:
-        return SI_OK; /* configuration problem, not a sensor-health fact */
-    default:
-        return SI_ERR_ARGUMENT;
-    }
-}
-
-bool si_critical_usable(const si_manager_t *manager) {
-    uint32_t i;
-    if (manager == NULL) {
-        return false;
-    }
-    for (i = 0; i < manager->count; ++i) {
-        if (manager->sources[i].registered && manager->sources[i].critical &&
-            (si_policy(manager, manager->sources[i].source_id) != SI_POLICY_USABLE)) {
-            return false;
-        }
-    }
-    return true;
 }

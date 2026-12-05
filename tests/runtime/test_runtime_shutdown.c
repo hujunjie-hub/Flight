@@ -82,6 +82,27 @@ Status actuator_device_inhibit_checked(void)
         return STATUS_NOT_READY;
     return STATUS_OK;
 }
+/* runtime_initialize() builds a static actuator driver table that references
+ * these entry points. The shutdown matrix never calls runtime_initialize(), so
+ * they are only needed to satisfy the linker: without them this test only links
+ * because --gc-sections drops the unreferenced table, which breaks under
+ * AddressSanitizer because its global registration keeps the table alive. */
+void actuator_device_inhibit(void)
+{
+    (void)actuator_device_inhibit_checked();
+}
+uint32_t actuator_device_faults(void) { return 0u; }
+Status actuator_device_commit(const uint16_t commands[4], uint64_t *actual_apply_us)
+{
+    (void)commands;
+    (void)actual_apply_us;
+    return STATUS_NOT_READY;
+}
+Status actuator_device_poll_apply(uint64_t *actual_apply_us)
+{
+    (void)actual_apply_us;
+    return STATUS_NOT_READY;
+}
 Status actuator_stop(void)
 {
     ++actuator_stop_calls;

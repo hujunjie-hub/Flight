@@ -27,6 +27,16 @@ static uint16_t next_parameter = UINT16_MAX;
 static uint32_t extended_state_period_us = EXTENDED_STATE_DEFAULT_US;
 static uint64_t reboot_at_us;
 
+void comm_gcs_reset(void)
+{
+  next_parameter = UINT16_MAX;
+  extended_state_period_us = EXTENDED_STATE_DEFAULT_US;
+  reboot_at_us = 0u;
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+  comm_gcs_signed_reset();
+#endif
+}
+
 static uint16_t gcs_read_u16(const uint8_t *p)
 {
   return (uint16_t)(p[0] | (uint16_t)p[1] << 8);
@@ -86,19 +96,24 @@ static void send_extended_state(void)
   telemetry_link_send(EXTENDED_SYS_STATE, 130, payload, sizeof(payload));
 }
 
-static bool calibration_allowed(void)
+static bool maintenance_allowed(void)
 {
   FmsStateSnapshot fms = {0};
   PreArmCheckResult prearm = {0};
-  return runtime_running() && runtime_get_fms(&fms, &prearm) == STATUS_OK &&
+#ifdef FLIGHT_HOST_SIL
+  const bool maintenance_session = runtime_running();
+#else
+  const bool maintenance_session = runtime_bench_inhibit_active();
+#endif
+  return maintenance_session && runtime_get_fms(&fms, &prearm) == STATUS_OK &&
          runtime_data_header_is_current(&fms.header, runtime_now_us()) &&
          fms.arm_state == ARM_STATE_DISARMED;
 }
 
 static void handle_preflight_calibration(const uint8_t *p, uint8_t *ack)
 {
-  if (!calibration_allowed()) {
-    gcs_status_text(4, "Flight: calibration requires DISARMED");
+  if (!maintenance_allowed()) {
+    gcs_status_text(4, "Calibration needs bench policy and DISARMED");
     ack[2] = MAV_DENIED;
     wire_u32(ack + 4, 1u); /* MAV_RESULT_DENIED */
     return;
@@ -127,8 +142,8 @@ static void handle_preflight_calibration(const uint8_t *p, uint8_t *ack)
 
 static void handle_calibration_capture(const uint8_t *p, uint8_t *ack)
 {
-  if (!calibration_allowed()) {
-    gcs_status_text(4, "Flight: calibration requires DISARMED");
+  if (!maintenance_allowed()) {
+    gcs_status_text(4, "Calibration needs bench policy and DISARMED");
     ack[2] = MAV_DENIED;
     wire_u32(ack + 4, 1u);
     return;
@@ -220,8 +235,8 @@ static void respond_to_command(uint8_t id, const uint8_t *p, uint8_t system, uin
   } else if (command == MAV_CMD_PREFLIGHT_CALIBRATION && id == COMMAND_LONG) {
     handle_preflight_calibration(p, ack);
   } else if (command == MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN && id == COMMAND_LONG) {
-    if (!calibration_allowed() || wire_read_float(p) < 0.5f) {
-      gcs_status_text(4, "Flight: reboot requires DISARMED");
+    if (message != 1.0f || !maintenance_allowed()) {
+      gcs_status_text(4, "Reboot needs command 1, bench policy and DISARMED");
       ack[2] = MAV_DENIED;
       wire_u32(ack + 4, 1u);
     } else {
@@ -257,19 +272,21 @@ static void respond_to_command(uint8_t id, const uint8_t *p, uint8_t system, uin
   telemetry_link_send(COMMAND_ACK, 143, ack, sizeof(ack));
 }
 
-void comm_gcs_receive(uint8_t id, const uint8_t *p, uint8_t system, uint8_t component)
+void comm_gcs_receive(uint8_t id, const uint8_t *p, uint8_t system, uint8_t component,
+                      uint32_t verified_session)
 {
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+  if (comm_gcs_signed_receive(id, p, system, component, verified_session))
+    return;
+#else
+  (void)verified_session;
+#endif
 #if defined(BSP_USING_FLIGHT_DRIVERS) && !defined(FLIGHT_SIM_LINK)
   if (id == MAVLINK_GPS_RTCM_DATA) {
     static MavlinkRtcm rtcm;
-    FmsStateSnapshot fms;
-    PreArmCheckResult prearm;
-    const uint64_t now = runtime_now_us();
     /* Corrections on this unsigned radio are only available in bench policy. */
-    if (runtime_bench_inhibit_active() && runtime_get_fms(&fms, &prearm) == STATUS_OK &&
-        runtime_data_header_is_current(&fms.header, now) &&
-        fms.arm_state == ARM_STATE_DISARMED)
-      mavlink_rtcm_receive(&rtcm, p, (uint16_t)(system << 8 | component), now,
+    if (maintenance_allowed())
+      mavlink_rtcm_receive(&rtcm, p, (uint16_t)(system << 8 | component), runtime_now_us(),
                            sensor_gnss_queue_rtcm);
     return;
   }
@@ -291,7 +308,7 @@ void comm_gcs_receive(uint8_t id, const uint8_t *p, uint8_t system, uint8_t comp
     }
     if (p[22] != 9 || !isfinite(value)) {
       gcs_status_text(4, "Flight: parameter type must be REAL32");
-    } else if (!calibration_allowed() || !parameter_store_set((unsigned)index, value)) {
+    } else if (!maintenance_allowed() || !parameter_store_set((unsigned)index, value)) {
       gcs_status_text(4, "Flight: parameter rejected (range or state)");
     }
     /* QGC only commits a value after seeing the echoed PARAM_VALUE. */
@@ -317,10 +334,16 @@ static void send_pending_parameter(void)
 
 void comm_gcs_publish(uint64_t now) {
   static uint64_t last_telemetry, last_heartbeat, next_navigation, last_extended_state;
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+  comm_gcs_signed_poll(now);
+#endif
 #ifndef FLIGHT_HOST_TEST
   if (reboot_at_us && now >= reboot_at_us) {
     reboot_at_us = 0;
-    rt_hw_cpu_reset();
+    if (maintenance_allowed())
+      rt_hw_cpu_reset();
+    else
+      gcs_status_text(4, "Flight: reboot cancelled by maintenance policy");
   }
 #endif
   send_pending_parameter();

@@ -39,6 +39,7 @@ typedef struct {
     const ControlModelBounds *bounds;
     const ProductControllerConfigPayload *config;
     float min_thrust, max_thrust, tilt_tangent_sq;
+    int stationary_landing;
 } SolverLimits;
 
 typedef struct {
@@ -50,6 +51,7 @@ typedef struct {
 typedef struct {
     ProductMotionPoint points[HORIZON];
     float feedforward[MOVES][3];
+    float effort_reference[MOVES][3];
     float best[MOVES][3];
     float trial[MOVES][3];
     float gradient[MOVES][3];
@@ -243,7 +245,7 @@ Status nmpc_limit_acceleration(const float requested[3], const float previous[3]
     const ProductSafetyEnvelopePayload *ext = &envelope->vehicle_extension;
     const float tangent = tanf(ext->max_tilt_rad);
     const SolverLimits limits = {&bounds, NULL, ext->min_total_thrust_n / mass_kg,
-        ext->max_total_thrust_n / mass_kg, tangent * tangent};
+        ext->max_total_thrust_n / mass_kg, tangent * tangent, 0};
     return constrain_move(&limits, previous, requested, dt, out)
         ? STATUS_OK : STATUS_OUT_OF_RANGE;
 }
@@ -258,6 +260,14 @@ static float dot(const float a[3], const float b[3])
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
+static float effort_weight(unsigned move)
+{
+    /* A constant command keeps the same total weight across the horizon.
+     * The last move is held over all remaining prediction stages. */
+    const unsigned stages = move + 1u == MOVES ? HORIZON - MOVES + 1u : 1u;
+    return stages * ((float)MOVES / HORIZON);
+}
+
 static float rollout(const SolverLimits *limits, PredictedState state,
                      const float seed[3], const float moves[MOVES][3],
                      float *max_violation, int record_gradient,
@@ -270,9 +280,9 @@ static float rollout(const SolverLimits *limits, PredictedState state,
         if (!thrust_direction(moves[k], work.command_direction[k], &work.command_thrust[k]))
             return INFINITY;
         for (unsigned axis = 0; axis < 3; ++axis) {
-            const float force_error = moves[k][axis] - work.feedforward[k][axis];
+            const float force_error = moves[k][axis] - work.effort_reference[k][axis];
             const float slew = moves[k][axis] - previous[axis];
-            cost += limits->config->mpc_r_diag[axis] * force_error * force_error +
+            cost += effort_weight(k) * limits->config->mpc_r_diag[axis] * force_error * force_error +
                     limits->config->mpc_s_diag[axis] * slew * slew;
         }
     }
@@ -308,13 +318,29 @@ static float rollout(const SolverLimits *limits, PredictedState state,
                 limits->bounds->state_min[axis], limits->bounds->state_max[axis]);
             const float vel_limit = state.velocity[axis] - clip(state.velocity[axis],
                 limits->bounds->state_min[3u + axis], limits->bounds->state_max[3u + axis]);
-            cost += weights[axis] * position_error * position_error +
-                    weights[3u + axis] * velocity_error * velocity_error +
+            float position_gradient = weights[axis] * position_error;
+            float velocity_gradient = weights[3u + axis] * velocity_error;
+            cost += position_gradient * position_error + velocity_gradient * velocity_error +
                     500.0f * (pos_limit * pos_limit + vel_limit * vel_limit);
+            if (limits->stationary_landing && axis < 2u && k + 1u == HORIZON) {
+                /* Continue evaluating the horizontal error over one preview
+                 * with terminal velocity held. This values braking residual
+                 * drift before a vertical landing segment can advance. */
+                const float sum_t = step_s * HORIZON * (HORIZON + 1u) / 2.0f;
+                const float sum_t2 = sum_t * step_s * (2u * HORIZON + 1u) / 3.0f;
+                const float position_sum = HORIZON * position_error + sum_t * velocity_error;
+                const float velocity_sum = sum_t * position_error + sum_t2 * velocity_error;
+                const float tail_position = weights[axis] * position_sum;
+                const float tail_velocity = weights[axis] * velocity_sum +
+                    HORIZON * weights[3u + axis] * velocity_error;
+                cost += position_error * tail_position + velocity_error * tail_velocity;
+                position_gradient += tail_position;
+                velocity_gradient += tail_velocity;
+            }
             violation = fmaxf(violation, fmaxf(fabsf(pos_limit), fabsf(vel_limit)));
             if (record_gradient) {
-                stage->position_gradient[axis] = 2.0f * weights[axis] * position_error + 1000.0f * pos_limit;
-                stage->velocity_gradient[axis] = 2.0f * weights[3u + axis] * velocity_error + 1000.0f * vel_limit;
+                stage->position_gradient[axis] = 2.0f * position_gradient + 1000.0f * pos_limit;
+                stage->velocity_gradient[axis] = 2.0f * velocity_gradient + 1000.0f * vel_limit;
                 stage->direction[axis] = state.direction[axis];
             }
         }
@@ -341,8 +367,8 @@ static float backward_gradient(const SolverLimits *limits, const float seed[3])
         for (unsigned axis = 0; axis < 3; ++axis) {
             const float slew = work.best[k][axis] - previous[axis];
             const float change = 2.0f * limits->config->mpc_s_diag[axis] * slew;
-            work.gradient[k][axis] += change + 2.0f * limits->config->mpc_r_diag[axis] *
-                (work.best[k][axis] - work.feedforward[k][axis]);
+            work.gradient[k][axis] += change + 2.0f * effort_weight(k) *
+                limits->config->mpc_r_diag[axis] * (work.best[k][axis] - work.effort_reference[k][axis]);
             if (k)
                 work.gradient[k - 1u][axis] -= change;
         }
@@ -408,18 +434,42 @@ static int limits_valid(const SolverLimits *limits)
     return 1;
 }
 
-#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
-/* Landing approaches end with zero horizontal feedforward. Offer the solver
- * a braking candidate based on the measured tracking error before refining
- * the short horizon. The same constraints and objective select the plan. */
-static int use_sim_landing_seed(const VehicleDirective *directive)
+static int uses_landing_plane(const VehicleDirective *directive)
 {
-    return directive && directive->policy_id == 2u &&
+    return directive &&
            (directive->operation_code == PRODUCT_OP_LAND ||
             (directive->operation_code == PRODUCT_OP_RETURN &&
              !(directive->payload.target_valid_mask & PRODUCT_DIRECTIVE_TARGET_POSITION)));
 }
+
+static int horizontally_stationary(const ProductMotionPoint *point)
+{
+    const float *v = point->velocity_ned_mps;
+    const float *a = point->acceleration_ned_mps2;
+    return v[0] * v[0] + v[1] * v[1] <= 0.0004f &&
+           a[0] * a[0] + a[1] * a[1] <= 0.0004f;
+}
+
+static unsigned feedback_seed_axes(const VehicleDirective *directive)
+{
+    if (!directive)
+        return 0u;
+    if (directive->operation_code == PRODUCT_OP_MISSION) {
+        /* A waypoint is reached only after the estimated position and speed
+         * settle. Once the preview ends at rest, offer a tracking candidate
+         * that can recover a missed stop in all three axes. */
+        const ProductMotionPoint *last = &work.points[HORIZON - 1u];
+        if (norm_sq(last->velocity_ned_mps) <= 0.0004f &&
+            norm_sq(last->acceleration_ned_mps2) <= 0.0004f)
+            return 3u;
+    }
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+    /* Compare horizontal braking against feedforward during SIL landing. */
+    if (directive->policy_id == 2u && uses_landing_plane(directive))
+        return 2u;
 #endif
+    return 0u;
+}
 
 Status nmpc_plan(const ControllerInput *input, const ProductControllerConfigPayload *config,
                  const float seed[3], uint64_t deadline_us, NmpcResult *out)
@@ -438,9 +488,9 @@ Status nmpc_plan(const ControllerInput *input, const ProductControllerConfigPayl
         config->actuation_preview_delay_s < 0.0f || config->actuation_preview_delay_s > 1.0f)
         return STATUS_INVALID_ARGUMENT;
     const float tangent = tanf(envelope->max_tilt_rad);
-    const SolverLimits limits = {&input->control_model_view->bounds, config,
+    SolverLimits limits = {&input->control_model_view->bounds, config,
         envelope->min_total_thrust_n / config->mass_kg,
-        envelope->max_total_thrust_n / config->mass_kg, tangent * tangent};
+        envelope->max_total_thrust_n / config->mass_kg, tangent * tangent, 0};
     if (!limits_valid(&limits))
         return STATUS_MODEL_OUT_OF_DOMAIN;
     /* The wall budget covers the reference preload as well: the first check
@@ -457,12 +507,16 @@ Status nmpc_plan(const ControllerInput *input, const ProductControllerConfigPayl
     status = control_sample_reference_on_grid(input->reference, time, reference_step, &point);
     if (status != STATUS_OK)
         return finish_solve(status);
+    limits.stationary_landing = uses_landing_plane(input->directive) &&
+        horizontally_stationary(&point);
     memcpy(work.feedforward[0], point.acceleration_ned_mps2, sizeof(work.feedforward[0]));
     for (unsigned i = 0; i < HORIZON; ++i) {
         status = control_sample_reference_on_grid(input->reference,
             time + (i + 1u) * NMPC_PERIOD_US, reference_step, &work.points[i]);
         if (status != STATUS_OK)
             return finish_solve(status);
+        if (limits.stationary_landing && !horizontally_stationary(&work.points[i]))
+            limits.stationary_landing = 0;
         if (i + 1u < MOVES)
             memcpy(work.feedforward[i + 1u], work.points[i].acceleration_ned_mps2,
                    sizeof(work.feedforward[0]));
@@ -474,6 +528,15 @@ Status nmpc_plan(const ControllerInput *input, const ProductControllerConfigPayl
                     bounds->state_min[3u + axis], bounds->state_max[3u + axis]) > constraint_tolerance)
                 return finish_solve(STATUS_OUT_OF_RANGE);
         }
+    }
+    memcpy(work.effort_reference, work.feedforward, sizeof(work.effort_reference));
+    /* The held move minimizes squared effort against the mean feedforward
+     * over its stages, omitting the constant independent of the decision. */
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        float sum = work.feedforward[MOVES - 1u][axis];
+        for (unsigned i = MOVES - 1u; i + 1u < HORIZON; ++i)
+            sum += work.points[i].acceleration_ned_mps2[axis];
+        work.effort_reference[MOVES - 1u][axis] = sum / (HORIZON - MOVES + 1u);
     }
     PredictedState initial;
     memcpy(initial.position, navigation->position_ned_m, sizeof(initial.position));
@@ -495,13 +558,13 @@ Status nmpc_plan(const ControllerInput *input, const ProductControllerConfigPayl
     if (!isfinite(best_cost))
         return finish_solve(STATUS_NUMERIC_ERROR);
 
-#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
-    if (use_sim_landing_seed(input->directive) && !budget_expired(refinement_reserve_us)) {
+    const unsigned tracking_axes = feedback_seed_axes(input->directive);
+    if (tracking_axes && !budget_expired(refinement_reserve_us)) {
         memcpy(work.trial, work.feedforward, sizeof(work.trial));
         for (unsigned k = 0; k < MOVES; ++k) {
             const float t = k * step_s;
             const ProductMotionPoint *target = k ? &work.points[k - 1u] : &point;
-            for (unsigned axis = 0; axis < 2u; ++axis) {
+            for (unsigned axis = 0; axis < tracking_axes; ++axis) {
                 const float position_error = target->position_ned_m[axis] -
                     (initial.position[axis] + t * initial.velocity[axis]);
                 const float velocity_error = target->velocity_ned_mps[axis] - initial.velocity[axis];
@@ -524,7 +587,6 @@ Status nmpc_plan(const ControllerInput *input, const ProductControllerConfigPayl
             }
         }
     }
-#endif
 
     out->step_norm = 0.0f;
     for (unsigned sweep = 0; sweep < SWEEPS; ++sweep) {

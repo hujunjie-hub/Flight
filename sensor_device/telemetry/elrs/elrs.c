@@ -16,6 +16,8 @@ static uint8_t parser_buffer[CRSF_MAX_FRAME];
 static unsigned parser_length;
 static uint16_t channels[16];
 static uint8_t link_quality;
+static bool have_link_statistics;
+static rt_tick_t last_statistics_tick;
 static uint32_t channel_frames;
 
 static uint8_t crc8(const uint8_t *data, unsigned length, uint8_t polynomial)
@@ -60,16 +62,15 @@ static bool parse_frame(const uint8_t *frame, unsigned total)
     const uint8_t type = frame[2];
     const uint8_t *payload = frame + 3;
     const unsigned payload_length = length - 2u;
-    if (type == CRSF_TYPE_RC_CHANNELS && payload_length >= 22u) {
+    if (type == CRSF_TYPE_RC_CHANNELS && payload_length == 22u) {
         unpack_channels(payload);
-        if (link_quality == 0u)
-            link_quality = 100u;
         return true;
     }
-    if (type == CRSF_TYPE_LINK_STATISTICS && payload_length >= 3u) {
-        /* Uplink LQ is the third byte: RSSI1, RSSI2, LQ, SNR, ... */
+    if (type == CRSF_TYPE_LINK_STATISTICS && payload_length == 10u && payload[2] <= 100u) {
+        /* Statistics are link evidence, never a fresh operator frame. */
         link_quality = payload[2];
-        return true;
+        last_statistics_tick = rt_tick_get();
+        have_link_statistics = true;
     }
     return false;
 }
@@ -150,8 +151,11 @@ uint32_t elrs_poll_channels(uint16_t out_channels[16], uint8_t *out_link_quality
         }
     }
     memcpy(out_channels, channels, sizeof(channels));
-    if (out_link_quality)
-        *out_link_quality = link_quality;
+    if (out_link_quality) {
+        const bool fresh = have_link_statistics &&
+            rt_tick_get() - last_statistics_tick <= rt_tick_from_millisecond(500);
+        *out_link_quality = fresh ? link_quality : 0u;
+    }
     return frames;
 }
 

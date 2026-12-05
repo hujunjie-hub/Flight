@@ -7,6 +7,7 @@
  * task-owned algorithm storage.
  */
 #include "runtime_internal.h"
+#include "messages/message_ids.h"
 
 /* Telemetry may miss a publication under contention. An optional snapshot
  * must not hold the RC and radio owner indefinitely. */
@@ -52,6 +53,51 @@ Status runtime_get_fms(FmsStateSnapshot *state, PreArmCheckResult *prearm)
     runtime_data_unlock();
     return STATUS_OK;
 }
+
+#if defined(FLIGHT_M5_HOST_PLANNER) || defined(FLIGHT_GCS_SIGNING_ENABLED)
+Status runtime_get_mission_status(MissionStatus *status)
+{
+    if (!status)
+        return STATUS_INVALID_ARGUMENT;
+    if (!lock_snapshot())
+        return STATUS_NOT_READY;
+    *status = runtime_data.mission_status;
+    runtime_data_unlock();
+    return status->header.message_type == MSG_MISSION_STATUS &&
+           runtime_data_header_is_current(&status->header, runtime_now_us()) ?
+           STATUS_OK : STATUS_NOT_READY;
+}
+#endif
+
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+Status runtime_get_gcs_navigation(NavigationSnapshot *nav, NavigationCapability *capability,
+                                  NavigationOriginSnapshot *origin)
+{
+    if (!nav || !capability || !origin)
+        return STATUS_INVALID_ARGUMENT;
+    if (!lock_snapshot())
+        return STATUS_NOT_READY;
+    *nav = runtime_data.nav;
+    *capability = runtime_data.nav_cap;
+    *origin = runtime_data.gcs_origin;
+    runtime_data_unlock();
+    return STATUS_OK;
+}
+
+Status runtime_get_gcs_ack(uint32_t session, uint32_t request, CommandAck *ack)
+{
+    if (!session || !request || !ack)
+        return STATUS_INVALID_ARGUMENT;
+    if (!lock_snapshot())
+        return STATUS_NOT_READY;
+    *ack = runtime_data.gcs_ack;
+    runtime_data_unlock();
+    return ack->request_source_id == SOURCE_GCS && ack->source_session_id == session &&
+           ack->request_id == request &&
+           runtime_data_header_is_current(&ack->header, runtime_now_us()) ?
+           STATUS_OK : STATUS_NOT_READY;
+}
+#endif
 
 Status runtime_get_sensor_metrics(RuntimeSensorMetrics *out)
 {

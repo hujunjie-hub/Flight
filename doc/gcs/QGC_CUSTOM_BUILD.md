@@ -1,5 +1,21 @@
 # QGroundControl 定制构建（Flight 专用）
 
+> 本页记录历史定制构建。以下脚本、源码路径和工具版本对应当时的交付环境。
+
+## 原生签名数传
+
+H723 原生固件可在 Kconfig 启用 `FLIGHT_GCS_SIGNING`，也可用 `--profile gcs-signing` 构建软件候选包。启动时，板端检查受保护的每机凭据和 NOR 防重放记录，再配置签名入口。默认镜像的签名入口保持关闭。签名构建在缺少凭据时会拒绝远程飞行请求。[出厂签名配置](../release/GCS_PROVISIONING.md)
+
+签名时钟使用板端 GNSS UTC 及 PPS 时间服务，时间戳采用从 2015-01-01 起算的 10 µs 单位。接收时间戳必须比本会话上一报文和冷启动恢复的高水位更新，并且比本地时钟早最多 60 s 或晚最多 5 s。NOR 线程回读确认新预留窗口后，通信线程才放行相应报文。[MAVLink 2 签名规范](https://mavlink.io/en/guide/message_signing.html)
+
+地面站向系统 `1`、组件 `1` 发送已签名的 MAVLink 2 任务或命令。任务交互使用 `MISSION_COUNT`、`MISSION_REQUEST_INT`、`MISSION_ITEM_INT` 和 `MISSION_ACK`。在上锁且导航原点有效时，可上传最多 32 个 `NAV_WAYPOINT`。航点使用全球经纬度与相对高度，高度基准为上传时的本机垂向位置。原点变化或高度基准变化超出 0.5 m 会撤销本次上传。上传通过 M4 校验后方可回读，任务本次运行有效。[MAVLink 任务协议](https://mavlink.io/en/services/mission.html)
+
+编入 M5 高级规划的飞控对普通自主航线、飞行中的定点辅助和返航航段自动执行避障。地面站可以勾选「要求固件支持避障」来约束接收方。勾选后，每个航点仍通过签名 `MISSION_ITEM_INT` 传输，命令使用 Flight 约定的 `MAV_CMD_WAYPOINT_USER_1`（31000）。任务类型与航点字段沿用普通上传协议。飞控要求同一次上传的航点命令一致，并将此要求写入 M4 任务标志。命令原样回读，地面站恢复该任务的勾选状态。带该要求的本地 `.plan` 文件使用版本 2，普通计划继续使用版本 1。[MAVLink 用户航点命令](https://mavlink.io/en/messages/common.html#MAV_CMD_WAYPOINT_USER_1)
+
+板端使用 `--profile gcs-signing-m5` 构建签名避障候选。未编译 M5 高级规划的固件收到带避障要求标志的上传，以及同一任务混用两类航点时，均返回 `MAV_MISSION_UNSUPPORTED`。原已提交任务继续有效。编入 M5 后，执行任一自主航线都需要有效的障碍观测及 M4 授权。[M5 避障软件联调](../../README.md#m5-避障软件联调)
+
+签名命令允许启动完整任务、返航和降落。启动绑定当前任务 ID 与任务代次。M4 的接受或拒绝通过签名 `COMMAND_ACK` 返回，飞行状态流提供后续执行进度。解锁受 M4 预检和输出策略约束。
+
 本构建在 QGroundControl v5.1.5 官方源码上完成，不使用独立客户端。新增 Flight 固件插件
 与参数元数据，使 QGC 原生界面直接显示 48 个核心调参参数（47 个 `CTL_*` + `VEH_MASS`）的名称、中文说明、单位、范围和分组；
 模型几何与校准值留在固件内部，由模型重编译/校准页管理。FlightMode 0–9 显示为可选择的飞行模式。
@@ -36,15 +52,10 @@ D:\STM32Project\FMT-Firmware-1.2.0\FMT_GroundControl\  # QGC v5.1.5 + Flight 补
 | 传感器校准 | `MAV_CMD_PREFLIGHT_CALIBRATION`(241) + `MAV_CMD_USER_2`(31011)，进度走 STATUSTEXT |
 | 遥控监视 | CRSF 解码后由固件发 `RC_CHANNELS`，页面显示 8 通道 |
 
-参数 JSON 由参数目录（`middleware/protocol/mavlink/parameters/ground_parameters.json`）
-生成，因此 QGC 与固件看到的是同一份参数定义、同一组上下限。
-
-```powershell
-python tools/generate_qgc_parameter_metadata.py
-```
-
-生成的文件写入 `FMT_GroundControl/src/FirmwarePlugin/Flight/`，
-随后重新构建 QGC 即生效。
+当时的定制构建从 [固件参数目录](../../middleware/protocol/mavlink/parameters/ground_parameters.json)
+生成 QGC 元数据，并写入 `FMT_GroundControl/src/FirmwarePlugin/Flight/`。
+生成脚本保留在 Git 历史中，可在提交 `fe5eaedf` 查看
+`tools/generate_qgc_parameter_metadata.py`。
 
 ## 构建
 

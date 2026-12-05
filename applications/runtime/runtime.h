@@ -16,10 +16,28 @@ Status runtime_service(void);
 
 /* These entry points copy typed input into bounded mailboxes. Only a trusted
  * protocol adapter may call them; they do not grant authority or ARM. */
-Status runtime_submit_request(const OperationRequest *request);
+#if defined(FLIGHT_BENCH_CLOSED_LOOP) || defined(FLIGHT_HOST_SIL)
 Status runtime_submit_operator(const OperatorInput *input);
-Status runtime_submit_mission(const MissionUploadCandidate *candidate);
+#endif
 Status runtime_submit_measurement(const SensorMeasurement *measurement);
+/* Native safety driver input. Submit one independently timed sample per call:
+ * ENERGY_STATE with BATTERY_FRACTION, or GROUND_CONTACT. */
+Status runtime_submit_fms_safety_observation(const ProductFmsInputExtension *observation);
+#if defined(FLIGHT_M5_HOST_PLANNER) || defined(FLIGHT_GCS_SIGNING_ENABLED) || defined(FLIGHT_HOST_SIL)
+/* Trusted in-process ingress. M4 authorizes the submitted requests.
+ * Commit and candidate are queued together for the same Mission cycle. */
+Status runtime_submit_mission(const MissionUploadCandidate *candidate,
+                              const OperationRequest *commit);
+Status runtime_submit_operation_request(const OperationRequest *request);
+#endif
+#if defined(FLIGHT_M5_HOST_PLANNER) || defined(FLIGHT_GCS_SIGNING_ENABLED)
+Status runtime_get_mission_status(MissionStatus *status);
+#endif
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+Status runtime_get_gcs_ack(uint32_t session, uint32_t request, CommandAck *ack);
+Status runtime_get_gcs_navigation(NavigationSnapshot *nav, NavigationCapability *capability,
+                                  NavigationOriginSnapshot *origin);
+#endif
 #ifdef FLIGHT_M5_HOST_PLANNER
 /* In-process obstacle producer. A full slot is reported so the producer can retry. */
 Status runtime_submit_obstacle_observations(const ProductObstacleObservation *observations,

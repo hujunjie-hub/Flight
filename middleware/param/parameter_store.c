@@ -12,14 +12,18 @@ static bool catalog_initialized;
 static int (*apply_hook)(const ProductControllerConfigPayload *payload);
 static void (*value_hook)(unsigned index);
 
-/* Only the controller tuning knobs are exposed over MAVLink.  Model geometry
- * (inertia/motor positions) belongs to the compiled vehicle model, and the
- * calibration values are owned by the calibration page/commands. */
+static int is_rc_setup(const char *name)
+{
+    return strncmp(name, "RC_MODE_", 8u) == 0 || strncmp(name, "RC_AUX_", 7u) == 0 ||
+           strncmp(name, "RC_REV_", 7u) == 0;
+}
+
+/* Expose tuning and RC setup over MAVLink. Calibration results are owned by
+ * the calibration commands, and geometry is part of the compiled model. */
 static int parameter_is_exposed(unsigned index)
 {
     const char *name = ground_parameters[index].name;
-    return strncmp(name, "CTL_", 4u) == 0 || strcmp(name, "VEH_MASS") == 0 ||
-           strncmp(name, "RC_MODE_", 8u) == 0 || strncmp(name, "RC_AUX_", 7u) == 0;
+    return strncmp(name, "CTL_", 4u) == 0 || strcmp(name, "VEH_MASS") == 0 || is_rc_setup(name);
 }
 
 static void build_exposed_indices(void)
@@ -130,6 +134,11 @@ int parameter_store_store(unsigned index, float value)
     return 1;
 }
 
+static int valid_rc_setup(const char *name, float value)
+{
+    return value == truncf(value) && (strcmp(name, "RC_MODE_CH") != 0 || value == 0.0f || value >= 5.0f);
+}
+
 int parameter_store_set(unsigned index, float value)
 {
     ProductControllerConfigPayload payload = {0};
@@ -139,10 +148,14 @@ int parameter_store_set(unsigned index, float value)
         value > ground_parameters[index].maximum)
         return 0;
     const char *name = ground_parameters[index].name;
-    if (strncmp(name, "RC_MODE_", 8u) == 0 || strncmp(name, "RC_AUX_", 7u) == 0) {
-        if (value != truncf(value) || (strcmp(name, "RC_MODE_CH") == 0 && value > 0 && value < 5))
+    if (is_rc_setup(name)) {
+        if (!valid_rc_setup(name, value))
             return 0;
-        values[index] = value;
+        if (values[index] != value) {
+            values[index] = value;
+            if (value_hook)
+                value_hook(index);
+        }
         return 1;
     }
     if (values[index] == value)
@@ -165,7 +178,7 @@ int parameter_store_set(unsigned index, float value)
     return 1;
 }
 
-/* Wire version 1. Keep order fixed; version a layout change. */
+/* The version 1 prefix is immutable. Version 2 appends RC setup. */
 static const char calibration_names[][16] = {
     "CAL_GYRO_X", "CAL_GYRO_Y", "CAL_GYRO_Z", "CAL_GYRO_OK",
     "CAL_ACC_X", "CAL_ACC_Y", "CAL_ACC_Z", "CAL_ACC_SX", "CAL_ACC_SY", "CAL_ACC_SZ", "CAL_ACC_OK",
@@ -173,10 +186,16 @@ static const char calibration_names[][16] = {
     "CAL_LVL_ROLL", "CAL_LVL_PITCH", "CAL_LVL_OK", "CAL_BARO_P0",
     "RC_MIN_1", "RC_MAX_1", "RC_TRIM_1", "RC_MIN_2", "RC_MAX_2", "RC_TRIM_2",
     "RC_MIN_3", "RC_MAX_3", "RC_TRIM_3", "RC_MIN_4", "RC_MAX_4", "RC_TRIM_4", "RC_CAL_OK",
+    "RC_REV_1", "RC_REV_2", "RC_REV_3", "RC_REV_4",
+    "RC_MODE_CH", "RC_MODE_1", "RC_MODE_2", "RC_MODE_3", "RC_MODE_4", "RC_MODE_5", "RC_MODE_6",
+    "RC_AUX_6", "RC_AUX_7", "RC_AUX_8", "RC_AUX_9", "RC_AUX_10", "RC_AUX_11",
+    "RC_AUX_12", "RC_AUX_13", "RC_AUX_14", "RC_AUX_15", "RC_AUX_16",
 };
 enum {
     CALIBRATION_COUNT = sizeof(calibration_names) / sizeof(calibration_names[0]),
     CALIBRATION_HEADER = 16,
+    CALIBRATION_V1_COUNT = 35,
+    CALIBRATION_V1_BYTES = CALIBRATION_HEADER + 4 * CALIBRATION_V1_COUNT,
     CALIBRATION_BYTES = CALIBRATION_HEADER + 4 * CALIBRATION_COUNT
 };
 CONTRACT_STATIC_ASSERT(sizeof(float) == 4u, "calibration storage requires binary32");
@@ -197,7 +216,7 @@ size_t parameter_store_encode_calibration(const uint32_t uid[3], uint8_t *bytes,
 {
     if (!catalog_initialized || !uid || !bytes || capacity < CALIBRATION_BYTES)
         return 0u;
-    write_calibration_word(bytes, 1u);
+    write_calibration_word(bytes, 2u);
     for (unsigned i = 0; i < 3; ++i)
         write_calibration_word(bytes + 4u * (i + 1u), uid[i]);
     for (unsigned i = 0; i < CALIBRATION_COUNT; ++i) {
@@ -213,8 +232,11 @@ size_t parameter_store_encode_calibration(const uint32_t uid[3], uint8_t *bytes,
 
 int parameter_store_restore_calibration(const uint32_t uid[3], const uint8_t *bytes, size_t length)
 {
-    if (!catalog_initialized || !uid || !bytes || length != CALIBRATION_BYTES ||
-        calibration_word(bytes) != 1u)
+    if (!catalog_initialized || !uid || !bytes || length < CALIBRATION_HEADER)
+        return 0;
+    const uint32_t version = calibration_word(bytes);
+    const bool legacy = version == 1u && length == CALIBRATION_V1_BYTES;
+    if (!legacy && (version != 2u || length != CALIBRATION_BYTES))
         return 0;
     for (unsigned i = 0; i < 3; ++i)
         if (calibration_word(bytes + 4u * (i + 1u)) != uid[i])
@@ -224,18 +246,26 @@ int parameter_store_restore_calibration(const uint32_t uid[3], const uint8_t *by
     float restored[CALIBRATION_COUNT];
     for (unsigned i = 0; i < CALIBRATION_COUNT; ++i) {
         const int index = parameter_store_find(calibration_names[i]);
-        const uint32_t word = calibration_word(bytes + CALIBRATION_HEADER + 4u * i);
-        memcpy(&restored[i], &word, sizeof(word));
-        const float value = restored[i];
-        if (index < 0 || !parameter_store_writable((unsigned)index) || !isfinite(value) ||
-            value < ground_parameters[index].minimum || value > ground_parameters[index].maximum)
+        const char *name = calibration_names[i];
+        if (index < 0 || !parameter_store_writable((unsigned)index))
             return 0;
-        if (strstr(calibration_names[i], "_OK") && value != 0.0f && value != 1.0f)
+        if (legacy && i >= CALIBRATION_V1_COUNT) {
+            restored[i] = ground_parameters[index].value;
+        } else {
+            const uint32_t word = calibration_word(bytes + CALIBRATION_HEADER + 4u * i);
+            memcpy(&restored[i], &word, sizeof(word));
+        }
+        const float value = restored[i];
+        if (!isfinite(value) || value < ground_parameters[index].minimum ||
+            value > ground_parameters[index].maximum ||
+            ((strstr(name, "_OK") || strncmp(name, "RC_REV_", 7u) == 0) &&
+             value != 0.0f && value != 1.0f) ||
+            (is_rc_setup(name) && !valid_rc_setup(name, value)))
             return 0;
         indices[i] = (unsigned)index;
     }
     /* Throttle legitimately uses a trim at the minimum endpoint. */
-    for (unsigned i = CALIBRATION_COUNT - 13u; i < CALIBRATION_COUNT - 1u; i += 3u)
+    for (unsigned i = CALIBRATION_V1_COUNT - 13u; i < CALIBRATION_V1_COUNT - 1u; i += 3u)
         if (restored[i] >= restored[i + 1u] ||
             restored[i + 2u] < restored[i] || restored[i + 2u] > restored[i + 1u])
             return 0;

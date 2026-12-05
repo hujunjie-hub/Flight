@@ -1,5 +1,6 @@
 #ifndef MAVLINK_FRAME_H
 #define MAVLINK_FRAME_H
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include "mavlink/fcu_mavlink_layout.h"
@@ -25,6 +26,10 @@ size_t wire_encode(uint32_t message_id,uint8_t crc_extra,const uint8_t *payload,
  * their full declared length so every consumer sees the complete payload. */
 size_t wire_encode_full(uint32_t message_id,uint8_t crc_extra,const uint8_t *payload,
                         size_t length,uint8_t sequence,uint8_t *out,size_t capacity);
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+size_t wire_encode_signed_header(uint32_t message_id, uint8_t crc_extra, const uint8_t *payload,
+                                 size_t length, uint8_t sequence, uint8_t *out, size_t capacity);
+#endif
 /* Explicit little-endian packing; public C struct layout is never a wire ABI. */
 void wire_u16(uint8_t *p,uint16_t v);
 void wire_u32(uint8_t *p,uint32_t v);

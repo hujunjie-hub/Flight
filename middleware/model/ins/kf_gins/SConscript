@@ -1,10 +1,10 @@
-"""Build the KF-GINS core, IMU adapter and private C port."""
+"""Build the KF-GINS core and IMU adapter."""
 import os
 from building import *
 
 cwd = GetCurrentDir()
 
-src = Glob('trimmed_core/src/*.cpp') + ['backend_adapter/kf_gins_adapter.cpp', 'backend_adapter/kf_gins_quad_port.cpp']
+src = Glob('trimmed_core/src/*.cpp') + ['backend_adapter/kf_gins_adapter.cpp']
 path = [cwd, os.path.join(cwd, 'trimmed_core', 'include')]
 
 # TEMPORARY H723 bring-up cost probe (DWT cycle accounting); see quad_core.cpp.

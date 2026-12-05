@@ -529,6 +529,14 @@ Status m5_local_map_ingest(M5LocalMap *map, const NavigationSnapshot *nav,
   return STATUS_OK;
 }
 
+uint8_t m5_local_map_has_tracks(const M5LocalMap *map)
+{
+  for (unsigned i = 0u; i < M5_MAP_MAX_TRACKS; ++i) {
+    if (map->tracks[i].id != 0u) return 1u;
+  }
+  return 0u;
+}
+
 uint8_t m5_local_map_is_ready(const M5LocalMap *map, const NavigationSnapshot *nav,
                               uint64_t now_us)
 {

@@ -12,8 +12,8 @@ void parameter_store_init(const ProductControllerConfigPayload *initial);
 
 unsigned parameter_store_count(void);
 
-/* MAVLink exposes only the controller tuning subset (CTL_* + VEH_MASS).
- * Calibration values and vehicle geometry stay internal. */
+/* MAVLink exposes controller tuning (CTL_* + VEH_MASS), RC switch mapping
+ * and reversal. Calibration results and compiled vehicle geometry stay internal. */
 unsigned parameter_store_exposed_count(void);
 unsigned parameter_store_exposed_at(unsigned ordinal);
 int parameter_store_exposed_ordinal(unsigned index);

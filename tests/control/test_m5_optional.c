@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include "guidance_update/guidance_internal.h"
 #include "guidance_update/guidance.h"
+#include "fms_contract/fms_contract.h"
 
 static uint64_t now_us = 3000000u;
 
@@ -37,6 +38,227 @@ static void refresh_inputs(GuidanceInput *input, NavigationSnapshot *nav, Vehicl
     mission->header = header(MSG_AUTHORIZED_MISSION_SNAPSHOT, SOURCE_M4, 500000u);
     mission->mission_expires_at_us = mission->header.valid_until_us;
 }
+
+static void check_landing_probe(const ProductGuidanceConfig *config,
+                                NavigationSnapshot nav, VehicleDirective dir,
+                                SafetyEnvelope envelope, AuthorityStatus authority,
+                                AuthorizedMissionSnapshot mission, uint8_t contact_hint)
+{
+    LandedStateSnapshot landed = {.state = LANDED_STATE_IN_AIR};
+    GuidanceOutput output;
+    dir.operation_code = PRODUCT_OP_RETURN;
+    dir.payload.home = (ProductHomeTargetSnapshot){
+        .validity = PRODUCT_HOME_VALID, .frame_id = FRAME_LOCAL_NED,
+        .origin_id = nav.origin_id, .state_epoch = nav.state_epoch,
+        .home_expires_at_us = now_us + 10000000u,
+    };
+    nav.core.position_ned_m[0] = 0.10f;
+    nav.core.position_ned_m[1] = 0.0f;
+    nav.core.position_ned_m[2] = contact_hint ? -0.05f : -0.09f;
+    for (unsigned axis = 0; axis < 3u; ++axis) {
+        nav.core.velocity_ned_mps[axis] = 0.0f;
+        nav.core.acceleration_ned_mps2[axis] = 0.0f;
+    }
+    GuidanceInput input = {.navigation = &nav, .directive = &dir, .safety_envelope = &envelope,
+        .authority_status = &authority, .landed_state = &landed, .authorized_mission = &mission};
+    const uint16_t policy = dir.policy_id;
+    dir.policy_id = 1u;
+    dir.operation_code = PRODUCT_OP_LAND;
+    dir.guidance_mode_code = PRODUCT_GUIDANCE_MODE_ALT_HOLD;
+    const GuidanceQuintic near_ground_fast = {.c = {-0.10, 0.25}};
+    input.evaluation_time_us = now_us;
+    assert(!guidance_landing_speed_ok(&input, &near_ground_fast, 0.0f, 0.2f));
+    dir.policy_id = policy;
+    dir.operation_code = PRODUCT_OP_RETURN;
+    dir.guidance_mode_code = PRODUCT_GUIDANCE_MODE_TRAJECTORY;
+    assert(guidance_init(config) == STATUS_OK);
+    for (unsigned tick = 0; tick <= 200u; ++tick) {
+        now_us += PRODUCT_PREVIEW_STEP_US;
+        refresh_inputs(&input, &nav, &dir, &envelope, &authority, &mission);
+        landed.header = header(MSG_LANDED_STATE_SNAPSHOT, SOURCE_M4, 100000u);
+        if (contact_hint && tick == 1u) {
+            landed.state = LANDED_STATE_UNKNOWN;
+            landed.evidence_mask = LANDED_EVIDENCE_GROUND_CONTACT;
+        }
+        if (contact_hint && tick == 2u)
+            nav.core.position_ned_m[0] += 0.02f;
+        if (!contact_hint && tick == 1u)
+            nav.core.position_ned_m[0] = 0.31f;
+        if (!contact_hint && tick == 80u)
+            nav.core.position_ned_m[0] = 0.26f;
+        assert(guidance_update(&input, &output) == STATUS_OK);
+        assert(output.guidance_status.guidance_state == GUIDANCE_STATE_READY);
+        if (tick > 0u) {
+            const ProductMotionPoint *last = &output.reference.points[PRODUCT_PREVIEW_COUNT - 1u].point;
+            if (contact_hint) {
+                assert(last->position_ned_m[0] == 0.10f && last->velocity_ned_mps[0] == 0.0f);
+            } else if (tick == 79u) {
+                assert(last->position_ned_m[2] <= 1e-5f);
+            }
+            assert(fabsf(last->velocity_ned_mps[2]) <= GUIDANCE_LANDING_MAX_VERTICAL_SPEED_MPS);
+        }
+    }
+    assert(output.reference.anchor.point.position_ned_m[2] > 0.0f);
+
+    now_us += PRODUCT_PREVIEW_STEP_US;
+    refresh_inputs(&input, &nav, &dir, &envelope, &authority, &mission);
+    landed.header = header(MSG_LANDED_STATE_SNAPSHOT, SOURCE_M4, 100000u);
+    landed.state = LANDED_STATE_LANDED;
+    nav.core.position_ned_m[2] = -0.01f;
+    assert(guidance_update(&input, &output) == STATUS_OK);
+    assert(output.guidance_status.guidance_state == GUIDANCE_STATE_READY);
+    assert(output.reference.anchor.point.position_ned_m[0] == (contact_hint ? 0.10f : 0.26f));
+    assert(output.reference.anchor.point.position_ned_m[2] == -0.01f);
+    assert(output.reference.anchor.point.velocity_ned_mps[2] == 0.0f);
+    assert(guidance_stop() == STATUS_OK);
+}
+
+#ifdef FLIGHT_M5_HOST_PLANNER
+static void check_automatic_avoidance(const ProductGuidanceConfig *config,
+                                      NavigationSnapshot nav, VehicleDirective dir,
+                                      SafetyEnvelope envelope, AuthorityStatus authority,
+                                      AuthorizedMissionSnapshot mission,
+                                      ProductObstacleObservation rays[4])
+{
+    const uint16_t operations[] = {PRODUCT_OP_MISSION, PRODUCT_OP_PILOT, PRODUCT_OP_HOLD, PRODUCT_OP_RETURN};
+    const float off_grid_goal[] = {0.57f, 0.25f, 0.25f};
+    AuthorizedOperatorInput pilot = {
+        .authority_epoch = dir.authority_epoch, .authority_class = 1u,
+        .input_layout_id = PRODUCT_OPERATOR_INPUT_LAYOUT_ID, .selected_source_id = 1u,
+        .payload.throttle_norm = 0.5f,
+    };
+    authority.authority_owner = 1u;
+    authority.selected_source_id = pilot.selected_source_id;
+    nav.core.valid_mask |= NAV_VALID_BODY_RATE;
+    dir.policy_id = 1u;
+    dir.payload.flight_phase = FLIGHT_PHASE_CRUISE;
+    dir.payload.target_valid_mask = PRODUCT_DIRECTIVE_TARGET_POSITION;
+    for (unsigned axis = 0u; axis < 3u; ++axis) {
+        nav.core.position_ned_m[axis] = 0.25f;
+        nav.core.velocity_ned_mps[axis] = 0.0f;
+        nav.core.acceleration_ned_mps2[axis] = 0.0f;
+        dir.payload.target_position_ned_m[axis] = off_grid_goal[axis];
+        mission.mission.waypoints[0].position_ned_m[axis] = off_grid_goal[axis];
+    }
+    mission.mission.flags = 0u;
+    mission.mission.waypoints[0].acceptance_radius_m = 0.10f;
+    GuidanceInput input = {.navigation = &nav, .directive = &dir, .authority_status = &authority,
+        .safety_envelope = &envelope, .authorized_operator_input = &pilot};
+    GuidanceOutput output;
+    for (unsigned i = 0u; i < sizeof(operations) / sizeof(operations[0]); ++i) {
+        dir.operation_code = operations[i];
+        dir.guidance_mode_code = i == 0u || i == 3u ? PRODUCT_GUIDANCE_MODE_TRAJECTORY :
+                                                    PRODUCT_GUIDANCE_MODE_POS_HOLD;
+        input.authorized_mission = i == 0u ? &mission : NULL;
+        input.observations = NULL;
+        input.observation_count = 0u;
+        now_us += PRODUCT_PREVIEW_STEP_US;
+        refresh_inputs(&input, &nav, &dir, &envelope, &authority, &mission);
+        pilot.header = header(MSG_AUTHORIZED_OPERATOR_INPUT, SOURCE_M4, 500000u);
+        assert(guidance_init(config) == STATUS_OK);
+        assert(guidance_update(&input, &output) == STATUS_OK);
+        assert(output.guidance_status.guidance_state == GUIDANCE_STATE_REJECTED);
+        assert(output.guidance_status.reason_code == GUIDANCE_PLAN_REASON_OBSTACLE_UNKNOWN);
+        assert(output.reference.point_count == 0u);
+
+        for (unsigned ray = 0u; ray < 4u; ++ray)
+            rays[ray].header = header(MSG_PRODUCT_OBSTACLE_OBSERVATION, SOURCE_COMPANION, 500000u);
+        input.observations = rays;
+        input.observation_count = 4u;
+        assert(guidance_update(&input, &output) == STATUS_OK);
+        assert(output.guidance_status.guidance_state == GUIDANCE_STATE_READY);
+        assert(output.reference.point_count == PRODUCT_PREVIEW_COUNT);
+        assert(output.reference.points[PRODUCT_PREVIEW_COUNT - 1u].point.position_ned_m[0] > 0.25f);
+        assert(guidance_stop() == STATUS_OK);
+    }
+
+    input.observations = NULL;
+    input.observation_count = 0u;
+    dir.operation_code = PRODUCT_OP_PILOT;
+    const uint16_t direct_modes[] = {PRODUCT_GUIDANCE_MODE_RATE, PRODUCT_GUIDANCE_MODE_ATTITUDE};
+    assert(guidance_init(config) == STATUS_OK);
+    for (unsigned i = 0u; i < sizeof(direct_modes) / sizeof(direct_modes[0]); ++i) {
+        dir.guidance_mode_code = direct_modes[i];
+        ++dir.directive_epoch;
+        now_us += PRODUCT_PREVIEW_STEP_US;
+        refresh_inputs(&input, &nav, &dir, &envelope, &authority, &mission);
+        pilot.header = header(MSG_AUTHORIZED_OPERATOR_INPUT, SOURCE_M4, 500000u);
+        assert(guidance_update(&input, &output) == STATUS_OK);
+        assert(output.guidance_status.guidance_state == GUIDANCE_STATE_READY);
+        assert(output.guidance_status.reference_kind != GUIDANCE_REFERENCE_TRAJECTORY);
+    }
+    assert(guidance_stop() == STATUS_OK);
+    puts("M5 automatic protection in mission, position hold, and return; direct pilot modes PASS");
+
+    /* A confirmed obstacle invalidates the straight preview while adjacent
+     * observed rows provide room for a detour. */
+    ProductObstacleObservation scene[8];
+    for (unsigned i = 0u; i < 8u; ++i) {
+        scene[i] = rays[i % 4u];
+        scene[i].header = header(MSG_PRODUCT_OBSTACLE_OBSERVATION, SOURCE_COMPANION, 500000u);
+        scene[i].observation_id = i + 1u;
+        scene[i].ray_end_ned_m[0] = 2.25f;
+        scene[i].ray_start_ned_m[1] = scene[i].ray_end_ned_m[1] =
+            -0.75f + 0.5f * (float)(i / 2u);
+    }
+    dir.operation_code = PRODUCT_OP_MISSION;
+    dir.guidance_mode_code = PRODUCT_GUIDANCE_MODE_TRAJECTORY;
+    dir.payload.target_valid_mask = 0u;
+    mission.directive_epoch = dir.directive_epoch;
+    mission.mission.waypoints[0].position_ned_m[0] = 1.25f;
+    nav.core.position_ned_m[0] = 0.37f;
+    input.authorized_mission = &mission;
+    input.observations = scene;
+    input.observation_count = 8u;
+    assert(guidance_init(config) == STATUS_OK);
+    assert(guidance_update(&input, &output) == STATUS_OK);
+    assert(output.guidance_status.guidance_state == GUIDANCE_STATE_READY);
+    const uint32_t clear_reference_epoch = output.reference.reference_epoch;
+    assert(output.reference.points[PRODUCT_PREVIEW_COUNT - 1u].point.position_ned_m[0] > 0.38f);
+
+    scene[7] = (ProductObstacleObservation){
+        .header = header(MSG_PRODUCT_OBSTACLE_OBSERVATION, SOURCE_COMPANION, 500000u),
+        .observation_id = 8u, .sensor_instance_id = 1u, .source_health_epoch = 1u,
+        .origin_id = 1u, .state_epoch = 1u, .confidence_0_to_1 = 1.0f,
+        .observation_kind = PRODUCT_OBS_OCCUPIED_PRIMITIVE, .shape_kind = PRODUCT_OBS_SHAPE_POINT,
+        .obstacle_center_ned_m = {0.75f, 0.25f, 0.25f},
+    };
+    assert(guidance_update(&input, &output) == STATUS_OK);
+    if (output.guidance_status.guidance_state != GUIDANCE_STATE_READY)
+        fprintf(stderr, "M5 detour rejected: %u/%u\n", output.guidance_status.reason_code,
+                output.feasibility.violated_constraint_id);
+    assert(output.guidance_status.guidance_state == GUIDANCE_STATE_READY);
+    assert(output.reference.reference_epoch != clear_reference_epoch);
+    uint8_t moved_laterally = 0u;
+    uint8_t reached = 0u;
+    for (unsigned tick = 0u; tick < 560u && !reached; ++tick) {
+        const ProductMotionPoint next = output.reference.points[0].point;
+        for (unsigned axis = 0u; axis < 3u; ++axis) {
+            nav.core.position_ned_m[axis] = next.position_ned_m[axis];
+            nav.core.velocity_ned_mps[axis] = next.velocity_ned_mps[axis];
+            nav.core.acceleration_ned_mps2[axis] = next.acceleration_ned_mps2[axis];
+        }
+        moved_laterally |= fabsf(next.position_ned_m[1] - 0.25f) > 0.20f;
+        reached = hypotf(next.position_ned_m[0] - 1.25f, next.position_ned_m[1] - 0.25f) <= 0.10f &&
+            hypotf(next.velocity_ned_mps[0], next.velocity_ned_mps[1]) < 0.02f;
+        now_us += PRODUCT_PREVIEW_STEP_US;
+        refresh_inputs(&input, &nav, &dir, &envelope, &authority, &mission);
+        for (unsigned i = 0u; i < 8u; ++i)
+            scene[i].header = header(MSG_PRODUCT_OBSTACLE_OBSERVATION, SOURCE_COMPANION, 500000u);
+        assert(guidance_update(&input, &output) == STATUS_OK);
+        if (output.guidance_status.guidance_state != GUIDANCE_STATE_READY)
+            fprintf(stderr, "M5 detour rejected at tick %u: %u/%u\n", tick,
+                    output.guidance_status.reason_code, output.feasibility.violated_constraint_id);
+        assert(output.guidance_status.guidance_state == GUIDANCE_STATE_READY);
+    }
+    if (!moved_laterally || !reached)
+        fprintf(stderr, "M5 final detour position %.3f %.3f (lateral %u)\n",
+                nav.core.position_ned_m[0], nav.core.position_ned_m[1], moved_laterally);
+    assert(moved_laterally && reached);
+    assert(guidance_stop() == STATUS_OK);
+    puts("M5 ordinary mission replaces blocked straight reference with a lateral detour: PASS");
+}
+#endif
 
 int main(void)
 {
@@ -193,5 +415,10 @@ int main(void)
     assert(output.reference.point_count == 0u);
 #endif
     assert(guidance_stop() == STATUS_OK);
+#ifdef FLIGHT_M5_HOST_PLANNER
+    check_automatic_avoidance(&config, nav, dir, envelope, authority, mission, rays);
+#endif
+    check_landing_probe(&config, nav, dir, envelope, authority, mission, 1u);
+    check_landing_probe(&config, nav, dir, envelope, authority, mission, 0u);
     puts("M5 optional guidance profile: PASS");
 }

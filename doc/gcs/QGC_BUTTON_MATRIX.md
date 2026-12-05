@@ -1,8 +1,10 @@
 # QGroundControl 按钮适配矩阵（Flight 专用构建）
 
+> 本页记录历史 QGC 定制构建。文中提及的 QGC 源码和 SIL 工具来自当时的交付环境。
+
 ## r5 修复记录
 
-对应 [QGC 遗留问题](../../spec/qgc遗留问题.md)。参数与校准细节见
+对应 当时的 QGC 遗留问题清单。参数与校准细节见
 [QGC 参数与校准](QGC_PARAMETERS_AND_CALIBRATION.md)。
 
 | 项 | r5 状态 |
@@ -23,7 +25,7 @@
 
 ## r4 修复记录
 
-对应 [QGC 遗留问题](../../spec/qgc遗留问题.md)。实机 H723 使用 BENCH_INHIBIT。带飞行命令的回归使用动态 FMT-SIM。
+对应 当时的 QGC 遗留问题清单。实机 H723 使用 BENCH_INHIBIT。带飞行命令的回归使用动态 FMT-SIM。
 
 | 编号 | r4 状态 |
 |---|---|
@@ -84,9 +86,9 @@
 | 远程ID扫描器（左下角） | — | 需要 Remote ID 接收机后端 | 本轮按指示先不做 |
 
 代码位置：能力位与 `GuidedAction` 在
-[FirmwarePlugin.h](../../build/validation/qgc_native/upstream/src/FirmwarePlugin/FirmwarePlugin.h)，
-判定在 [FlightFirmwarePlugin.cc](../../build/validation/qgc_native/upstream/src/FirmwarePlugin/Flight/FlightFirmwarePlugin.cc)，
-可见性在 [GuidedActionsController.qml](../../build/validation/qgc_native/upstream/src/FlyView/GuidedActionsController.qml)。
+`FirmwarePlugin.h`，
+判定在 `FlightFirmwarePlugin.cc`，
+可见性在 `GuidedActionsController.qml`。
 
 > QGC 5.1.5 的 Fly 工具条本身只挂了 3D、检查单、起飞、降落、返航、暂停、附加动作、夹爪这几项
 > （`FlyViewToolStripActionList.qml`），**没有独立的解锁/上锁按钮**；解锁由地面站按
@@ -122,8 +124,8 @@
 | 电台 / 电源 / 电机测试 | 遥控有监视与校准，但没有飞行操作权；PMU 无电池链路；BENCH_INHIBIT 禁止电机输出 | 不显示 |
 | 参数页工具 | 刷新、从文件加载、保存、重置、重启飞行器 | 前四项走参数协议；重启走 `MAV_CMD 246` |
 
-代码位置：[FlightAutoPilotPlugin](<../../build/validation/qgc_native/upstream/src/FirmwarePlugin/Flight/FlightAutoPilotPlugin.h>)，
-按钮可见性在 [VehicleConfigView.qml](../../build/validation/qgc_native/upstream/src/Vehicle/VehicleSetup/VehicleConfigView.qml)。
+代码位置：`FlightAutoPilotPlugin`，
+按钮可见性在 `VehicleConfigView.qml`。
 
 ## 4. Analyze 视图
 
@@ -215,22 +217,9 @@
 > 重要：QGC 的引导动作是**按住确认**（`QGCDelayButton`，约 1 s），不是单击。
 > 自动化点击必须用 `-HoldMs 2000` 并按在顶部弹出的确认条上，单击只会弹出确认条。
 
-## 8. ONLINE SIL 复现步骤
+## 8. 历史 ONLINE SIL 环境
 
-```powershell
-# 1. 在线 SIL + FMT-SIM（Ground/HIL 场景，14653 → 14550）
-pwsh -File tests/simulation/run_sil.ps1 -OutDir build/validation/qgc/sil_online `
-     -FmtSimExe build/validation/sim/fmt_release/FMT_SIM/Binaries/Win64/FMT_SIM.exe `
-     -FmtHilPort 14653 -GroundPort 14550 -FmtStateTimeoutMs 1000
-
-# 2. 让 SIL 起飞（脚本占用 14550，起飞后退出，SIL 继续悬停）
-python build/validation/qgc_native/drive_fly.py
-
-# 3. 启动定制 QGC，自动连上 14550，Fly 视图显示 Flying/定点 + 降落/返航按钮
-pwsh tools/run_qgc_flight.ps1 -UdpPort 14550
-```
-
-界面点击辅助脚本：`tools/qgc_ui_click.ps1 -X <物理像素> -Y <物理像素> -Out <png>`（自动设置 DPI 感知）。
+当时的交付环境使用 FMT-SIM 端口 14653 和 QGC 地面链路端口 14550，相关启动和界面回归脚本已归档。现行板端验证见 [标准串口 HIL 桥接](../simulation/HIL_LINK.md#3-标准串口-hil-桥接)。
 
 ## 9. 本轮修复记录
 

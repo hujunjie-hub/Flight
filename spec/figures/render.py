@@ -34,36 +34,37 @@ def px(values):
 
 
 class Diagram:
-    def __init__(self, title, subtitle, height):
+    def __init__(self, title, subtitle, height, *, title_size=27, subtitle_size=16):
         self.image = Image.new("RGB", px((1080, height)), "white")
         self.draw = ImageDraw.Draw(self.image)
         self.draw.rectangle(px((0, 0, 1080, 98)), fill="#f3f7fb")
         self.draw.rectangle(px((0, 0, 7, 98)), fill=MAIN)
-        self.text(37, 33, title, 27, bold=True, anchor="lm")
-        self.text(37, 70, subtitle, 16, color=MUTED, anchor="lm")
+        self.text(37, 33, title, title_size, bold=True, anchor="lm")
+        self.text(37, 70, subtitle, subtitle_size, color=MUTED, anchor="lm")
 
     def text(self, x, y, value, size=18, color=INK, bold=False, anchor="mm"):
         self.draw.text(px((x, y)), value, font=font(size, bold), fill=color,
                        anchor=anchor)
 
-    def signal(self, x, y, symbol, subscript="", superscript="", color=MAIN):
-        base = font(18, True)
-        small = font(13, True)
+    def signal(self, x, y, symbol, subscript="", superscript="", color=MAIN, *, size=18):
+        suffix_size = round(size * .72)
+        base = font(size, True)
+        small = font(suffix_size, True)
         width = base.getlength(symbol) / SCALE
         suffix = max(small.getlength(subscript), small.getlength(superscript)) / SCALE
         left = x - (width + suffix) / 2
-        self.text(left, y, symbol, 18, color, True, "lm")
-        self.text(left + width, y + 5, subscript, 13, color, True, "lm")
-        self.text(left + width, y - 7, superscript, 13, color, True, "lm")
+        self.text(left, y, symbol, size, color, True, "lm")
+        self.text(left + width, y + 5, subscript, suffix_size, color, True, "lm")
+        self.text(left + width, y - 7, superscript, suffix_size, color, True, "lm")
 
-    def box(self, x, y, w, h, title, detail="", tone="main"):
+    def box(self, x, y, w, h, title, detail="", tone="main", *, title_size=20, detail_size=15):
         fill, border, color = COLORS[tone]
         self.draw.rounded_rectangle(px((x, y, x + w, y + h)), radius=11 * SCALE,
                                     fill=fill, outline=border, width=2 * SCALE)
         offset = 13 if detail else 0
-        self.text(x + w / 2, y + h / 2 - offset, title, 20, color, True)
+        self.text(x + w / 2, y + h / 2 - offset, title, title_size, color, True)
         if detail:
-            self.text(x + w / 2, y + h / 2 + 15, detail, 15, MUTED)
+            self.text(x + w / 2, y + h / 2 + 15, detail, detail_size, MUTED)
 
     def line(self, *points, color=MAIN, dash=False, end=True):
         if dash:
@@ -110,53 +111,64 @@ class Diagram:
         self.image.save(HERE / f"{name}.png", optimize=True)
 
 
-def control():
-    d = Diagram("四旋翼串级控制", "蓝色为前向命令，绿色为测量反馈，橙色虚线为许可或参考管理", 555)
-    boxes = [
-        (96, 137, "NMPC", "50 Hz · 平动预测", "main"),
-        (275, 145, "推力与姿态", "加速度 / 航向映射", "main"),
-        (478, 105, "姿态律", "比例 + 前馈", "main"),
-        (643, 103, "Rate 控制", "PID + ESO", "main"),
-        (817, 105, "X4 分配", "约束下求推力", "main"),
+def control_overview():
+    d = Diagram("四旋翼控制主链", "从 FMS 指令到电机输出 · 测量、推力与许可在对应节点接入", 323,
+                title_size=32, subtitle_size=21)
+    left = 22
+    gap = 18
+    stage_y, stage_height = 146, 84
+    y = stage_y + stage_height / 2
+    stages = [
+        (107, "FMS", "模式 · 包线", "policy"),
+        (106, "M5 制导", "轨迹预览", "main"),
+        (111, "NMPC", "50 Hz 计划", "main"),
+        (135, "推力与姿态", "接纳计划 / PD", "main"),
+        (150, "姿态快环", "SO(3) · PID/ESO", "main"),
+        (112, "X4 分配", "四路推力", "main"),
+        (108, "M7 守卫", "复核许可", "policy"),
+        (82, "ESC", "机体", "neutral"),
     ]
-    y = 250
-    for x, w, title, detail, tone in boxes:
-        d.box(x, y-36, w, 72, title, detail, tone)
-    d.sum(449, y, rotation=True)
-    d.sum(614, y)
-    d.text(62, 229, "参考 r", 16)
-    d.line((35, y), (96, y))
-    for start, stop, symbol, sub in [(233,275,"a","d"), (420,431,"R","d"),
-                                      (467,478,"e","R"), (583,596,"ω","sp"),
-                                      (632,643,"e","ω"), (746,817,"τ","req")]:
-        d.line((start, y), (stop, y))
-        label_y = 226 if symbol == "R" else (y-49 if stop-start < 32 else y-15)
-        d.signal((start+stop)/2, label_y, symbol, sub)
-    d.line((345, 214), (345, 172), (862, 172), (862, 214))
-    d.text(563, 154, "集体推力", 17, MAIN)
-    d.signal(626,154,"T","d")
-    d.line((414,214),(414,193),(530,193),(530,214))
-    d.text(474,181,"参考旋转差分",14,MAIN)
-    d.box(939, 311, 111, 65, "M7", "许可守卫", "policy")
-    d.line((922, y), (993, y), (993, 311))
-    d.signal(980,235,"f","alloc")
-    d.line((806, 344), (939, 344), color=POLICY, dash=True)
-    d.text(870, 327, "M4 Permit", 17, POLICY)
-    d.box(938, 409, 113, 67, "被控对象", "ESC / 机体", "neutral")
-    d.line((993, 376), (993, 409))
-    d.text(935, 392, "设备命令", 15, MAIN)
-    d.box(677, 409, 164, 67, "传感器 + M3", "导航状态估计", "feedback")
-    d.line((938, 443), (841, 443), color=FEEDBACK)
-    d.text(888, 428, "物理量", 15, FEEDBACK)
-    d.line((677, 443), (165, 443), (165, 286), color=FEEDBACK)
-    for x, symbol in [(449, "R"), (614, "ω")]:
-        d.line((x, 443), (x, 268), color=FEEDBACK)
-        d.dot(x, 443, FEEDBACK)
-        d.signal(x+22, 401, symbol, "est", color=FEEDBACK)
-    d.text(180, 471, "位置、速度和加速度", 17, FEEDBACK)
-    d.text(36, 512, "姿态节点取相对旋转的对数，角速度节点取设定减测量。当前默认 H723 处于输出抑制。", 16,
-           color=MUTED, anchor="lm")
+    signal_labels = [
+        ("指令", ""), ("预览", ""), ("计划", ""), ("R", "d"),
+        ("τ", "req"), ("f", "alloc"), ("", ""),
+    ]
+    centers = []
+    for i, (w, title, detail, tone) in enumerate(stages):
+        d.box(left, stage_y, w, stage_height, title, detail, tone, title_size=24, detail_size=18)
+        centers.append(left + w / 2)
+        if i < len(signal_labels):
+            d.line((left + w, y), (left + w + gap, y))
+            label, subscript = signal_labels[i]
+            midpoint = left + w + gap / 2
+            if subscript:
+                d.signal(midpoint, 123, label, subscript, size=22)
+            elif label:
+                d.text(midpoint, 124, label, 20, MAIN)
+        left += w + gap
+
+    bottom = stage_y + stage_height
+    fms, _, nmpc, mapping, attitude, allocator, guard, esc = centers
+    for x, label, color in [
+        (fms, "NMPC 可行性", POLICY),
+        (nmpc - 31, "M3 状态", FEEDBACK),
+        (mapping, "M5 航向", MAIN),
+        (attitude, "M3 姿态 / 角速", FEEDBACK),
+        (guard, "M4 许可", POLICY),
+    ]:
+        d.line((x, bottom+21), (x, bottom), color=color, dash=color == POLICY)
+        d.text(x, bottom+34, label, 19, color)
+    d.line((nmpc+38, bottom), (nmpc+38, bottom+21), color=POLICY, dash=True)
+    d.text(nmpc+42, bottom+34, "可行性", 19, POLICY)
+    d.line((allocator, 283), (allocator, bottom))
+    d.signal(allocator+24, 256, "T", "d", size=22)
+    d.text(allocator, 301, "轨迹推力 / 定高补偿", 20, MAIN)
+    d.line((esc, bottom), (esc, bottom+21), color=FEEDBACK)
+    d.text(esc-7, bottom+34, "传感器 → M3", 18, FEEDBACK)
     d.save("control-cascade")
+
+
+def control():
+    control_overview()
 
     d = Diagram("角速度轴的单拍控制律", "以第 k 拍为例 · 延时块输出上一拍保存的分配力矩", 580)
     d.sum(138, 207)

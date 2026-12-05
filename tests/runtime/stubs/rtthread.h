@@ -68,6 +68,7 @@ rt_base_t rt_enter_critical(void);
 void rt_exit_critical(void);
 rt_base_t rt_hw_interrupt_disable(void);
 void rt_hw_interrupt_enable(rt_base_t level);
+void rt_hw_cpu_reset(void);
 rt_tick_t rt_tick_from_millisecond(rt_int32_t ms);
 rt_tick_t rt_tick_get(void);
 rt_err_t rt_thread_delay_until(rt_tick_t *tick, rt_tick_t inc_tick);

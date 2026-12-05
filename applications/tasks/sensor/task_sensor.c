@@ -266,7 +266,7 @@ Status task_sensor_prepare(const sensor_imu_config_t *imu,
     }
     for (unsigned i = 0; i < 4; ++i) {
         const uint32_t source_id = i + 1u;
-        if (si_register(&integrity, source_id, i == 0u) != SI_OK) {
+        if (si_register(&integrity, source_id) != SI_OK) {
             return STATUS_BUFFER_FULL;
         }
         /* GNSS (instance 4) is the only horizontal aiding source: soft
@@ -465,6 +465,10 @@ static void process_imu_batch(uint64_t *now)
 #endif
         runtime_data.nav = fast_bundle.nav;
         runtime_data.nav_cap = fast_nav_cap;
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+        if (estimator_get_origin(&runtime_data.gcs_origin) != STATUS_OK)
+          memset(&runtime_data.gcs_origin, 0, sizeof(runtime_data.gcs_origin));
+#endif
         if(runtime_data.bundle_ready && fast_bundle_revision != runtime_data.bundle_revision) {
           /* An early M4 renewal only changes the permit. M5 publication
            * advances both revisions and replaces the entire plan. */

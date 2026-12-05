@@ -102,7 +102,9 @@ uint8_t guidance_landing_speed_ok(const GuidanceInput *in, const GuidanceQuintic
                                   float t0, float t1)
 {
     const float home_down = in->directive->payload.home.position_ned_m[2];
-    if (!guidance_has_landing_plane(in))
+    const uint8_t vertical_landing = in->directive->operation_code == PRODUCT_OP_LAND &&
+        in->directive->guidance_mode_code == PRODUCT_GUIDANCE_MODE_ALT_HOLD && guidance_home_ok(in);
+    if (!guidance_has_landing_plane(in) && !vertical_landing)
         return 1u;
     /* Match the native FMT-SIM acceptance window: the last 0.50 m is limited
      * to 0.40 m/s, then the final 0.20 m is limited to 0.12 m/s. */

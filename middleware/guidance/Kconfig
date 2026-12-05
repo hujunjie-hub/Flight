@@ -14,6 +14,14 @@ config FLIGHT_M5_ADVANCED_PLANNER
     depends on GUIDANCE_ENABLE
     help
         Build the local map, kinodynamic A*, time scaling, minimum-jerk
-        smoothing and independent trajectory validation. Avoidance missions
-        require a fresh obstacle feed. This option does not supply an onboard
-        sensor or change the actuator output policy.
+        smoothing and independent trajectory validation. Autonomous missions,
+        in-flight position hold and return transit use avoidance automatically
+        and require a fresh obstacle feed. Select the observation source below.
+
+config FLIGHT_M5_ONBOARD_OBSERVATIONS
+    bool "Use onboard M5 obstacle observations"
+    default n
+    depends on FLIGHT_M5_ADVANCED_PLANNER
+    help
+        Select the onboard source mode. The board-specific producer submits
+        normalized observations through the runtime M5 mailbox.

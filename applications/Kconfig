@@ -42,6 +42,15 @@ config FLIGHT_SIM_LINK_DEVICE
       through a debug probe. Route RT_CONSOLE_DEVICE_NAME to a different
       device so the console and FinSH do not open the binary port.
 
+config FLIGHT_GCS_SIGNING
+    bool "Verify MAVLink 2 signatures on the native ground link"
+    default n
+    depends on FLIGHT_RUNTIME_ENABLE && FLIGHT_NOR_LOG_ENABLE && !FLIGHT_SIM_LINK
+    help
+      The native radio accepts a configured peer only after signature,
+      freshness and durable replay checks. The trusted provisioner must
+      supply a key, clock and replay storage before the feature is usable.
+
 config FLIGHT_SIM_LINK_BAUD
     int "HIL UART baud rate"
     default 921600

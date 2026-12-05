@@ -59,9 +59,6 @@ int attitude_so3_log(const float r[9], float previous_axis[3], float out[3]);
 void attitude_relative(const float a[9], const float b[9], float out[9]);
 int attitude_from_thrust(const float a[3], float yaw, float old_b2[3], float r[9],
                        float *thrust);
-Status control_allocate(const float inv[4][4], const float eff[4][4],
-                   const float wrench[4], const float lo[4], const float hi[4],
-                   ControlAllocation *out);
 Status control_allocate_limited(const float inv[4][4], const float eff[4][4],
                            const float wrench[4], const float lo[4],
                            const float hi[4], float min_thrust,

@@ -295,14 +295,20 @@ static uint16_t hash_slot(const M5AstarWorkspace *w, uint32_t key, uint8_t *foun
   return M5_ASTAR_EMPTY_NODE;
 }
 
-static float heuristic(const M5AstarRequest *r, const float p[3], float yaw)
+static float heuristic(const M5AstarRequest *r, const float p[3], float yaw,
+                       uint8_t static_rolling)
 {
   float dx = p[0] - r->goal_position_ned_m[0];
   float dy = p[1] - r->goal_position_ned_m[1];
   float dz = p[2] - r->goal_position_ned_m[2];
   float distance = sqrtf(dx*dx + dy*dy + dz*dz);
+  /* Rolling search uses retimed geometry. Favor spatial progress over
+   * exploring short-duration variants of the same local maneuver. */
+  const float search_speed = static_rolling
+      ? fminf(0.5f, r->safety_envelope->max_linear_speed_mps)
+      : r->safety_envelope->max_linear_speed_mps;
   float distance_time = fmaxf(0.0f, distance - r->acceptance_radius_m) /
-                        r->safety_envelope->max_linear_speed_mps;
+                        search_speed;
   float yaw_error = fabsf(remainderf(r->goal_yaw_rad - yaw, M5_ASTAR_TWO_PI));
   float yaw_time = fmaxf(0.0f, yaw_error - r->yaw_tolerance_rad) /
                    r->safety_envelope->max_yaw_rate_radps;
@@ -391,6 +397,7 @@ static uint8_t primitive_end_velocity(const M5KinodynamicPrimitive *primitive,
 
 static uint8_t make_edge(const M5AstarRequest *r, const M5AstarNode *node,
                          uint16_t node_id, const M5KinodynamicPrimitive *primitive,
+                         uint8_t static_rolling,
                          GuidanceQuintic q[4], uint32_t *end_key,
                          float end_position[3], float end_velocity[3],
                          float *end_yaw, uint8_t *end_time_bin)
@@ -438,6 +445,15 @@ static uint8_t make_edge(const M5AstarRequest *r, const M5AstarNode *node,
     }
   }
   memcpy(end_velocity, velocity_lattice, sizeof(float) * 3u);
+  const uint8_t static_translation = static_rolling &&
+      (primitive->kind == M5_PRIMITIVE_TRANSLATE || primitive->kind == M5_PRIMITIVE_VERTICAL);
+  float max_axis_speed = 0.0f;
+  if (static_translation) {
+    for (axis = 0u; axis < 3u; ++axis)
+      max_axis_speed = fmaxf(max_axis_speed, fabsf(velocity_lattice[axis]));
+    end_velocity_bin = 0u;
+    memset(end_velocity, 0, sizeof(float) * 3u);
+  }
   if (r->rolling_preview) {
     const ProductSafetyEnvelopePayload *envelope = &r->safety_envelope->vehicle_extension;
     for (axis = 0u; axis < 3u; ++axis) {
@@ -460,13 +476,20 @@ static uint8_t make_edge(const M5AstarRequest *r, const M5AstarNode *node,
     float average_velocity = 0.5f * (v0[axis] + end_velocity[axis]);
     if (primitive->kind == M5_PRIMITIVE_WAIT) average_velocity = 0.0f;
     end_position[axis] = p0[axis] + average_velocity * duration;
+    /* A static detour is retimed to rest at each knot. Traverse one grid
+     * cell in the primitive's direction without a lattice acceleration step. */
+    if (static_translation)
+      end_position[axis] = p0[axis] + M5_MAP_CELL_SIZE_M * velocity_lattice[axis] / max_axis_speed;
   }
   if (!nearest_voxel(r->map, end_position, &end_voxel)) return 0u;
   m5_local_map_voxel_center(r->map, end_voxel, end_position);
 
-  for (axis = 0u; axis < 3u; ++axis)
-    guidance_quintic_boundary(p0[axis], v0[axis], a0[axis], end_position[axis],
-                              end_velocity[axis], 0.0f, duration, &q[axis]);
+  for (axis = 0u; axis < 3u; ++axis) {
+    const float start_velocity = static_rolling && node_id != 0u ? 0.0f : v0[axis];
+    const float end_speed = static_rolling ? 0.0f : end_velocity[axis];
+    guidance_quintic_boundary(p0[axis], start_velocity, a0[axis], end_position[axis],
+                              end_speed, 0.0f, duration, &q[axis]);
+  }
   {
     float yaw_unwrapped = yaw0 + remainderf(*end_yaw - yaw0, M5_ASTAR_TWO_PI);
     guidance_quintic_boundary(yaw0, yaw_rate0, 0.0f, yaw_unwrapped, 0.0f, 0.0f,
@@ -647,8 +670,8 @@ static M5PlannerResult validate_request(const M5AstarRequest *r)
   if (r->guidance_config->profile_hash != PRODUCT_PROFILE_ID ||
       r->guidance_config->config_version == 0u ||
       r->guidance_config->parameter_hash == 0u ||
-      (r->guidance_config->payload.obstacle_source_mode != 1u &&
-       r->guidance_config->payload.obstacle_source_mode != 2u) ||
+      (r->guidance_config->payload.obstacle_source_mode < PRODUCT_OBSTACLE_SOURCE_STATIC_MAP ||
+       r->guidance_config->payload.obstacle_source_mode > PRODUCT_OBSTACLE_SOURCE_ONBOARD) ||
       r->guidance_config->payload.max_dynamic_prediction_us <
           M5_MAP_REQUIRED_DYNAMIC_PREDICTION_US ||
       r->map->max_dynamic_prediction_us < M5_MAP_REQUIRED_DYNAMIC_PREDICTION_US ||
@@ -706,7 +729,8 @@ static M5PlannerResult validate_request(const M5AstarRequest *r)
 
 static uint8_t add_or_update_node(const M5AstarRequest *r, M5AstarWorkspace *w,
                                   uint32_t key, float g, uint16_t parent,
-                                  uint8_t primitive_id, uint16_t *result_id)
+                                  uint8_t primitive_id, uint8_t static_rolling,
+                                  uint16_t *result_id)
 {
   uint8_t found;
   uint16_t slot = hash_slot(w, key, &found);
@@ -718,7 +742,7 @@ static uint8_t add_or_update_node(const M5AstarRequest *r, M5AstarWorkspace *w,
     return 0u;
   m5_local_map_voxel_center(r->map, voxel, p);
   yaw = yaw_bin_angle(yaw_bin);
-  h = heuristic(r, p, yaw);
+  h = heuristic(r, p, yaw, static_rolling);
   if (!isfinite(h) || !isfinite(g)) return 0u;
   if (found) {
     uint16_t id = w->hash_slots[slot];
@@ -819,6 +843,7 @@ M5PlannerResult m5_kinodynamic_astar_plan(const M5AstarRequest *r,
   float root_h;
   uint64_t last_now;
   uint8_t horizon_exhausted = 0u;
+  uint8_t static_rolling;
   const M5KinodynamicPrimitive *primitives;
   if (path != NULL) memset(path, 0, sizeof(*path));
   if (stats != NULL) {
@@ -831,6 +856,7 @@ M5PlannerResult m5_kinodynamic_astar_plan(const M5AstarRequest *r,
     stats->result = result;
     return result;
   }
+  static_rolling = r->rolling_preview && !m5_local_map_has_tracks(r->map);
   last_now = r->monotonic_now(r->clock_context);
   if (last_now < r->evaluation_time_us) {
     stats->result = M5_PLANNER_INPUT_STALE;
@@ -857,7 +883,7 @@ M5PlannerResult m5_kinodynamic_astar_plan(const M5AstarRequest *r,
     stats->result = M5_PLANNER_INVALID_INPUT;
     return M5_PLANNER_INVALID_INPUT;
   }
-  root_h = heuristic(r, r->start_position_ned_m, r->start_yaw_rad);
+  root_h = heuristic(r, r->start_position_ned_m, r->start_yaw_rad, static_rolling);
   w->node_count = 1u;
   w->nodes[0].key = root_key;
   w->nodes[0].g = 0.0f;
@@ -919,8 +945,18 @@ M5PlannerResult m5_kinodynamic_astar_plan(const M5AstarRequest *r,
       result = reconstruct_path(r, w, current_id, path);
       break;
     }
+    const float yaw_error = fabsf(remainderf(r->goal_yaw_rad - current_yaw, M5_ASTAR_TWO_PI));
     for (primitive_id = 0u; primitive_id < primitive_count &&
          primitive_id < M5_ASTAR_MAX_EDGE_CHECKS_PER_NODE; ++primitive_id) {
+      const M5KinodynamicPrimitive *primitive = &primitives[primitive_id];
+      if (static_rolling &&
+          (primitive->kind == M5_PRIMITIVE_WAIT ||
+           (primitive->kind == M5_PRIMITIVE_YAW && yaw_error <= r->yaw_tolerance_rad)))
+        continue;
+      if (static_rolling &&
+          (primitive->kind == M5_PRIMITIVE_TRANSLATE || primitive->kind == M5_PRIMITIVE_VERTICAL) &&
+          (primitive->speed_id != 0u || primitive->duration_id != 1u))
+        continue;
       GuidanceQuintic q[4];
       if (!check_deadline(r, &last_now)) {
         result = (last_now >= r->planning_deadline_monotonic_us) ?
@@ -941,12 +977,18 @@ M5PlannerResult m5_kinodynamic_astar_plan(const M5AstarRequest *r,
         if (stats->rejected_edges != UINT16_MAX) stats->rejected_edges++;
         continue;
       }
-      if (!make_edge(r, &current, current_id, &primitives[primitive_id],
+      if (!make_edge(r, &current, current_id, primitive, static_rolling,
                      q, &next_key, next_position, next_velocity,
                      &next_yaw, &next_time_bin)) {
         if (stats->rejected_edges != UINT16_MAX) stats->rejected_edges++;
         continue;
       }
+      /* Repeating a lattice state cannot change clearance in a static map. */
+      if (static_rolling && (next_key >> 5u) == (current.key >> 5u) &&
+          (current_id != 0u ||
+           (next_position[0] == current_p[0] && next_position[1] == current_p[1] &&
+            next_position[2] == current_p[2])))
+        continue;
       duration = (float)primitives[primitive_id].duration_us * 1e-6f;
       if (!edge_map_clear(r, q, current.g, duration)) {
         if (stats->rejected_edges != UINT16_MAX) stats->rejected_edges++;
@@ -957,11 +999,11 @@ M5PlannerResult m5_kinodynamic_astar_plan(const M5AstarRequest *r,
         if (stats->rejected_edges != UINT16_MAX) stats->rejected_edges++;
         continue;
       }
-      next_h = heuristic(r, next_position, next_yaw);
+      next_h = heuristic(r, next_position, next_yaw, static_rolling);
       next_g = current.g + duration;
       if (!isfinite(next_h) || !isfinite(next_g) ||
           !add_or_update_node(r, w, next_key, next_g, current_id,
-                              primitive_id, &next_id)) {
+                              primitive_id, static_rolling, &next_id)) {
         result = M5_PLANNER_CAPACITY_EXCEEDED;
         goto search_done;
       }

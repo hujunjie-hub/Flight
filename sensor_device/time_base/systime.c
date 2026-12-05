@@ -266,30 +266,6 @@ static Status impl_time_service_stop(void)
   return STATUS_OK;
 }
 
-static Status impl_time_service_reset_epoch(uint32_t new_time_epoch)
-{
-  if (!time_initialized || new_time_epoch == 0u) {
-    return STATUS_NOT_READY;
-  }
-  time.config.time_epoch = new_time_epoch;
-  time.segment_count = 0u;
-  time.segment_first = 0u;
-  time.discipline_epoch++;
-  time.discipline_state = LOCAL_TIMEBASE_NOMINAL;
-  time.local_valid = 1u;
-  time.utc_have_mapping = 0u;
-  time.utc_valid = 0u;
-  time.utc_mapping_epoch++;
-  time.pps_have_last = 0u;
-  time.pps_good_intervals = 0u;
-  time.pps_window_count = 0u;
-  time.pps_ever_locked = 0u;
-  time.last_mono_us = 0u;
-  time.last_reanchor_mono_us = 0u;
-  time.last_slew_mono_us = 0u;
-  return STATUS_OK;
-}
-
 static Status impl_clock_read(ClockInstant *out)
 {
   uint64_t mono = 0u;
@@ -871,14 +847,6 @@ Status systime_stop(void)
   Status result;
   if (access_lock) access_lock(access_context);
   result = impl_time_service_stop();
-  if (access_unlock) access_unlock(access_context);
-  return result;
-}
-Status systime_reset_epoch(uint32_t new_time_epoch)
-{
-  Status result;
-  if (access_lock) access_lock(access_context);
-  result = impl_time_service_reset_epoch(new_time_epoch);
   if (access_unlock) access_unlock(access_context);
   return result;
 }

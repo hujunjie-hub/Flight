@@ -20,6 +20,41 @@ ADIS16505、UM982、BMP585 和 BMM350 经 M2 进入 KF-GINS 导航。FMS 管理�
 
 需要验证避障任务时，构建前设置 `FLIGHT_M5_ADVANCED_PLANNER=1`，也可在 Kconfig 中开启同名选项。该功能默认关闭，开启后需要实时障碍观测。[M5 可选规划链](spec/04_飞控核心模块与控制系统设计.md#23-可选避障规划)
 
+## 软件候选包
+
+在 Linux 或 WSL 的干净提交中准备 GNU Arm、MinGW-w64 C++、SCons 和 pymavlink 2.4.49。
+软件候选打包会从 Git 导出源码，锁定依赖，从两个独立目录构建并比对烧录镜像，
+通过 Host、ABI 和线协议生成检查后生成固件、源码、校验值、测试日志和组件清单。
+
+```sh
+uv run --no-project --with scons==4.11.1 --with pymavlink==2.4.49 \
+  python tools/build_software_candidate.py --gcc-version 14.2.1 --scons-version 4.11.1 \
+  --output work/flight-software-candidate.zip
+```
+
+版本参数须匹配已选定的构建工具。已有依赖缓存可用 `--dependency-cache` 指定，
+构建前仍会按提交中的包锁检查。候选包记录 `BENCH_INHIBIT` 并附分发通知和链接器输入。
+用 `--profile gcs-signing` 构建包含出厂签名接口的候选镜像。`--toolchain-notices` 可指定带工具链版权材料的目录。[出厂签名配置](doc/release/GCS_PROVISIONING.md)
+
+## M5 避障软件联调
+
+`bash tests/control/run_host_tests.sh` 使用模拟导航和障碍观测，经过 Runtime 邮箱、Mission 任务、
+M4 的任务授权和参考许可、M5 规划、M6 NMPC 和 M7 的软件执行回执，并验证观测过期后停用旧参考。
+H723 上的避障由 `FLIGHT_M5_ADVANCED_PLANNER` 控制。
+`FLIGHT_M5_ONBOARD_OBSERVATIONS` 是可选的 Kconfig 来源选择，依赖高级规划选项。
+启用高级规划后，普通自主航线、飞行中的定点辅助和返航航段自动检查障碍物。飞控优先跟踪通过检查的原轨迹，必要时尝试绕行。
+观测缺失或过期、且无法证明轨迹安全时，飞控撤销移动参考，由 M4 处理后续安全动作。姿态、角速度控制保持飞手直接操纵。
+签名软件候选使用 `--profile gcs-signing-m5` 选择板载观测源。地面站上传可勾选「要求固件支持避障」。[地面站任务协议](doc/gcs/QGC_CUSTOM_BUILD.md#原生签名数传)
+
+受信任的进程内任务适配器通过 `runtime_submit_mission` 原子提交任务及其提交请求，
+通过 `runtime_get_mission_status` 获取任务版本，再通过 `runtime_submit_operation_request` 提交任务启动。
+板载障碍源通过 `runtime_submit_obstacle_observations` 提交本地 NED 观测，每批最多八条。
+观测要用 FCU 单调时钟并匹配当前导航原点和状态版本。邮箱满时返回 `STATUS_BUFFER_FULL`，
+生产者可按采样周期重试仍有效的观测。接口声明见 [Runtime](applications/runtime/runtime.h)。
+
+PMU 与接地驱动分别用 `runtime_submit_fms_safety_observation` 提交带原生时间戳的安全观测。
+两类输入独立过期，进入 M4 前校验来源、时间和取值。原生硬件生产者及其物理验收属于硬件放行。
+
 ## 开发入口
 
 | 位置 | 内容 |

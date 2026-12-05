@@ -39,6 +39,8 @@ env = Environment(tools = ['mingw'],
     CXX = rtconfig.CXX, CXXFLAGS = rtconfig.CXXFLAGS,
     LINK = rtconfig.LINK, LINKFLAGS = rtconfig.LFLAGS)
 env.PrependENVPath('PATH', rtconfig.EXEC_PATH)
+if 'SOURCE_DATE_EPOCH' in os.environ:
+    env['ENV']['SOURCE_DATE_EPOCH'] = os.environ['SOURCE_DATE_EPOCH']
 
 # Bench acceptance image opt-ins. Each env var is independent and only the
 # explicit FLIGHT_BENCH_* variable defines its macro; a plain product build

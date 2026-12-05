@@ -92,16 +92,24 @@ static uint8_t guidance_context_same(const GuidanceRefContext *a, const Guidance
 #ifndef FLIGHT_M5_HOST_PLANNER
 static
 #endif
-void guidance_new_reference(GuidanceState *m5)
+void guidance_rebind_reference(GuidanceState *m5)
 {
   m5->id_next = (m5->id_next == 0u) ? 1u : m5->id_next;
   m5->epoch_next = (m5->epoch_next == 0u) ? 1u : m5->epoch_next;
   m5->ref_id = m5->id_next++;
   m5->ref_epoch = m5->epoch_next++;
   m5->active = 0u;
+}
+
+static void guidance_new_reference(GuidanceState *m5)
+{
+  guidance_rebind_reference(m5);
   m5->plan_valid = 0u;
+#ifdef FLIGHT_M5_HOST_PLANNER
+  m5->avoidance_leg_active = 0u;
+#endif
   m5->landing_stage = 0u;
-  m5->hold_valid = 0u;
+  m5->landing_hold = 0u;
   m5->pilot_valid = 0u;
 }
 
@@ -189,7 +197,7 @@ Status guidance_init(const ProductGuidanceConfig *config)
       !guidance_finite(p->uncertainty_inflation_factor) || p->uncertainty_inflation_factor < 0 ||
       p->planning_deadline_us == 0 || p->primitive_table_version != 1u) return STATUS_INVALID_ARGUMENT;
 #ifdef FLIGHT_M5_HOST_PLANNER
-  if (p->obstacle_source_mode > 2u) return STATUS_UNSUPPORTED;
+  if (p->obstacle_source_mode > PRODUCT_OBSTACLE_SOURCE_ONBOARD) return STATUS_UNSUPPORTED;
   if (p->obstacle_source_mode != 0u && (p->max_dynamic_prediction_us < 1000000u ||
       p->uncertainty_inflation_factor <= 0.0f)) return STATUS_INVALID_ARGUMENT;
   m5_advanced_reset();

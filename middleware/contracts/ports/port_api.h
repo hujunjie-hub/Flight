@@ -124,23 +124,6 @@ Status control_model_get_constraints(const SafetyEnvelope *envelope,
                                      ControlModelBounds *output);
 Status control_model_check_domain(const OperatingPoint *op);
 
-/* ------------------------------------------------------------------------- */
-/* PlantSimulationPort - Host/SIL/HIL targets only                           */
-/*                                                                           */
-/* These symbols exist only in Host/SIL/HIL builds.  The H723 firmware image */
-/* must not link PlantsimulationModel, SensorSimulationPort or PlantTruth.   */
-/* ------------------------------------------------------------------------- */
-
-Status plant_sim_init(const PlantSimConfig *config);
-Status plant_sim_reset(const PlantInitialCondition *initial);
-Status plant_sim_step(const ActuatorDemand *applied_demand,
-                      const EnvironmentInput *environment,
-                      float fixed_dt_s,
-                      PlantTruth *truth);
-Status sensor_sim_sample(const PlantTruth *truth,
-                         uint64_t sample_time_us,
-                         SimulatedMeasurementBatch *output);
-
 EXTERN_C_END
 
 #endif /* PORT_API_H */

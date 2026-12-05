@@ -5,6 +5,11 @@
 #include "sample_normalization/sensor_sample.h"
 #include <rtthread.h>
 
+#if defined(BSP_USING_FLIGHT_DRIVERS) && !defined(FLIGHT_HOST_SIL) && \
+    !defined(FLIGHT_BENCH_CLOSED_LOOP) && !defined(FLIGHT_SIM_LINK)
+#define FLIGHT_NATIVE_RC_INPUT 1
+#endif
+
 typedef enum {
     RUNTIME_OWNER_SENSOR,
     RUNTIME_OWNER_MISSION,
@@ -65,13 +70,25 @@ typedef struct {
   RuntimeSensorMetrics metrics;
   ControlPlan control_plan;
   GroundStopCertificate ground_stop_certificate;
+  ProductFmsInputExtension fms_energy;
+  ProductFmsInputExtension fms_contact;
   uint32_t bundle_revision;
   uint32_t plan_revision;
   ActuatorDemand demand;
   OperatorInput operator_input;
+#ifdef FLIGHT_NATIVE_RC_INPUT
+  CommunicationLinkStatus rc_link;
+#endif
   MissionUploadCandidate mission;
   FmsStateSnapshot fms;
   PreArmCheckResult prearm;
+#if defined(FLIGHT_M5_HOST_PLANNER) || defined(FLIGHT_GCS_SIGNING_ENABLED)
+  MissionStatus mission_status;
+#endif
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+  CommandAck gcs_ack;
+  NavigationOriginSnapshot gcs_origin;
+#endif
 #ifdef FLIGHT_M5_HOST_PLANNER
   ProductObstacleObservation obstacle_observations[PRODUCT_MAX_GUIDANCE_OBSERVATIONS_PER_UPDATE];
   uint16_t obstacle_count;
@@ -81,6 +98,10 @@ typedef struct {
 
 extern RuntimeData runtime_data;
 extern RuntimeStats runtime_stats;
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+bool runtime_gcs_provision_load(void);
+void runtime_gcs_persistence_step(void);
+#endif
 
 int runtime_data_init(uint64_t start_us);
 Status runtime_data_deinit(void);
@@ -89,6 +110,10 @@ void runtime_data_unlock(void);
 /* Claim under the runtime-data mutex; release after FMS returns. */
 const MissionUploadCandidate *runtime_data_claim_mission(void);
 Status runtime_data_release_mission(void);
+#ifdef FLIGHT_NATIVE_RC_INPUT
+void runtime_data_publish_native_rc(const OperatorInput *input,
+                                    const CommunicationLinkStatus *link);
+#endif
 void runtime_data_mark_heartbeat(RuntimeOwner owner, uint64_t now);
 uint64_t runtime_data_get_heartbeat(RuntimeOwner owner);
 void runtime_data_record_event(unsigned source, unsigned ns, unsigned reason,
@@ -106,6 +131,8 @@ bool runtime_data_take_critical_event(RuntimeEvent *event);
 bool runtime_nor_writes_allowed(void);
 #endif
 int runtime_data_header_is_current(const ContractHeader *header, uint64_t now);
+/* Caller holds the runtime data mutex. */
+bool runtime_data_fms_safety_observation(ProductFmsInputExtension *out, uint64_t now);
 unsigned runtime_data_take_requests(OperationRequest *out);
 bool runtime_data_take_measurement(SensorMeasurement *out, uint64_t *admitted_at_us);
 void runtime_data_controller_input(const ControlBundle *bundle,

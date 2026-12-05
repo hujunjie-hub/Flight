@@ -11,7 +11,6 @@ vendored upstream copy.
 
 import hashlib
 import json
-import os
 import sys
 
 from pathlib import Path
@@ -53,7 +52,7 @@ IMPORTED = [
     ("src/common/types.h", "upstream/src/common/types.h"),
 ]
 
-# Values recorded in spec/validation/upstream_sources.json (the spec baseline).
+# SHA-256 values recorded for the original upstream CRLF files.
 RECORDED = {
     "src/kf-gins/gi_engine.cpp": "efbbf8a66a189b6aae3e4fb063cc9c6af6dac66d9ff38f14ab61c690e864ba2d",
     "src/kf-gins/gi_engine.h": "5579f2aecc6527bd2267b5b97217b11dd50bb281cd748208bd2bdca13dd0c750",
@@ -68,19 +67,16 @@ RECORDED = {
 }
 
 
-def sha256(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 16), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def upstream_source_sha256(path):
+    # Recover the upstream archive's CRLF bytes from either Git checkout format.
+    data = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    return hashlib.sha256(data).hexdigest()
 
 
 def build_upstream_lock():
     files = []
     for upstream_path, local_path in IMPORTED:
-        local = os.path.join(PKG, local_path.replace("/", os.sep))
-        actual = sha256(local)
+        actual = upstream_source_sha256(PKG / local_path)
         recorded = RECORDED[upstream_path]
         files.append({
             "upstream_path": upstream_path,
@@ -95,7 +91,9 @@ def build_upstream_lock():
         "generated_at": "2026-11-04",
         "baseline": "V1.9.1-GLOBAL-AUDIT-R3",
         "import_status": "IMPORTED_CONTROLLED_TRIM",
-        "import_note": "Pristine files are byte-identical to the locked commit. The 22-state firmware "
+        "source_hash_eol": "CRLF",
+        "import_note": "The reference files match the locked commit after restoring its CRLF line endings. "
+                       "The 22-state firmware "
                        "adaptation lives in middleware/model/ins/kf_gins/trimmed_core and must not be described as upstream.",
         **PROVENANCE,
         "files": files,

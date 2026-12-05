@@ -23,7 +23,7 @@ enum {
 };
 
 typedef void (*TelemetryReceive)(uint8_t id, const uint8_t *payload,
-                                 uint8_t system, uint8_t component);
+                                 uint8_t system, uint8_t component, uint32_t verified_session);
 
 void telemetry_link_poll_receive(TelemetryReceive receive);
 uint32_t telemetry_link_poll_rc(void);

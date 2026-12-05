@@ -8,8 +8,8 @@ int main(void)
     const si_config_t config = {3, 10, 20, 2000000, 200000, 2000000};
     si_manager_t manager;
     assert(si_init(&manager, &config) == SI_OK);
-    assert(si_register(&manager, 2, false) == SI_OK);
-    assert(si_register(&manager, 4, false) == SI_OK);
+    assert(si_register(&manager, 2) == SI_OK);
+    assert(si_register(&manager, 4) == SI_OK);
     assert(si_set_source_timeout(&manager, 4, 250000) == SI_OK);
 
     assert(si_report(&manager, 2, SI_EVIDENCE_SAMPLE_ACCEPTED, 1000000) == SI_OK);
@@ -28,7 +28,7 @@ int main(void)
     assert(si_state(&manager, 4) == SI_SOURCE_ISOLATED);
 
     assert(si_init(&manager, &config) == SI_OK);
-    assert(si_register(&manager, 4, false) == SI_OK);
+    assert(si_register(&manager, 4) == SI_OK);
     assert(si_set_source_timeout(&manager, 4, 250000) == SI_OK);
     assert(si_set_soft_isolation_allowed(&manager, 4, false) == SI_OK);
     assert(si_report(&manager, 4, SI_EVIDENCE_SAMPLE_ACCEPTED, 1000000) == SI_OK);

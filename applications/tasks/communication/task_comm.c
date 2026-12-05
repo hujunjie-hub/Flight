@@ -151,6 +151,8 @@ static void task_communication_entry(void *parameter)
     if (led.device && rt_device_open(led.device, RT_DEVICE_OFLAG_WRONLY) != RT_EOK)
         led.device = RT_NULL;
 #endif
+    comm_rc_reset();
+    comm_gcs_reset();
     while (runtime_running()) {
 #ifdef FLIGHT_M3_COST_PROBE
         const rt_tick_t start = rt_tick_get();

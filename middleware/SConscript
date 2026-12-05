@@ -21,6 +21,7 @@ modules = [
      ['calibration_journal.c']),
     ('SimulationLink', 'FLIGHT_SIM_LINK', 'communication/sim', ['hil_link.c']),
     ('MavlinkProtocol', 'FLIGHT_RUNTIME_ENABLE', 'protocol/mavlink', ['mavlink_frame.c', 'mavlink_action.c', 'mavlink_rtcm.c']),
+    ('MavlinkSigning', 'FLIGHT_GCS_SIGNING', 'protocol/mavlink', ['mavlink_signing.c', 'gcs_provision.c']),
     ('MavlinkHilProtocol', 'FLIGHT_SIM_LINK', 'protocol/mavlink', ['mavlink_hil.c']),
     ('GnssProtocols', 'SENSOR_PROCESSING_ENABLE', 'protocol', ['unicore_ascii/unicore_ascii.c']),
     ('SensorProcessing', 'SENSOR_PROCESSING_ENABLE', 'sensor',

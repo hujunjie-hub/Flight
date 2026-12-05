@@ -31,15 +31,22 @@ static void task_flash_entry(void *parameter)
     EventJournal journal;
     ClockInstant clock;
     (void)parameter;
-    if (!runtime_nor_writes_allowed() || clock_read(&clock) != STATUS_OK)
+    if (clock_read(&clock) != STATUS_OK)
         return;
     const RuntimeEvent boot_event = {
         .boot_id = clock.boot_id, .time_us = clock.monotonic_us,
         .time_epoch = clock.time_epoch, .source_id = SOURCE_PLATFORM, .severity = 1u
     };
     bool pending_boot = true;
-    while (runtime_nor_writes_allowed())
+    while (runtime_running())
     {
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+        runtime_gcs_persistence_step();
+#endif
+        if (!runtime_nor_writes_allowed()) {
+            runtime_delay_while_running(TASK_FLASH_PERIOD_MS);
+            continue;
+        }
 #if !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
         runtime_calibration_storage_step();
 #endif
@@ -58,6 +65,9 @@ static void task_flash_entry(void *parameter)
         runtime_stats.nor_recording = ready;
         while (ready && runtime_nor_writes_allowed())
         {
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+            runtime_gcs_persistence_step();
+#endif
 #if !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
             runtime_calibration_storage_step();
 #endif

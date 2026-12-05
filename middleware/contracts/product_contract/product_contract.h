@@ -567,6 +567,11 @@ typedef struct {
 #define PRODUCT_AIDING_BARO          (1u << 2)
 #define PRODUCT_AIDING_MAG           (1u << 3)
 
+#define PRODUCT_OBSTACLE_SOURCE_NONE       0u
+#define PRODUCT_OBSTACLE_SOURCE_STATIC_MAP 1u
+#define PRODUCT_OBSTACLE_SOURCE_SIMULATION 2u
+#define PRODUCT_OBSTACLE_SOURCE_ONBOARD    3u
+
 typedef struct {
   float max_velocity_ned_mps[3];
   float max_acceleration_ned_mps2[3];
@@ -574,7 +579,7 @@ typedef struct {
   float vehicle_radius_m;
   float clearance_margin_m;
   float uncertainty_inflation_factor;
-  uint32_t obstacle_source_mode; /* 0 NONE,1 STATIC_MAP,2 SIMULATION; ONBOARD unsupported */
+  uint32_t obstacle_source_mode; /* PRODUCT_OBSTACLE_SOURCE_* */
   uint32_t planning_deadline_us;
   uint32_t primitive_table_version;
   uint32_t max_dynamic_prediction_us;

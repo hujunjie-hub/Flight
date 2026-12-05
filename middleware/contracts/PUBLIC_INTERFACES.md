@@ -67,4 +67,4 @@ recompilation, WCET or HIL (those remain separate verification items).
 - No RT-Thread, HAL, CMSIS, Simulink or vendor includes.
 - No network/Flash serialization by struct memory copy; wire formats have
   their own schemas.
-- The H723 firmware must not link `plant_sim_*` / `sensor_sim_*`.
+- H723 HIL receives sensor observations through the board HIL link.

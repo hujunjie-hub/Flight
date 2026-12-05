@@ -57,8 +57,10 @@ typedef struct {
   uint8_t failsafe_level;
   uint8_t terminal_latched;
   uint8_t critical_energy_latched;
+  uint8_t energy_monitor_active;
   uint8_t control_link_established;
   uint8_t mode_hysteresis_entered;
+  uint8_t obstacle_recovery_mode;
   uint32_t authority_epoch;
   uint32_t directive_epoch;
   uint32_t state_epoch;

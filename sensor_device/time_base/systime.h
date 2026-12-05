@@ -137,7 +137,6 @@ Status systime_init(const TimeConfig *config, TickSource tick_source);
 typedef void (*TimeAccessHook)(void *context);
 void systime_set_access_hooks(TimeAccessHook lock, TimeAccessHook unlock, void *context);
 Status systime_stop(void);
-Status systime_reset_epoch(uint32_t new_time_epoch);
 
 /* Public Port functions (02 section 1.4.2). */
 Status clock_read(ClockInstant *out);

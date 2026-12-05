@@ -95,6 +95,13 @@ static void task_mpc_step(uint32_t *last_plan_revision)
 #endif
 }
 
+#ifdef FLIGHT_M5_SOFTWARE_TEST
+void flight_m5_test_mpc_step(uint32_t *revision)
+{
+    task_mpc_step(revision);
+}
+#endif
+
 static uint8_t task_mpc_stack[3072] __attribute__((aligned(8)));
 
 static void task_mpc_entry(void *parameter)

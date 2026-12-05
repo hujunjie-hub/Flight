@@ -144,6 +144,9 @@ static bool task_mission_step(rt_tick_t next_release) {
   ContractHeader origin;
   uint32_t next_origin;
   uint64_t now;
+#ifdef FLIGHT_NATIVE_RC_INPUT
+  CommunicationLinkStatus native_rc;
+#endif
 #ifdef FLIGHT_HOST_SIL
   CommunicationLinkStatus sim_rc = {0};
 #endif
@@ -170,6 +173,12 @@ static bool task_mission_step(rt_tick_t next_release) {
   origin=runtime_data.origin_candidate; next_origin=runtime_data.next_origin_id;
   count=runtime_data_take_requests(requests);
   op=runtime_data.operator_input; have_op=runtime_data.have_operator;
+#ifndef FLIGHT_HOST_SIL
+  const bool have_fms_safety = runtime_data_fms_safety_observation(&input.product_extension, now);
+#endif
+#ifdef FLIGHT_NATIVE_RC_INPUT
+  native_rc = runtime_data.rc_link;
+#endif
   input.mission_candidate = runtime_data_claim_mission();
   runtime_data_unlock();
   input.navigation = &planning_nav;
@@ -183,6 +192,9 @@ static bool task_mission_step(rt_tick_t next_release) {
   input.operator_input=have_op ? &op : 0;
   input.presence_mask=FMS_INPUT_HAS_NAV|FMS_INPUT_HAS_NAV_CAPABILITY|FMS_INPUT_HAS_ACTUATOR|
     FMS_INPUT_HAS_CONTROL|FMS_INPUT_HAS_GUIDANCE|FMS_INPUT_HAS_GUIDANCE_STATUS;
+#ifndef FLIGHT_HOST_SIL
+  if (have_fms_safety) input.presence_mask |= FMS_INPUT_HAS_PRODUCT_EXTENSION;
+#endif
   if (nmpc_feedback.job_sequence) {
     input.nmpc_feedback = &nmpc_feedback;
     input.presence_mask |= FMS_INPUT_HAS_NMPC_FEEDBACK;
@@ -237,6 +249,13 @@ static bool task_mission_step(rt_tick_t next_release) {
     bench_rc.last_rx_us = op.header.timestamp_publish_us;
     input.link_statuses = &bench_rc;
     input.link_status_count = 1;
+    input.presence_mask |= FMS_INPUT_HAS_LINKS;
+  }
+#endif
+#ifdef FLIGHT_NATIVE_RC_INPUT
+  if (native_rc.header.message_type == MSG_COMMUNICATION_LINK_STATUS) {
+    input.link_statuses = &native_rc;
+    input.link_status_count = 1u;
     input.presence_mask |= FMS_INPUT_HAS_LINKS;
   }
 #endif
@@ -431,6 +450,16 @@ static bool task_mission_step(rt_tick_t next_release) {
       runtime_data.fms.failsafe_level != fms_output.state_snapshot.failsafe_level;
     runtime_data.fms = fms_output.state_snapshot;
     runtime_data.prearm = fms_output.prearm_result;
+#if defined(FLIGHT_M5_HOST_PLANNER) || defined(FLIGHT_GCS_SIGNING_ENABLED)
+    runtime_data.mission_status = fms_output.mission_status;
+#endif
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+    for (uint16_t i = 0; i < fms_output.command_result_count; ++i) {
+      const CommandAck *result = &fms_output.command_results[i];
+      if (result->request_source_id == SOURCE_GCS)
+        runtime_data.gcs_ack = *result;
+    }
+#endif
     runtime_data_unlock();
     /* Trigger NMPC after the coherent FMS/M5 publication. The capped wakeup
      * coalesces notifications while the latest bundle remains in the mailbox. */
@@ -461,6 +490,13 @@ static bool task_mission_step(rt_tick_t next_release) {
 #endif
   return control_active;
 }
+
+#ifdef FLIGHT_M5_SOFTWARE_TEST
+void flight_m5_test_mission_step(void)
+{
+  (void)task_mission_step(rt_tick_get() + rt_tick_from_millisecond(TASK_MISSION_PERIOD_MS));
+}
+#endif
 
 /* The bench closed-loop image adds the operator/link fixture and the full FMS
  * output view to this task; its measured high-water mark reached 92.5% of the

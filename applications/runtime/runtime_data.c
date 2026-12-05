@@ -3,6 +3,8 @@
 #else
 #include "runtime_internal.h"
 #include "contract_checks/algorithm_checks.h"
+#include "fms_contract/fms_contract.h"
+#include <math.h>
 #endif
 #include <string.h>
 
@@ -406,21 +408,69 @@ static Status lock_input(const ContractHeader *header)
     return runtime_data_lock(RT_WAITING_FOREVER) ? STATUS_OK : STATUS_NOT_READY;
 }
 
-Status runtime_submit_request(const OperationRequest *request)
+enum {
+    FMS_ENERGY_OBSERVATION_MASK = PRODUCT_FMS_EXT_ENERGY_STATE | PRODUCT_FMS_EXT_BATTERY_FRACTION,
+    FMS_SAFETY_OBSERVATION_MAX_LEASE_US = 200000u
+};
+
+Status runtime_submit_fms_safety_observation(const ProductFmsInputExtension *observation)
 {
-    Status result = lock_input(request ? &request->header : NULL);
-    if (result != STATUS_OK)
-    {
-        return result;
-    }
-    if (rt_mq_send(&request_queue, request, sizeof(*request)) != RT_EOK)
-    {
-        runtime_stats.queue_overruns++;
+    if (!observation)
+        return STATUS_INVALID_ARGUMENT;
+    const ContractHeader *header = &observation->header;
+    const bool energy = observation->valid_mask == FMS_ENERGY_OBSERVATION_MASK;
+    const bool contact = observation->valid_mask == PRODUCT_FMS_EXT_GROUND_CONTACT;
+    if ((!energy && !contact) || header->message_type != MSG_PRODUCT_FMS_INPUT_EXTENSION ||
+        header->source_id != SOURCE_PLATFORM || header->valid_until_us <= header->timestamp_sample_us ||
+        header->valid_until_us - header->timestamp_sample_us > FMS_SAFETY_OBSERVATION_MAX_LEASE_US ||
+        (energy && (observation->energy_state > ENERGY_CRITICAL ||
+                    !isfinite(observation->battery_remaining_fraction) ||
+                    observation->battery_remaining_fraction < 0.0f ||
+                    observation->battery_remaining_fraction > 1.0f)) ||
+        (contact && observation->ground_contact_state > GROUND_CONTACT_NO_CONTACT))
+        return STATUS_INVALID_ARGUMENT;
+
+    const Status status = lock_input(header);
+    if (status != STATUS_OK)
+        return status;
+    const uint64_t now = runtime_now_us();
+    ProductFmsInputExtension *slot = energy ? &runtime_data.fms_energy : &runtime_data.fms_contact;
+    const ContractHeader *previous = &slot->header;
+    if (!runtime_data_header_is_current(header, now) ||
+        (previous->boot_id == header->boot_id && previous->time_epoch == header->time_epoch &&
+         previous->timestamp_sample_us >= header->timestamp_sample_us)) {
         runtime_data_unlock();
-        return STATUS_BUFFER_FULL;
+        return STATUS_STALE_DATA;
     }
+    *slot = *observation;
     runtime_data_unlock();
     return STATUS_OK;
+}
+
+bool runtime_data_fms_safety_observation(ProductFmsInputExtension *out, uint64_t now)
+{
+    const ProductFmsInputExtension *energy = &runtime_data.fms_energy;
+    const ProductFmsInputExtension *contact = &runtime_data.fms_contact;
+    const bool have_energy = runtime_data_header_is_current(&energy->header, now);
+    const bool have_contact = runtime_data_header_is_current(&contact->header, now);
+    if (!have_energy && !have_contact)
+        return false;
+    memset(out, 0, sizeof(*out));
+    if (have_contact) {
+        out->header = contact->header;
+        out->valid_mask = PRODUCT_FMS_EXT_GROUND_CONTACT;
+        out->ground_contact_state = contact->ground_contact_state;
+    }
+    if (have_energy) {
+        if (!have_contact)
+            out->header = energy->header;
+        else if (energy->header.valid_until_us < out->header.valid_until_us)
+            out->header.valid_until_us = energy->header.valid_until_us;
+        out->valid_mask |= FMS_ENERGY_OBSERVATION_MASK;
+        out->energy_state = energy->energy_state;
+        out->battery_remaining_fraction = energy->battery_remaining_fraction;
+    }
+    return true;
 }
 
 /* The mission owner drains the request batch under the runtime data lock. */
@@ -437,6 +487,7 @@ unsigned runtime_data_take_requests(OperationRequest *out)
     return count;
 }
 
+#if defined(FLIGHT_BENCH_CLOSED_LOOP) || defined(FLIGHT_HOST_SIL)
 Status runtime_submit_operator(const OperatorInput *input)
 {
     Status result = lock_input(input ? &input->header : NULL);
@@ -449,6 +500,21 @@ Status runtime_submit_operator(const OperatorInput *input)
     runtime_data_unlock();
     return STATUS_OK;
 }
+#endif
+
+#ifdef FLIGHT_NATIVE_RC_INPUT
+void runtime_data_publish_native_rc(const OperatorInput *input,
+                                    const CommunicationLinkStatus *link)
+{
+    if (!runtime_running() || !runtime_data_lock(0))
+        return;
+    if (input)
+        runtime_data.operator_input = *input;
+    runtime_data.have_operator = input != NULL;
+    runtime_data.rc_link = *link;
+    runtime_data_unlock();
+}
+#endif
 
 enum { MISSION_SLOT_EMPTY, MISSION_SLOT_PENDING, MISSION_SLOT_BORROWED };
 
@@ -476,15 +542,33 @@ Status runtime_data_release_mission(void)
     return STATUS_OK;
 }
 
-Status runtime_submit_mission(const MissionUploadCandidate *candidate)
+#if defined(FLIGHT_M5_HOST_PLANNER) || defined(FLIGHT_GCS_SIGNING_ENABLED) || defined(FLIGHT_HOST_SIL)
+Status runtime_submit_mission(const MissionUploadCandidate *candidate,
+                              const OperationRequest *commit)
 {
-    Status result = lock_input(candidate ? &candidate->header : NULL);
+    const uint32_t required = PRODUCT_OPERATION_VALID_MISSION_ID |
+                              PRODUCT_OPERATION_VALID_MISSION_TRANSACTION;
+    if (!candidate || !commit || candidate->header.message_type != MSG_MISSION_UPLOAD_CANDIDATE ||
+        commit->header.message_type != MSG_OPERATION_REQUEST ||
+        commit->command_code != PRODUCT_CMD_MISSION_COMMIT ||
+        (commit->payload.valid_mask & required) != required ||
+        !candidate->mission.mission_id || !candidate->transaction_id ||
+        !commit->source_session_id || !commit->request_id ||
+        commit->payload.mission_id != candidate->mission.mission_id ||
+        commit->payload.mission_transaction_id != candidate->transaction_id ||
+        commit->source_session_id != candidate->source_session_id ||
+        commit->header.source_id != candidate->header.source_id)
+        return STATUS_INVALID_ARGUMENT;
+
+    const Status result = lock_input(&commit->header);
     if (result != STATUS_OK)
-    {
         return result;
+    if (!runtime_data_header_is_current(&candidate->header, runtime_now_us())) {
+        runtime_data_unlock();
+        return STATUS_STALE_DATA;
     }
-    if (runtime_data.mission_slot_state != MISSION_SLOT_EMPTY)
-    {
+    if (runtime_data.mission_slot_state != MISSION_SLOT_EMPTY ||
+        rt_mq_send(&request_queue, commit, sizeof(*commit)) != RT_EOK) {
         runtime_data_unlock();
         return STATUS_BUFFER_FULL;
     }
@@ -493,6 +577,21 @@ Status runtime_submit_mission(const MissionUploadCandidate *candidate)
     runtime_data_unlock();
     return STATUS_OK;
 }
+
+Status runtime_submit_operation_request(const OperationRequest *request)
+{
+    if (!request || request->header.message_type != MSG_OPERATION_REQUEST ||
+        request->command_code == PRODUCT_CMD_MISSION_COMMIT ||
+        !request->request_id || !request->source_session_id)
+        return STATUS_INVALID_ARGUMENT;
+    const Status result = lock_input(&request->header);
+    if (result != STATUS_OK)
+        return result;
+    const rt_err_t queued = rt_mq_send(&request_queue, request, sizeof(*request));
+    runtime_data_unlock();
+    return queued == RT_EOK ? STATUS_OK : STATUS_BUFFER_FULL;
+}
+#endif
 
 #ifdef FLIGHT_M5_HOST_PLANNER
 Status runtime_submit_obstacle_observations(const ProductObstacleObservation *observations,

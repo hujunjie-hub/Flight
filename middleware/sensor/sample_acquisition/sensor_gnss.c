@@ -160,17 +160,6 @@ static uint64_t last_rectime_age_us;
 static uint8_t last_bestnav_mapping_state;
 static uint64_t last_bestnav_uncertainty_ns;
 
-unsigned sensor_gnss_get_unmapped_reasons(uint32_t *out, unsigned capacity)
-{
-    if (out != NULL && capacity != 0u) {
-        const unsigned count = capacity < SENSOR_GNSS_UNMAPPED_REASON_COUNT
-                                   ? capacity
-                                   : SENSOR_GNSS_UNMAPPED_REASON_COUNT;
-        memcpy(out, gnss_unmapped_reason, count * sizeof(out[0]));
-    }
-    return SENSOR_GNSS_UNMAPPED_REASON_COUNT;
-}
-
 /* Admission helper shared by the RECTIME guard and the Host pairing
  * regression: the submitted PPS edge must belong to this second and the
  * receiver's declared output delay must fit the observed arrival age. */

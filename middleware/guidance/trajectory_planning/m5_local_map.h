@@ -85,6 +85,7 @@ Status m5_local_map_query(const M5LocalMap *map, const float position_ned_m[3],
                           uint64_t now_us, uint8_t *state);
 uint8_t m5_local_map_is_ready(const M5LocalMap *map, const NavigationSnapshot *navigation,
                               uint64_t now_us);
+uint8_t m5_local_map_has_tracks(const M5LocalMap *map);
 uint8_t m5_local_map_world_to_voxel(const M5LocalMap *map,
                                      const float position_ned_m[3], uint16_t *voxel);
 void m5_local_map_voxel_center(const M5LocalMap *map, uint16_t voxel,

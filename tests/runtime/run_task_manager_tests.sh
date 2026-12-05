@@ -190,3 +190,73 @@ build_and_run_hil_link_ownership() {
     "$BUILD_DIR/hil_link_ownership"
 }
 build_and_run_hil_link_ownership
+
+
+cc -std=c99 -Wall -Wextra -Werror -Wno-unused-function -ffunction-sections -fdata-sections \
+    -DBSP_USING_FLIGHT_DRIVERS \
+    -I"$ROOT/applications/runtime" -I"$ROOT/applications/tasks/communication" \
+    -I"$ROOT/middleware/communication" -I"$ROOT/middleware/protocol" \
+    -I"$ROOT/middleware/contracts" -I"$ROOT/middleware/sensor" \
+    -I"$ROOT/middleware/param" -I"$ROOT/sensor_device" -I"$ROOT/tests/runtime/stubs" \
+    "$ROOT/applications/tasks/communication/task_rc.c" \
+    "$ROOT/sensor_device/telemetry/elrs/elrs.c" \
+    "$ROOT/middleware/protocol/mavlink/mavlink_frame.c" \
+    "$ROOT/middleware/param/parameter_store.c" "$ROOT/tests/runtime/test_native_rc_input.c" \
+    -Wl,--gc-sections -lm -o "$BUILD_DIR/native_rc_input"
+"$BUILD_DIR/native_rc_input"
+
+cc -std=c99 -Wall -Wextra -Werror -Wno-unused-function -ffunction-sections -fdata-sections \
+    -I"$ROOT/applications/runtime" -I"$ROOT/applications/tasks/communication" \
+    -I"$ROOT/middleware/communication" -I"$ROOT/middleware/protocol" \
+    -I"$ROOT/middleware/contracts" -I"$ROOT/middleware/sensor" \
+    -I"$ROOT/middleware/param" -I"$ROOT/sensor_device" -I"$ROOT/tests/runtime/stubs" \
+    -I"$ROOT/middleware/model/fms" "$ROOT/applications/tasks/communication/task_gcs.c" \
+    "$ROOT/middleware/protocol/mavlink/mavlink_action.c" \
+    "$ROOT/middleware/protocol/mavlink/mavlink_frame.c" \
+    "$ROOT/middleware/sensor/calibration/sensor_calibration_service.c" \
+    "$ROOT/middleware/param/parameter_store.c" "$ROOT/tests/runtime/test_gcs_maintenance.c" \
+    -Wl,--gc-sections -lm -o "$BUILD_DIR/gcs_maintenance"
+"$BUILD_DIR/gcs_maintenance"
+
+cc -std=c99 -Wall -Wextra -Werror -I"$ROOT/middleware/protocol" \
+    "$ROOT/middleware/protocol/mavlink/mavlink_signing.c" \
+    "$ROOT/tests/runtime/test_mavlink_signing.c" -o "$BUILD_DIR/mavlink_signing"
+"$BUILD_DIR/mavlink_signing"
+
+for planner in default m5; do
+    set --
+    if [ "$planner" = "m5" ]; then
+        set -- -DFLIGHT_M5_HOST_PLANNER
+    fi
+    cc -std=c99 -Wall -Wextra -Werror -Wno-unused-function -DFLIGHT_GCS_SIGNING_ENABLED "$@" \
+        -I"$ROOT/applications/runtime" -I"$ROOT/applications/tasks/communication" \
+        -I"$ROOT/middleware/communication" -I"$ROOT/middleware/protocol" \
+        -I"$ROOT/middleware/contracts" -I"$ROOT/middleware/sensor" -I"$ROOT/middleware/model/fms" \
+        -I"$ROOT/sensor_device" -I"$ROOT/tests/runtime/stubs" \
+        "$ROOT/applications/tasks/communication/task_gcs_operations.c" \
+        "$ROOT/middleware/protocol/mavlink/mavlink_action.c" \
+        "$ROOT/middleware/protocol/mavlink/mavlink_frame.c" "$ROOT/tests/runtime/test_gcs_signed_operations.c" \
+        -lm -o "$BUILD_DIR/gcs_signed_operations"
+    "$BUILD_DIR/gcs_signed_operations"
+done
+
+cc -std=c99 -Wall -Wextra -Werror -DFLIGHT_GCS_SIGNING_ENABLED \
+    -I"$ROOT/middleware/communication" -I"$ROOT/middleware/protocol" \
+    -I"$ROOT/middleware/contracts" -I"$ROOT/sensor_device" -I"$ROOT/tests/runtime/stubs" \
+    "$ROOT/middleware/communication/telemetry_link/telemetry_link.c" \
+    "$ROOT/middleware/protocol/mavlink/mavlink_signing.c" \
+    "$ROOT/middleware/protocol/mavlink/mavlink_frame.c" "$ROOT/tests/runtime/test_telemetry_link_ownership.c" \
+    -o "$BUILD_DIR/telemetry_link_signed"
+"$BUILD_DIR/telemetry_link_signed" signed-radio
+
+python3 "$ROOT/tools/create_gcs_provision.py" --output "$BUILD_DIR/factory" --uid 1 2 3 --epoch 6 \
+    --peer 255 --component 190 --peer-link 3 --local-link 4
+python3 "$ROOT/tools/create_gcs_provision.py" --output "$BUILD_DIR/rotation" --uid 1 2 3 --epoch 7 \
+    --previous-epoch 6 --peer 255 --component 190 --peer-link 3 --local-link 4
+cc -std=c99 -Wall -Wextra -Werror -I"$ROOT/middleware/protocol" \
+    "$ROOT/middleware/protocol/mavlink/gcs_provision.c" \
+    "$ROOT/middleware/protocol/mavlink/mavlink_frame.c" \
+    "$ROOT/middleware/protocol/mavlink/mavlink_signing.c" \
+    "$ROOT/tests/runtime/test_gcs_provision.c" -o "$BUILD_DIR/gcs_provision"
+"$BUILD_DIR/gcs_provision" "$BUILD_DIR/factory/credential.bin" "$BUILD_DIR/factory/replay-seed.bin" \
+    "$BUILD_DIR/rotation/credential.bin" "$BUILD_DIR/rotation/replay-seed.bin"
