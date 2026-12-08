@@ -131,7 +131,7 @@ static bool bench_parameter_writable(unsigned index)
 static bool set_bench_parameter(unsigned index, float value)
 {
     return runtime_running() && runtime_bench_inhibit_active() &&
-           bench_parameter_writable(index) && parameter_store_set(index, value);
+           bench_parameter_writable(index) && runtime_set_tuning_parameter(index, value);
 }
 
 static void print_bench_parameter(unsigned index)
@@ -189,7 +189,7 @@ static int flight_param(int argc, char **argv)
     print_bench_parameter((unsigned)index);
     return RT_EOK;
 }
-MSH_CMD_EXPORT(flight_param, Read or adjust controller parameters for this bench session);
+MSH_CMD_EXPORT(flight_param, Read or adjust controller parameters while disarmed on the bench);
 #endif
 
 #if defined(FINSH_USING_MSH) && (defined(FLIGHT_LOGGER_ENABLE) || defined(FLIGHT_NOR_LOG_ENABLE))

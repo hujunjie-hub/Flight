@@ -54,6 +54,22 @@ enum {
   FAILSAFE_TERMINAL = 3
 };
 
+/* DecisionEvent.evidence_mask while an FMS failsafe is active. */
+#define FMS_EVIDENCE_RC_LOST          (1u << 0)
+#define FMS_EVIDENCE_RC_DEGRADED      (1u << 1)
+#define FMS_EVIDENCE_ENERGY_LOW       (1u << 2)
+#define FMS_EVIDENCE_ENERGY_CRITICAL  (1u << 3)
+#define FMS_EVIDENCE_ENERGY_STALE     (1u << 4)
+#define FMS_EVIDENCE_NAV_ATTITUDE     (1u << 5)
+#define FMS_EVIDENCE_NAV_MODE         (1u << 6)
+#define FMS_EVIDENCE_NAV_DEGRADED     (1u << 7)
+#define FMS_EVIDENCE_ACTUATOR         (1u << 8)
+#define FMS_EVIDENCE_CONTROL          (1u << 9)
+#define FMS_EVIDENCE_GUIDANCE         (1u << 10)
+#define FMS_EVIDENCE_OBSTACLE         (1u << 11)
+#define FMS_EVIDENCE_FAULT_SUMMARY    (1u << 12)
+#define FMS_EVIDENCE_NO_RECOVERY      (1u << 13)
+
 /* MissionState (06 §2). */
 enum {
   MISSION_STATE_IDLE = 0,

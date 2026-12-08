@@ -33,6 +33,13 @@ $CC $CFLAGS -DFLIGHT_DRIVER_CODEC_TEST -I"$ROOT/sensor_device/imu" \
     "$ROOT/tests/sensors/test_adis16505_codec.c" \
     -lm -o "$OUT/test_adis16505_codec"
 
+$CC $CFLAGS -I"$ROOT/sensor_device" "$ROOT/sensor_device/pmu/ina228.c" \
+    "$ROOT/tests/sensors/test_ina228.c" -o "$OUT/test_ina228"
+
+$CC $CFLAGS -I"$ROOT/middleware/sensor" -I"$ROOT/middleware/contracts" \
+    -I"$ROOT/middleware/model/fms" "$ROOT/middleware/sensor/sample_acquisition/battery_voltage.c" \
+    "$ROOT/tests/sensors/test_battery_voltage.c" -o "$OUT/test_battery_voltage"
+
 # Calibration service: FLIGHT_HOST_TEST selects the host spin lock and keeps the
 # RT-Thread device layer out of the build.
 # shellcheck disable=SC2086
@@ -60,6 +67,8 @@ $CXX $CXXFLAGS -DFLIGHT_M3_FULL_RATE_AIDING \
     -lm -o "$OUT/test_replay_checkpoint_boundary"
 
 run_test test_adis16505_codec
+run_test test_ina228
+run_test test_battery_voltage
 run_test test_calibration_service
 run_test test_bmp585_timing
 run_test test_replay_checkpoint_boundary

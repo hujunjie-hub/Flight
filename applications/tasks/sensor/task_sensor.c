@@ -465,10 +465,8 @@ static void process_imu_batch(uint64_t *now)
 #endif
         runtime_data.nav = fast_bundle.nav;
         runtime_data.nav_cap = fast_nav_cap;
-#ifdef FLIGHT_GCS_SIGNING_ENABLED
         if (estimator_get_origin(&runtime_data.gcs_origin) != STATUS_OK)
           memset(&runtime_data.gcs_origin, 0, sizeof(runtime_data.gcs_origin));
-#endif
         if(runtime_data.bundle_ready && fast_bundle_revision != runtime_data.bundle_revision) {
           /* An early M4 renewal only changes the permit. M5 publication
            * advances both revisions and replaces the entire plan. */

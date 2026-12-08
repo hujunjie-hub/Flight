@@ -12,7 +12,7 @@ void parameter_store_init(const ProductControllerConfigPayload *initial);
 
 unsigned parameter_store_count(void);
 
-/* MAVLink exposes controller tuning (CTL_* + VEH_MASS), RC switch mapping
+/* MAVLink exposes controller tuning (CTL_*), read-only VEH_MASS, RC switch mapping
  * and reversal. Calibration results and compiled vehicle geometry stay internal. */
 unsigned parameter_store_exposed_count(void);
 unsigned parameter_store_exposed_at(unsigned ordinal);
@@ -39,7 +39,13 @@ int parameter_store_set(unsigned index, float value);
  * Calibration services use this to publish a result atomically. */
 int parameter_store_store(unsigned index, float value);
 
-/* Copy the current store into a controller payload (used by diagnostics). */
+/* The tuning record restores writable CTL_* values. */
+int parameter_store_is_tuning(unsigned index);
+size_t parameter_store_encode_tuning(const uint32_t uid[3], uint32_t config_hash,
+                                    uint8_t *bytes, size_t capacity);
+int parameter_store_restore_tuning(const uint32_t uid[3], uint32_t config_hash,
+                                   const uint8_t *bytes, size_t length,
+                                   Status (*apply)(const ProductControllerConfigPayload *));
 
 /* Versioned, board-bound calibration bytes. Restore validates the entire
  * record before changing any catalog value. */

@@ -252,15 +252,26 @@ static uint8_t fms_obstacle_recovery_mode(const FmsEngine *e, const FmsInputs *i
     if (fms_capable_for_mode(e, in, FLIGHT_MODE_MANUAL_ATTITUDE, 1u))
       return FLIGHT_MODE_MANUAL_ATTITUDE;
   }
-  /* The vertical fallback has no swept-volume proof for a configured fence.
-   * Also require a current Home plane to bound the automatic descent. */
+  /* Require a current ground plane. With a fence, select the 3-D LAND
+   * candidate only with horizontal control. M5 certifies the swept
+   * trajectory before M4 can release a replacement permit. */
   const ProductHomeTargetSnapshot *home = &e->home.snap;
-  if (!e->geofence.fence_count && e->home.valid && home->validity == PRODUCT_HOME_VALID &&
+  if (e->home.valid && home->validity == PRODUCT_HOME_VALID &&
       home->frame_id == FRAME_LOCAL_NED && home->home_expires_at_us > in->now_us &&
       home->state_epoch == in->nav->state_epoch && home->origin_id == in->nav->origin_id &&
-      fms_finite3(home->position_ned_m) &&
-      fms_capable_for_mode(e, in, FLIGHT_MODE_EMERGENCY_LAND, 1u))
-    return FLIGHT_MODE_EMERGENCY_LAND;
+      fms_finite3(home->position_ned_m)) {
+    if (e->geofence.fence_count == 0u && !e->config.payload.geofence_required &&
+        fms_capable_for_mode(e, in, FLIGHT_MODE_EMERGENCY_LAND, 1u))
+      return FLIGHT_MODE_EMERGENCY_LAND;
+    if (e->geofence.fence_count && fms_capable_for_mode(e, in, FLIGHT_MODE_POS_HOLD, 0u) &&
+        fms_capable_for_mode(e, in, FLIGHT_MODE_AUTO_LAND, 1u)) {
+      const float *position = in->nav->core.position_ned_m;
+      const float touchdown[3] = {position[0], position[1], home->position_ned_m[2]};
+      if (fms_geofence_contains(&e->geofence, position, home->position_ned_m[2]) &&
+          fms_geofence_contains(&e->geofence, touchdown, home->position_ned_m[2]))
+        return FLIGHT_MODE_AUTO_LAND;
+    }
+  }
   return FLIGHT_MODE_NONE;
 }
 #endif
@@ -276,6 +287,7 @@ void fms_failsafe_update(FmsEngine *e, const FmsInputs *in)
     fms_permit_revoke(e, 18u);
     return;
   }
+  uint32_t evidence = 0u;
 
   first_reference_pending = fms_first_reference_pending(e, in);
 
@@ -325,34 +337,48 @@ void fms_failsafe_update(FmsEngine *e, const FmsInputs *in)
         in->control->header.timestamp_publish_us > e->permit.binding_since_us) {
       e->permit.reference_rebind_until_us = 0u;
     }
-    if (in->faults_ok != 0u && in->faults->highest_severity >= 3u) {
-      level = FAILSAFE_TERMINAL;
-    } else if (e->land.state != LANDED_STATE_LANDED && fms_nav_attitude_invalid(in)) {
-      level = FAILSAFE_TERMINAL; /* NAV-06: no attitude estimate, no promise of flight */
-    } else if (in->act_ok == 0u || in->act_status->fault_mask != 0u ||
-               (in->act_cap->available_mask & 0x0Fu) != 0x0Fu ||
-               (in->control_ok != 0u && (in->control->health_state >= 4u ||
-                                         (first_reference_pending == 0u &&
-                                          (in->control->controllable_dof_mask & 0x0Fu) != 0x0Fu))) ||
-               (in->control_ok == 0u && first_reference_pending == 0u && !rejected_active_reference &&
-                                        in->now_us >= e->permit.reference_rebind_until_us &&
-                                        (e->flight.control_link_established != 0u ||
-                                         e->land.state != LANDED_STATE_LANDED))) {
+    const uint8_t critical_summary = in->faults_ok && in->faults->highest_severity >= FAULT_SEVERITY_CRITICAL;
+    const uint8_t attitude_lost = e->land.state != LANDED_STATE_LANDED && fms_nav_attitude_invalid(in);
+    const uint8_t actuator_failed = !in->act_ok || in->act_status->fault_mask ||
+        (in->act_cap->available_mask & 0x0Fu) != 0x0Fu;
+    const uint8_t control_failed = in->control_ok ?
+        (in->control->health_state >= MODULE_HEALTH_FAILED || (!first_reference_pending &&
+        (in->control->controllable_dof_mask & 0x0Fu) != 0x0Fu)) :
+        (!first_reference_pending && !rejected_active_reference &&
+         in->now_us >= e->permit.reference_rebind_until_us &&
+         (e->flight.control_link_established || e->land.state != LANDED_STATE_LANDED));
+    const uint8_t mode_lost = !fms_capable_for_mode(e, in, e->flight.flight_mode, 0u);
+    const uint8_t nav_degraded = !in->cap_ok || in->cap->solution_state == 2u;
+    if (rc_lost) evidence |= FMS_EVIDENCE_RC_LOST;
+    if (in->rc_state == LINK_STATE_DEGRADED) evidence |= FMS_EVIDENCE_RC_DEGRADED;
+    if (in->energy_state == ENERGY_LOW) evidence |= FMS_EVIDENCE_ENERGY_LOW;
+    if (e->flight.critical_energy_latched) evidence |= FMS_EVIDENCE_ENERGY_CRITICAL;
+    if (energy_evidence_lost) evidence |= FMS_EVIDENCE_ENERGY_STALE;
+    if (attitude_lost) evidence |= FMS_EVIDENCE_NAV_ATTITUDE;
+    if (mode_lost) evidence |= FMS_EVIDENCE_NAV_MODE;
+    if (nav_degraded) evidence |= FMS_EVIDENCE_NAV_DEGRADED;
+    if (actuator_failed) evidence |= FMS_EVIDENCE_ACTUATOR;
+    if (control_failed) evidence |= FMS_EVIDENCE_CONTROL;
+    if (guidance_rejected) evidence |= FMS_EVIDENCE_GUIDANCE;
+    if (obstacle_rejected || obstacle_recovery_active) evidence |= FMS_EVIDENCE_OBSTACLE;
+    if (critical_summary) evidence |= FMS_EVIDENCE_FAULT_SUMMARY;
+
+    if (critical_summary || attitude_lost || actuator_failed || control_failed) {
       level = FAILSAFE_TERMINAL;
     } else if (rc_lost != 0u || e->flight.critical_energy_latched || energy_evidence_lost ||
                obstacle_rejected || obstacle_recovery_active) {
       level = FAILSAFE_ACTION_REQUIRED;
-    } else if (!fms_capable_for_mode(e, in, e->flight.flight_mode, 0u) ||
-               return_rejected || mission_rejected) {
+    } else if (mode_lost || return_rejected || mission_rejected) {
       level = FAILSAFE_ACTION_REQUIRED;
     } else if (in->rc_state == LINK_STATE_DEGRADED || in->energy_state == ENERGY_LOW ||
-               in->cap_ok == 0u || in->cap->solution_state == 2u) {
+               nav_degraded) {
       level = FAILSAFE_DEGRADED;
     }
   } else if (e->flight.arm_state == ARM_STATE_DISARMED) {
     level = FAILSAFE_NORMAL;
     e->flight.obstacle_recovery_mode = FLIGHT_MODE_NONE;
   }
+  e->flight.failsafe_evidence = level == FAILSAFE_NORMAL ? 0u : evidence;
 
   if (level == FAILSAFE_TERMINAL) {
     e->flight.terminal_latched = 1u;
@@ -388,6 +414,7 @@ void fms_failsafe_update(FmsEngine *e, const FmsInputs *in)
       }
       e->flight.terminal_latched = 1u;
       e->flight.failsafe_level = FAILSAFE_TERMINAL;
+      e->flight.failsafe_evidence |= FMS_EVIDENCE_NO_RECOVERY;
       fms_mission_suspend(e, 18u);
       fms_permit_revoke(e, 18u);
       fms_record_decision(e, DECISION_FORCE_SAFE_ACTION, 18u, 0u);
@@ -405,7 +432,8 @@ void fms_failsafe_update(FmsEngine *e, const FmsInputs *in)
     if (rc_lost || e->flight.critical_energy_latched || energy_evidence_lost ||
         !fms_capable_for_mode(e, in, e->flight.flight_mode, 0u) ||
         return_rejected || mission_rejected) {
-      if (!e->flight.critical_energy_latched && !energy_evidence_lost && !return_rejected && rc_lost &&
+      if (!e->flight.critical_energy_latched && !energy_evidence_lost &&
+          in->energy_state != ENERGY_LOW && !return_rejected && rc_lost &&
           fms_capable_for_mode(e, in, FLIGHT_MODE_AUTO_RETURN, 1u)) {
         (void)fms_mode_transition(e, FLIGHT_MODE_AUTO_RETURN, in, 1u);
       } else if (fms_capable_for_mode(e, in, FLIGHT_MODE_AUTO_LAND, 1u)) {
@@ -416,6 +444,7 @@ void fms_failsafe_update(FmsEngine *e, const FmsInputs *in)
       } else {
         e->flight.terminal_latched = 1u;
         e->flight.failsafe_level = FAILSAFE_TERMINAL;
+        e->flight.failsafe_evidence |= FMS_EVIDENCE_NO_RECOVERY;
         fms_permit_revoke(e, 18u);
       }
       fms_mission_on_failsafe(e);

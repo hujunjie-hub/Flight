@@ -83,7 +83,12 @@ done
 "$binary" --onboard
 "$binary" --position-hold-loss
 "$binary" --position-hold-timeout
+"$binary" --position-hold-actuator-fault
+"$binary" --position-hold-fence-loss
 "$binary" --native-safety-inputs
+for scenario in actuator stale-power low-power expired-home navigation control-return; do
+    "$binary" "--combined-$scenario"
+done
 
 "${CC:-cc}" -std=c99 -O2 -Wall -Wextra -Werror -Wno-unused-function \
     -I middleware/contracts -I middleware/param -I middleware/protocol \

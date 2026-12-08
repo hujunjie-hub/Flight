@@ -5,6 +5,9 @@
 #include "telemetry/elrs/elrs.h"
 #include <rtthread.h>
 #include <string.h>
+#if defined(FLIGHT_GCS_SIGNING_ENABLED) && defined(FLIGHT_LOGGER_ENABLE)
+#include "mavlink/mavlink_log.h"
+#endif
 
 static uint32_t radio_rx, tx_dropped;
 static uint8_t tx_sequence;
@@ -110,6 +113,14 @@ static void receive_byte(uint8_t byte, TelemetryReceive receive)
 #ifdef FLIGHT_GCS_SIGNING_ENABLED
     case MISSION_REQUEST_INT: extra = 196; base = 4; max = 5; break;
     case MISSION_ITEM_INT: extra = 38; base = 37; max = 38; break;
+#ifdef FLIGHT_LOGGER_ENABLE
+    case FLIGHT_LOG_REQUEST_LIST:
+      extra = FLIGHT_LOG_LIST_CRC; base = max = FLIGHT_LOG_LIST_LEN; break;
+    case FLIGHT_LOG_REQUEST_DATA:
+      extra = FLIGHT_LOG_REQUEST_DATA_CRC; base = max = FLIGHT_LOG_REQUEST_DATA_LEN; break;
+    case FLIGHT_LOG_REQUEST_END:
+      extra = FLIGHT_LOG_END_CRC; base = max = FLIGHT_LOG_END_LEN; break;
+#endif
 #endif
     case COMMAND_INT: extra = 158; base = max = 35; break;
     case COMMAND_LONG: extra = 152; base = max = 33; break;
@@ -283,6 +294,11 @@ uint32_t telemetry_link_poll_rc(void)
 uint32_t telemetry_link_poll_rc_channels(uint16_t channels[16], uint8_t *link_quality)
 {
   return elrs_open() ? elrs_poll_channels(channels, link_quality) : 0u;
+}
+
+int16_t telemetry_link_rc_rssi_dbm(void)
+{
+  return elrs_open() ? elrs_rssi_dbm() : TELEMETRY_LINK_RSSI_UNKNOWN;
 }
 
 bool telemetry_link_request_rc_bind(void)

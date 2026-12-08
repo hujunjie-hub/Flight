@@ -8,10 +8,12 @@
  */
 #include "task_comm.h"
 #include "task_gcs_internal.h"
+#include "logger/task_logger.h"
 #include "runtime_internal.h"
 #include "systime.h"
 #include "fms_contract/fms_contract.h"
 #include "mavlink/mavlink_frame.h"
+#include "mavlink/mavlink_position.h"
 #include "sample_acquisition/sensor_input.h"
 #include "telemetry_link/telemetry_link.h"
 
@@ -84,19 +86,104 @@ static void publish_rotating_diagnostic(uint64_t now, uint64_t boot) {
   } else if(slot==5) {
     comm_rc_publish_status(p);
   } else if(slot<8) {
-    wire_u32(p+FCU_LINK_STATUS_LINK_INSTANCE_ID,slot==6 ? 1 : 2);
-    wire_u16(p+FCU_LINK_STATUS_LINK_KIND,slot==6 ? LINK_KIND_RC : LINK_KIND_GCS);
+    const bool rc_instance = slot==6;
+    wire_u32(p+FCU_LINK_STATUS_LINK_INSTANCE_ID,rc_instance ? 1 : 2);
+    wire_u16(p+FCU_LINK_STATUS_LINK_KIND,rc_instance ? LINK_KIND_RC : LINK_KIND_GCS);
     wire_u16(p+FCU_LINK_STATUS_LINK_STATE,LINK_STATE_UNKNOWN);
     wire_u32(p+FCU_LINK_STATUS_AGE_US,UINT32_MAX);
-    wire_u32(p+FCU_LINK_STATUS_REASON_CODE,slot==6 ? 19 : 15);
+    wire_u32(p+FCU_LINK_STATUS_REASON_CODE,rc_instance ? 19 : 15);
+    if(rc_instance) {
+      /* Only the fields the RC owner actually measured are marked valid in
+       * validity_mask (link quality, RSSI and packet loss from CRSF link
+       * statistics). The native RC link snapshot only exists on hardware
+       * builds; SIL/host builds keep the UNKNOWN state instead of inventing
+       * link evidence. */
+      uint32_t validity = 0u;
+#ifdef FLIGHT_NATIVE_RC_INPUT
+      const CommunicationLinkStatus *link = &runtime_data.rc_link;
+      if(runtime_data_header_is_current(&link->header,now)) {
+        wire_u16(p+FCU_LINK_STATUS_LINK_STATE,link->link_state);
+        if(link->last_valid_frame_us != 0u && now >= link->last_valid_frame_us)
+          wire_u32(p+FCU_LINK_STATUS_AGE_US,
+                   (uint32_t)fmin((double)UINT32_MAX,
+                                  (double)(now - link->last_valid_frame_us)));
+        if((link->header.validity_flags & VALIDITY_LQ_VALID) != 0u &&
+           link->link_quality_permille <= 1000u) {
+          wire_u16(p+FCU_LINK_STATUS_LINK_QUALITY_PERMILLE,link->link_quality_permille);
+          validity |= VALIDITY_LQ_VALID;
+        }
+        if((link->header.validity_flags & VALIDITY_RSSI_VALID) != 0u) {
+          wire_u16(p+FCU_LINK_STATUS_RSSI_DBM,(uint16_t)(int16_t)link->rssi_dbm);
+          validity |= VALIDITY_RSSI_VALID;
+        }
+        if((link->header.validity_flags & VALIDITY_LOSS_VALID) != 0u) {
+          wire_u32(p+FCU_LINK_STATUS_PACKET_LOSS_PPM,link->packet_loss_ppm);
+          validity |= VALIDITY_LOSS_VALID;
+        }
+      }
+#endif
+      wire_u32(p+FCU_LINK_STATUS_VALIDITY_MASK,validity);
+    }
     telemetry_link_send(FCU_LINK_STATUS_ID,FCU_LINK_STATUS_CRC,p,FCU_LINK_STATUS_LEN);
   } else if(slot==8) {
+    /* Runtime resources measured where the data exists: the stack headroom of
+     * this communication thread and the free system heap. WCET and CPU load
+     * are not instrumented, so their validity bits stay clear instead of
+     * publishing zeros as if they were measurements.
+     * validity bits: 0 task id, 1 wcet, 2 stack free, 3 deadline misses,
+     *                4 heap free. */
+    uint32_t validity = 0u;
     wire_u32(p+FCU_RESOURCE_STATUS_DEADLINE_MISS_COUNT,stats.deadline_misses);
+    validity |= 1u << 3;
+    {
+      rt_thread_t self = rt_thread_self();
+      uint8_t marker;
+      const uintptr_t stack_top = (uintptr_t)&marker;
+      const uintptr_t stack_base = self ? (uintptr_t)self->stack_addr : 0u;
+      if(self && stack_top > stack_base && stack_top - stack_base <= self->stack_size) {
+        wire_u32(p+FCU_RESOURCE_STATUS_STACK_FREE_BYTES,(uint32_t)(stack_top - stack_base));
+        validity |= 1u << 2;
+      }
+    }
+    {
+      rt_size_t total = 0u, used = 0u, max_used = 0u;
+      rt_memory_info(&total,&used,&max_used);
+      if(total > used) {
+        wire_u32(p+FCU_RESOURCE_STATUS_AXI_FREE_BYTES,(uint32_t)(total - used));
+        validity |= 1u << 4;
+      }
+    }
+    wire_u32(p+FCU_RESOURCE_STATUS_VALIDITY_MASK,validity);
     telemetry_link_send(FCU_RESOURCE_STATUS_ID,FCU_RESOURCE_STATUS_CRC,p,FCU_RESOURCE_STATUS_LEN);
   } else if(slot==9) {
     wire_u32(p+FCU_STORAGE_STATUS_CRITICAL_EVENT_DROPS,stats.critical_event_drops);
     wire_u32(p+FCU_STORAGE_STATUS_LOG_DROPS,stats.log_event_drops);
     wire_u32(p+FCU_STORAGE_STATUS_REASON_CODE,19);
+#ifdef FLIGHT_NOR_LOG_ENABLE
+    {
+      /* Latest verified/queued local tuning revision, not an edit-state code. */
+      uint32_t revision = 0u;
+      (void)runtime_tuning_storage_status(&revision);
+      wire_u32(p+FCU_STORAGE_STATUS_SETTINGS_GENERATION,revision);
+    }
+#endif
+    /* Storage state is 1 ready / 2 degraded / 3 unavailable. The device state
+     * comes from the logger's own recording and I/O-error counters. */
+    wire_u16(p+FCU_STORAGE_STATUS_SD_STATE,
+             (uint16_t)(stats.sd_recording ? (stats.sd_write_errors != 0u ? 2u : 1u) : 3u));
+    wire_u16(p+FCU_STORAGE_STATUS_NOR_STATE,
+             (uint16_t)(stats.nor_recording ? (stats.nor_io_errors != 0u ? 2u : 1u) : 3u));
+    /* Bits 0/1 = SD/NOR state provided. Bit 2 = SD free space provided; the
+     * logger measures it on the mounted card, absent cards stay unprovided. */
+    uint32_t storage_validity = 3u;
+    {
+      const uint32_t free_kib = task_logger_free_kib();
+      if(free_kib != UINT32_MAX) {
+        wire_u32(p+FCU_STORAGE_STATUS_FREE_KIB,free_kib);
+        storage_validity |= 4u;
+      }
+    }
+    wire_u32(p+FCU_STORAGE_STATUS_VALIDITY_MASK,storage_validity);
     telemetry_link_send(FCU_STORAGE_STATUS_ID,FCU_STORAGE_STATUS_CRC,p,FCU_STORAGE_STATUS_LEN);
 #if FLIGHT_TELEMETRY_ABI_LOCK
   } else {
@@ -196,18 +283,36 @@ void comm_gcs_publish_flight_status(uint64_t now) {
     telemetry_link_send(FCU_OPERATION_STATUS_ID, FCU_OPERATION_STATUS_CRC, p,
                         FCU_OPERATION_STATUS_LEN);
 
-    memset(p, 0, sizeof(p));
-    wire_u64(p + FCU_PREARM_STATUS_TIME_BOOT_US, now);
-    wire_u64(p + FCU_PREARM_STATUS_BOOT_ID, clock.boot_id);
-    wire_u64(p + FCU_PREARM_STATUS_EVIDENCE_TIME_US, telemetry_prearm.checked_at_us);
-    wire_u32(p + FCU_PREARM_STATUS_PROFILE_ID, PRODUCT_PROFILE_ID);
-    wire_u32(p + FCU_PREARM_STATUS_CHECK_EPOCH, telemetry_prearm.check_epoch);
-    wire_u32(p + FCU_PREARM_STATUS_REASON_CODE, 19u); /* bench output policy */
-    wire_u16(p + FCU_PREARM_STATUS_CHECK_ID, 5u); /* ACTUATOR_OUTPUT_READY */
-    /* A per-check message: inhibited output is an explicit FAIL. */
-    p[FCU_PREARM_STATUS_CHECK_STATE] = 2u; /* FAIL; 3 means WARNING. */
-    telemetry_link_send(FCU_PREARM_STATUS_ID, FCU_PREARM_STATUS_CRC, p,
-                        FCU_PREARM_STATUS_LEN);
+    if (runtime_data_header_is_current(&telemetry_prearm.header, now) &&
+        (telemetry_prearm.state == PREARM_READY || telemetry_prearm.state == PREARM_REJECT)) {
+      static unsigned next_check;
+      static uint32_t previously_blocked;
+      const uint32_t blocked = telemetry_prearm.failed_checks_mask;
+      for (unsigned i = 0; i < PREARM_ID_COUNT; ++i) {
+        const unsigned check = next_check;
+        const uint32_t bit = UINT32_C(1) << check;
+        next_check = (next_check + 1u) % PREARM_ID_COUNT;
+        if (!((blocked | previously_blocked) & bit))
+          continue;
+        fill_telemetry_header(p, now, clock.boot_id);
+        wire_u64(p + FCU_PREARM_STATUS_EVIDENCE_TIME_US, telemetry_prearm.checked_at_us);
+        wire_u32(p + FCU_PREARM_STATUS_PROFILE_ID, PRODUCT_PROFILE_ID);
+        wire_u32(p + FCU_PREARM_STATUS_CHECK_EPOCH, telemetry_prearm.check_epoch);
+        wire_u16(p + FCU_PREARM_STATUS_CHECK_ID, (uint16_t)check);
+        if (blocked & bit) {
+          previously_blocked |= bit;
+          if (!(blocked & (bit - 1u)))
+            wire_u32(p + FCU_PREARM_STATUS_REASON_CODE, telemetry_prearm.primary_reason_code);
+          p[FCU_PREARM_STATUS_CHECK_STATE] = PREARM_ITEM_FAIL;
+        } else {
+          previously_blocked &= ~bit;
+          /* The summary only certifies that this check no longer blocks. */
+          p[FCU_PREARM_STATUS_CHECK_STATE] = PREARM_ITEM_UNKNOWN;
+        }
+        telemetry_link_send(FCU_PREARM_STATUS_ID, FCU_PREARM_STATUS_CRC, p, FCU_PREARM_STATUS_LEN);
+        break;
+      }
+    }
   }
 
   if (have_nav) {
@@ -229,12 +334,30 @@ void comm_gcs_publish_flight_status(uint64_t now) {
                         FCU_NAV_STATUS_LEN);
   }
 
-  /* No physical feedback is available on this output policy. */
-  fill_telemetry_header(p, now, clock.boot_id);
-  wire_u16(p + FCU_ACTUATOR_STATUS_OUTPUT_POLICY_ID, 1u);
-  wire_u32(p + FCU_ACTUATOR_STATUS_REASON_CODE, 19u);
-  telemetry_link_send(FCU_ACTUATOR_STATUS_ID, FCU_ACTUATOR_STATUS_CRC, p,
-                      FCU_ACTUATOR_STATUS_LEN);
+  if (runtime_data_lock(1)) {
+    const ActuatorStatus actuator = runtime_data.actuator;
+    const ActuatorCommitReceipt receipt = runtime_data.receipt;
+    const ActuationPermit permit = runtime_data.control_plan.permit;
+    const VehicleDirective *directive = &runtime_data.control_plan.directive;
+    const uint16_t output_policy = directive->policy_id;
+    const ContractHeader directive_header = directive->header;
+    runtime_data_unlock();
+    if (runtime_data_header_is_current(&actuator.header, now) &&
+        runtime_data_header_is_current(&directive_header, now)) {
+      fill_telemetry_header(p, now, clock.boot_id);
+      wire_u32(p + FCU_ACTUATOR_STATUS_AVAILABLE_MASK, actuator.available_mask);
+      wire_u16(p + FCU_ACTUATOR_STATUS_FEEDBACK_CAPABILITY, (uint16_t)actuator.feedback_valid_mask);
+      wire_u16(p + FCU_ACTUATOR_STATUS_OUTPUT_POLICY_ID, output_policy);
+      if (have_fms)
+        wire_u32(p + FCU_ACTUATOR_STATUS_PERMIT_EPOCH, fms.permit_epoch);
+      if (runtime_data_header_is_current(&receipt.header, now)) {
+        wire_u32(p + FCU_ACTUATOR_STATUS_CONTROL_SEQUENCE, receipt.applied_control_sequence);
+      }
+      if (runtime_data_header_is_current(&permit.header, now))
+        wire_u32(p + FCU_ACTUATOR_STATUS_REASON_CODE, permit.reason_code);
+      telemetry_link_send(FCU_ACTUATOR_STATUS_ID, FCU_ACTUATOR_STATUS_CRC, p, FCU_ACTUATOR_STATUS_LEN);
+    }
+  }
 
   if (time_get_status(&time) == STATUS_OK &&
       time_get_local_discipline_status(&discipline) == STATUS_OK) {
@@ -306,6 +429,53 @@ void comm_gcs_publish_standard_navigation(uint64_t now)
     }
     telemetry_link_send(32, 185, p, 28); /* LOCAL_POSITION_NED */
   }
+}
+
+bool comm_gcs_publish_geographic(uint64_t now, bool home_message)
+{
+  NavigationSnapshot nav;
+  NavigationOriginSnapshot origin;
+  ProductHomeTargetSnapshot home;
+  ContractHeader directive_header;
+  if (!runtime_running() || !runtime_data_lock(1))
+    return false;
+  nav = runtime_data.nav;
+  origin = runtime_data.gcs_origin;
+  home = runtime_data.control_plan.directive.payload.home;
+  directive_header = runtime_data.control_plan.directive.header;
+  runtime_data_unlock();
+  if (!runtime_data_header_is_current(&nav.header, now) ||
+      !runtime_data_header_is_current(&origin.header, now) ||
+      !runtime_data_header_is_current(&directive_header, now))
+    return false;
+
+  double geoid = (origin.valid_mask & 4u) ? origin.geoid_separation_m : NAN;
+#ifndef FLIGHT_SIM_LINK
+  if (!(origin.valid_mask & 4u)) {
+    GnssSample fix;
+    double msl, north_scale, east_scale;
+    if (sensor_gnss_latest(now, &fix, &msl) && fix.fix_type >= GNSS_FIX_SINGLE &&
+        (fix.quality_flags & GNSS_Q_POSITION_VALID) &&
+        mavlink_local_scale(&origin, &north_scale, &east_scale) &&
+        hypot((fix.latitude_deg - origin.latitude_deg) * north_scale,
+              remainder(fix.longitude_deg - origin.longitude_deg, 360.0) * east_scale)
+                <= origin.local_radius_limit_m)
+      geoid = fix.altitude_m - msl;
+  }
+#endif
+  uint8_t payload[FLIGHT_MAV_HOME_POSITION_LEN];
+  if (home_message) {
+    if (!mavlink_home_position(payload, &nav, &origin, &home, now, geoid))
+      return false;
+    telemetry_link_send(FLIGHT_MAV_HOME_POSITION, FLIGHT_MAV_HOME_POSITION_CRC, payload,
+                        FLIGHT_MAV_HOME_POSITION_LEN);
+  } else {
+    if (!mavlink_global_position(payload, &nav, &origin, &home, now, geoid))
+      return false;
+    telemetry_link_send(FLIGHT_MAV_GLOBAL_POSITION, FLIGHT_MAV_GLOBAL_POSITION_CRC, payload,
+                        FLIGHT_MAV_GLOBAL_POSITION_LEN);
+  }
+  return true;
 }
 
 #ifndef FLIGHT_SIM_LINK
@@ -387,7 +557,9 @@ void comm_gcs_publish_standard_status(uint64_t now)
   FmsStateSnapshot fms = {0};
   uint8_t heartbeat[9] = {0,0,0,0,2,0,1,3,3}; /* CUSTOM_MODE_ENABLED */
   uint8_t status[31] = {0};
-  if (!runtime_get_fms(&fms, &telemetry_prearm) && runtime_data_header_is_current(&fms.header, now)) {
+  const bool have_fms = runtime_get_fms(&fms, &telemetry_prearm) == STATUS_OK &&
+                        runtime_data_header_is_current(&fms.header, now);
+  if (have_fms) {
     wire_u32(heartbeat, fms.flight_mode);
     if (fms.arm_state == ARM_STATE_ARMED) {
       heartbeat[6] |= 128; /* SAFETY_ARMED */
@@ -396,10 +568,31 @@ void comm_gcs_publish_standard_status(uint64_t now)
     if (fms.failsafe_level >= FAILSAFE_ACTION_REQUIRED) heartbeat[7] = 5; /* CRITICAL */
   }
   telemetry_link_send(0, 50, heartbeat, sizeof(heartbeat));
-  /* BENCH_INHIBIT always fails the actuator readiness check. */
-  write_standard_sensor_status(status, 0, comm_rc_status(now));
-  wire_u16(status + 14, UINT16_MAX); /* battery voltage unknown */
-  wire_u16(status + 16, UINT16_MAX); /* battery current unknown (-1) */
+  const bool ready = have_fms && runtime_data_header_is_current(&telemetry_prearm.header, now) &&
+                     telemetry_prearm.state == PREARM_READY;
+  write_standard_sensor_status(status, ready, comm_rc_status(now));
+  uint16_t voltage_mv = UINT16_MAX;
+  int16_t current_ca = -1;
+#if defined(FLIGHT_INA228) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+  uint8_t energy = ENERGY_UNKNOWN;
+  runtime_power_telemetry(&voltage_mv, &current_ca, &energy);
+#endif
+  wire_u16(status + 14, voltage_mv);
+  wire_u16(status + 16, (uint16_t)current_ca);
   status[30] = UINT8_MAX; /* battery remaining unknown (-1) */
   telemetry_link_send(1, 124, status, sizeof(status));
+#if defined(FLIGHT_INA228) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+  uint8_t battery[41] = {0};
+  memset(battery, 0xff, 8u); /* Consumed charge and energy are unknown. */
+  wire_u16(battery + 8, INT16_MAX);
+  memset(battery + 10, 0xff, 20u); /* Only the total pack voltage is measured. */
+  wire_u16(battery + 10, voltage_mv);
+  wire_u16(battery + 30, (uint16_t)current_ca);
+  battery[33] = 1u; /* MAV_BATTERY_FUNCTION_ALL */
+  battery[34] = 1u; /* MAV_BATTERY_TYPE_LIPO */
+  battery[35] = UINT8_MAX;
+  battery[40] = energy == ENERGY_NORMAL ? 1u : energy == ENERGY_LOW ? 2u :
+                energy == ENERGY_CRITICAL ? 3u : 0u;
+  telemetry_link_send(147, 154, battery, sizeof(battery));
+#endif
 }

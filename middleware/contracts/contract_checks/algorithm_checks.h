@@ -34,6 +34,7 @@
  * state initialization, so it keeps the UTC LOCKED bound. */
 #define GNSS_ORIGIN_MAX_UNCERTAINTY_US 100u
 #define BARO_BRACKET_MAX_UNCERTAINTY_US 8050u
+#define POWER_BRACKET_MAX_UNCERTAINTY_US 10000u
 
 static inline uint32_t source_event_validity_us(uint16_t source_id) {
   if (source_id == SOURCE_IMU) return IMU_EVENT_VALIDITY_US;
@@ -68,6 +69,12 @@ static inline uint64_t min_time(uint64_t a, uint64_t b) {
   return a < b ? a : b;
 }
 static inline int header_valid(const ContractHeader *h, uint64_t now) {
+  const int power_bracket = h && h->source_id == SOURCE_PLATFORM &&
+      h->message_type == MSG_PRODUCT_FMS_INPUT_EXTENSION &&
+      h->timestamp_quality == TIMESTAMP_QUALITY_RECEIVE_TIME_ESTIMATED &&
+      (h->timestamp_flags & TIMESTAMP_FLAG_EVENT_BRACKETED) &&
+      h->event_time_uncertainty_us > 0u &&
+      h->event_time_uncertainty_us <= POWER_BRACKET_MAX_UNCERTAINTY_US;
   return h && h->schema_major == CONTRACT_SCHEMA_MAJOR &&
          h->schema_minor == CONTRACT_SCHEMA_MINOR &&
          h->profile_id == PRODUCT_PROFILE_ID && h->boot_id &&
@@ -79,7 +86,7 @@ static inline int header_valid(const ContractHeader *h, uint64_t now) {
           * is no second private 20 ms event-age gate in consumers. The
           * uncertainty bound is source-specific (GNSS degraded aiding up to
           * 1 ms, native sources 100 us). */
-         (h->event_time_uncertainty_us <= source_event_uncertainty_limit_us(h->source_id) ||
+         (power_bracket || h->event_time_uncertainty_us <= source_event_uncertainty_limit_us(h->source_id) ||
           (h->source_id == SOURCE_BARO &&
            h->timestamp_quality == TIMESTAMP_QUALITY_RECEIVE_TIME_ESTIMATED &&
            (h->timestamp_flags & TIMESTAMP_FLAG_EVENT_BRACKETED) &&
@@ -89,12 +96,12 @@ static inline int header_valid(const ContractHeader *h, uint64_t now) {
          /* Bench profile only: a declared receive-time estimate is acceptable
           * for the slow natively-polled sources so no valid conversion is
           * dropped before M3; the 15 ms bound is carried in the header. */
-         ((h->timestamp_quality >= TIMESTAMP_QUALITY_HARDWARE_CAPTURED &&
+         (power_bracket || (h->timestamp_quality >= TIMESTAMP_QUALITY_HARDWARE_CAPTURED &&
            h->timestamp_quality <= TIMESTAMP_QUALITY_EXTERNAL_MAPPED) ||
           (h->timestamp_quality == TIMESTAMP_QUALITY_RECEIVE_TIME_ESTIMATED &&
            (h->source_id == SOURCE_BARO || h->source_id == SOURCE_MAG)));
 #else
-         ((h->timestamp_quality >= TIMESTAMP_QUALITY_HARDWARE_CAPTURED &&
+         (power_bracket || (h->timestamp_quality >= TIMESTAMP_QUALITY_HARDWARE_CAPTURED &&
            h->timestamp_quality <= TIMESTAMP_QUALITY_EXTERNAL_MAPPED) ||
           (h->timestamp_quality == TIMESTAMP_QUALITY_RECEIVE_TIME_ESTIMATED &&
            h->source_id == SOURCE_BARO &&

@@ -18,12 +18,27 @@ static int is_rc_setup(const char *name)
            strncmp(name, "RC_REV_", 7u) == 0;
 }
 
-/* Expose tuning and RC setup over MAVLink. Calibration results are owned by
- * the calibration commands, and geometry is part of the compiled model. */
+/* Safety limits are consumed by the FMS at runtime start; they persist in the
+ * tuning journal like controller gains. */
+static int is_safety_config(const char *name)
+{
+    return strncmp(name, "SAF_", 4u) == 0;
+}
+
+/* Expose the entire ground parameter catalog over MAVLink: controller tuning,
+ * vehicle model geometry, RC setup and calibration results. The ground station
+ * is the owner-facing configuration surface, so nothing in the catalog stays
+ * hidden; writes are still validated by parameter_store_set(). */
 static int parameter_is_exposed(unsigned index)
 {
-    const char *name = ground_parameters[index].name;
-    return strncmp(name, "CTL_", 4u) == 0 || strcmp(name, "VEH_MASS") == 0 || is_rc_setup(name);
+    return index < GROUND_PARAMETER_COUNT;
+}
+
+int parameter_store_is_tuning(unsigned index)
+{
+    const char *name = parameter_store_name(index);
+    return parameter_store_writable(index) &&
+           (strncmp(name, "CTL_", 4u) == 0 || is_safety_config(name));
 }
 
 static void build_exposed_indices(void)
@@ -101,7 +116,8 @@ float parameter_store_value(unsigned index)
 
 int parameter_store_writable(unsigned index)
 {
-    return index < GROUND_PARAMETER_COUNT && ground_parameters[index].writable;
+    return index < GROUND_PARAMETER_COUNT && ground_parameters[index].writable &&
+           strcmp(ground_parameters[index].name, "VEH_MASS") != 0;
 }
 
 int parameter_store_find(const char *name)
@@ -148,6 +164,16 @@ int parameter_store_set(unsigned index, float value)
         value > ground_parameters[index].maximum)
         return 0;
     const char *name = ground_parameters[index].name;
+    if (is_safety_config(name)) {
+        /* The FMS consumes safety limits at runtime start, so only the stored
+         * value changes here; the tuning value hook persists it. */
+        if (values[index] != value) {
+            values[index] = value;
+            if (value_hook)
+                value_hook(index);
+        }
+        return 1;
+    }
     if (is_rc_setup(name)) {
         if (!valid_rc_setup(name, value))
             return 0;
@@ -271,5 +297,92 @@ int parameter_store_restore_calibration(const uint32_t uid[3], const uint8_t *by
             return 0;
     for (unsigned i = 0; i < CALIBRATION_COUNT; ++i)
         values[indices[i]] = restored[i];
+    return 1;
+}
+
+enum { TUNING_HEADER = 24u, TUNING_SCHEMA = 1u };
+
+/* Retain the version 1 layout for records written before mass became a
+ * read-only product parameter. */
+static bool tuning_record_field(unsigned index)
+{
+    return parameter_store_is_tuning(index) || strcmp(ground_parameters[index].name, "VEH_MASS") == 0;
+}
+
+/* Bind the ordered values to the catalog field names and compiled controller
+ * configuration. Catalog reordering and profile changes cannot remap gains. */
+static size_t tuning_layout(uint32_t *schema)
+{
+    uint32_t hash = 2166136261u;
+    size_t length = TUNING_HEADER;
+    for (unsigned i = 0; i < GROUND_PARAMETER_COUNT; ++i) {
+        if (!tuning_record_field(i))
+            continue;
+        for (unsigned j = 0; j < sizeof(ground_parameters[i].name); ++j)
+            hash = (hash ^ (uint8_t)ground_parameters[i].name[j]) * 16777619u;
+        length += sizeof(float);
+    }
+    *schema = hash;
+    return length;
+}
+
+size_t parameter_store_encode_tuning(const uint32_t uid[3], uint32_t config_hash,
+                                    uint8_t *bytes, size_t capacity)
+{
+    uint32_t schema;
+    const size_t length = tuning_layout(&schema);
+    if (!catalog_initialized || !uid || !config_hash || !bytes || capacity < length)
+        return 0u;
+    write_calibration_word(bytes, TUNING_SCHEMA);
+    write_calibration_word(bytes + 4u, schema);
+    write_calibration_word(bytes + 8u, config_hash);
+    for (unsigned i = 0; i < 3u; ++i)
+        write_calibration_word(bytes + 12u + 4u * i, uid[i]);
+    size_t offset = TUNING_HEADER;
+    for (unsigned i = 0; i < GROUND_PARAMETER_COUNT; ++i) {
+        if (!tuning_record_field(i))
+            continue;
+        uint32_t word;
+        memcpy(&word, &values[i], sizeof(word));
+        write_calibration_word(bytes + offset, word);
+        offset += sizeof(word);
+    }
+    return length;
+}
+
+int parameter_store_restore_tuning(const uint32_t uid[3], uint32_t config_hash,
+                                   const uint8_t *bytes, size_t length,
+                                   Status (*apply)(const ProductControllerConfigPayload *))
+{
+    uint32_t schema;
+    const size_t expected = tuning_layout(&schema);
+    if (!catalog_initialized || !uid || !config_hash || !bytes || !apply || length != expected ||
+        calibration_word(bytes) != TUNING_SCHEMA || calibration_word(bytes + 4u) != schema ||
+        calibration_word(bytes + 8u) != config_hash)
+        return 0;
+    for (unsigned i = 0; i < 3u; ++i)
+        if (calibration_word(bytes + 12u + i * 4u) != uid[i])
+            return 0;
+
+    float candidate[GROUND_PARAMETER_COUNT];
+    memcpy(candidate, values, sizeof(candidate));
+    size_t offset = TUNING_HEADER;
+    for (unsigned i = 0; i < GROUND_PARAMETER_COUNT; ++i) {
+        if (!tuning_record_field(i))
+            continue;
+        const uint32_t word = calibration_word(bytes + offset);
+        offset += sizeof(word);
+        if (!parameter_store_is_tuning(i))
+            continue; /* Keep the product mass with which M5 starts. */
+        memcpy(&candidate[i], &word, sizeof(word));
+        if (!isfinite(candidate[i]) || candidate[i] < ground_parameters[i].minimum ||
+            candidate[i] > ground_parameters[i].maximum)
+            return 0;
+    }
+    ProductControllerConfigPayload payload = {0};
+    ground_payload_from_values(&payload, candidate);
+    if (apply(&payload) != STATUS_OK)
+        return 0;
+    memcpy(values, candidate, sizeof(candidate));
     return 1;
 }

@@ -16,6 +16,7 @@ void comm_gcs_publish_event_telemetry(void);
 void comm_gcs_publish_flight_status(uint64_t now_us);
 void comm_gcs_publish_standard_navigation(uint64_t now_us);
 void comm_gcs_publish_standard_status(uint64_t now_us);
+bool comm_gcs_publish_geographic(uint64_t now_us, bool home_message);
 #ifndef FLIGHT_SIM_LINK
 void comm_gcs_publish_raw_gps(uint64_t now_us);
 #endif

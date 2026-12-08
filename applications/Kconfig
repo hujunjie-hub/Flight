@@ -72,12 +72,12 @@ config FLIGHT_M3_NATIVE_FULL_RATE
       event time, source policy and innovation gates.
 
 config FLIGHT_BENCH_TUNING
-    bool "Enable local session tuning in the bench console"
+    bool "Enable local controller tuning in the bench console"
     default y
     depends on FLIGHT_RUNTIME_ENABLE && FINSH_USING_MSH
     help
       Allows local changes to control gains while disarmed and output
-      inhibited. A reboot reloads the compiled settings.
+      inhibited. Native builds with NOR storage save verified changes.
 
 config FLIGHT_RUNTIME_TARGET_VALIDATION
     bool "Enable RT-Thread target lifecycle and ISR validation command"
@@ -98,6 +98,42 @@ config FLIGHT_SKIP_ABI_LOCK
       Use the current source contracts for HIL without checking or advertising
       the released ABI fingerprint. The HIL wire protocol and runtime contract
       checks are still in effect.
+
+config FLIGHT_INA228
+    bool "Read the INA228 power monitor on I2C2"
+    default y
+    depends on FLIGHT_RUNTIME_ENABLE && BSP_USING_HARD_I2C2 && !FLIGHT_SIM_LINK
+
+if FLIGHT_INA228
+config FLIGHT_INA228_ADDRESS
+    hex "INA228 7-bit I2C address"
+    range 0x40 0x4f
+    default 0x40
+
+config FLIGHT_INA228_SHUNT_UOHM
+    int "INA228 shunt resistance in microohms"
+    range 1 100000
+    default 500
+
+config FLIGHT_INA228_REVERSE
+    bool "Reverse INA228 current polarity"
+    default n
+
+config FLIGHT_BATTERY_ARM_MV
+    int "Verified minimum pack voltage for arming (0 disables voltage-based battery policy)"
+    range 0 85000
+    default 0
+
+config FLIGHT_BATTERY_LOW_MV
+    int "Verified pack low-voltage limit (0 disables voltage-based battery policy)"
+    range 0 85000
+    default 0
+
+config FLIGHT_BATTERY_CRITICAL_MV
+    int "Verified pack critical voltage limit (0 disables voltage-based battery policy)"
+    range 0 85000
+    default 0
+endif
 
 config FLIGHT_LOGGER_ENABLE
     bool "Record Flight data on SD"

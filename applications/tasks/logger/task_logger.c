@@ -4,10 +4,13 @@
 
 #include "task_config.h"
 #include "runtime_internal.h"
+#include "task_log_export.h"
 #include "sample_acquisition/sensor_input.h"
 #include <dfs_file.h>
+#include <dfs_fs.h>
 #include <errno.h>
 #include <rtdbg.h>
+#include <sys/statfs.h>
 
 #define LOG_SD_DEVICE "sd"
 #define LOG_ROOT "/LOG"
@@ -33,7 +36,9 @@ static const char state_header[] =
     "commit_time_s,commit_result,applied_sequence,committed_0_mN,committed_1_mN,"
     "committed_2_mN,committed_3_mN,event_drops,hil_build,"
     "time_epoch,pps_state,pps_rate_ppb,utc_valid,gnss_arrival_s,gnss_fix,gnss_sats,"
-    "gnss_flags,gnss_unmapped,gnss_rejected\n";
+    "gnss_flags,gnss_unmapped,gnss_rejected,"
+    "battery_mv,battery_current_ca,battery_energy,guidance_state,guidance_reason,"
+    "permit_reason,actuator_fault_mask\n";
 static const char event_header[] =
     "boot_id_hex,event_time_s,event_id,source_id,reason_namespace,reason_code,severity,"
     "authority_epoch,directive_epoch,permit_epoch,time_epoch\n";
@@ -42,11 +47,36 @@ typedef struct {
     struct dfs_file state;
     struct dfs_file events;
     uint32_t next_directory;
+    uint32_t active_directory;
     uint32_t bytes;
     bool mounted;
     bool state_open;
     bool events_open;
 } LogSession;
+
+/* Free space of the mounted SD card, refreshed on every flush. UINT32_MAX
+ * means "not measured" so the ground station never sees a fake zero. */
+static volatile uint32_t sd_free_kib = UINT32_MAX;
+
+uint32_t task_logger_free_kib(void)
+{
+    return sd_free_kib;
+}
+
+static void update_free_space(void)
+{
+    struct statfs info;
+    if (dfs_statfs("/", &info) == 0 && info.f_bsize > 0u)
+    {
+        const uint64_t bytes = (uint64_t)info.f_bfree * (uint64_t)info.f_bsize;
+        const uint64_t kib = bytes / 1024u;
+        sd_free_kib = (uint32_t)(kib > UINT32_MAX ? UINT32_MAX : kib);
+    }
+    else
+    {
+        sd_free_kib = UINT32_MAX;
+    }
+}
 
 static bool log_write(LogSession *session, struct dfs_file *file, const char *data, size_t length)
 {
@@ -58,6 +88,9 @@ static bool log_write(LogSession *session, struct dfs_file *file, const char *da
 
 static void log_close(LogSession *session)
 {
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+    log_export_worker_close();
+#endif
     if (session->events_open)
     {
         (void)dfs_file_close(&session->events);
@@ -70,6 +103,7 @@ static void log_close(LogSession *session)
     }
     if (session->mounted && dfs_unmount("/") == 0)
         session->mounted = false;
+    sd_free_kib = UINT32_MAX;
 }
 
 static int log_create_directory(const char *path)
@@ -104,6 +138,7 @@ static bool log_open(LogSession *session)
             continue;
         if (result != 0)
             return false;
+        session->active_directory = id;
 
         fd_init(&session->state);
         (void)rt_snprintf(path, sizeof(path), "%s/STATE.CSV", directory);
@@ -141,6 +176,8 @@ static bool log_state(LogSession *session, const ClockInstant *clock)
     ActuatorDemand demand;
     ActuatorCommitReceipt receipt;
     uint32_t event_drops;
+    uint16_t guidance_state, guidance_reason, permit_reason;
+    uint32_t actuator_fault;
     if (!runtime_data_lock(0))
         return true;
 
@@ -150,6 +187,12 @@ static bool log_state(LogSession *session, const ClockInstant *clock)
     demand = runtime_data.demand;
     receipt = runtime_data.receipt;
     event_drops = runtime_stats.log_event_drops;
+    const GuidanceStatus *guidance = &runtime_data.control_plan.guidance_status;
+    const ActuationPermit *permit = &runtime_data.control_plan.permit;
+    guidance_state = guidance->guidance_state;
+    guidance_reason = guidance->reason_code;
+    permit_reason = permit->reason_code;
+    actuator_fault = runtime_data.actuator.fault_mask;
     runtime_data_unlock();
 
     LocalTimebaseDisciplineStatus discipline = {0};
@@ -160,6 +203,12 @@ static bool log_state(LogSession *session, const ClockInstant *clock)
     if (time_get_status(&time) != STATUS_OK)
         time.utc_valid = 0u;
     sensor_gnss_log_status(&gnss);
+    uint16_t voltage_mv = UINT16_MAX;
+    int16_t current_ca = -1;
+    uint8_t battery_energy = 0;
+#if defined(FLIGHT_INA228) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+    runtime_power_telemetry(&voltage_mv, &current_ca, &battery_energy);
+#endif
 
 #ifdef FLIGHT_SIM_LINK
     const unsigned hil = 1;
@@ -180,7 +229,8 @@ static bool log_state(LogSession *session, const ClockInstant *clock)
         LOG_TIME_FORMAT ",%u,%u,%u,%u,%u,%u,"
         LOG_TIME_FORMAT ",%u,%u,%d,%d,%d,%d,"
         LOG_TIME_FORMAT ",%u,%u,%d,%d,%d,%d,%u,%u,"
-        "%u,%u,%d,%u," LOG_TIME_FORMAT ",%u,%u,%u,%u,%u\n",
+        "%u,%u,%d,%u," LOG_TIME_FORMAT ",%u,%u,%u,%u,%u,"
+        "%u,%d,%u,%u,%u,%u,%u\n",
         LOG_BOOT_ARGS(clock->boot_id), LOG_TIME_ARGS(clock->monotonic_us),
         LOG_TIME_ARGS(imu.header.timestamp_sample_us), (unsigned)imu.sample_sequence,
         (unsigned)imu.quality_flags,
@@ -206,7 +256,9 @@ static bool log_state(LogSession *session, const ClockInstant *clock)
         (unsigned)clock->time_epoch, (unsigned)discipline.discipline_state,
         (int)discipline.rate_correction_ppb, (unsigned)time.utc_valid,
         LOG_TIME_ARGS(gnss.arrival_us), (unsigned)gnss.fix_type, (unsigned)gnss.satellites,
-        (unsigned)gnss.flags, (unsigned)gnss.unmapped, (unsigned)gnss.rejected);
+        (unsigned)gnss.flags, (unsigned)gnss.unmapped, (unsigned)gnss.rejected,
+        (unsigned)voltage_mv, (int)current_ca, (unsigned)battery_energy, (unsigned)guidance_state,
+        (unsigned)guidance_reason, (unsigned)permit_reason, (unsigned)actuator_fault);
 
     return length > 0 && (size_t)length < sizeof(row) &&
         log_write(session, &session->state, row, (size_t)length);
@@ -264,11 +316,23 @@ static void task_logger_entry(void *parameter)
         storage_unavailable = false;
         runtime_stats.sd_recording = true;
 
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+        const rt_tick_t record_period = rt_tick_from_millisecond(TASK_LOGGER_PERIOD_MS);
+        const rt_tick_t export_period = rt_tick_from_millisecond(TASK_COMMUNICATION_PERIOD_MS);
+        rt_tick_t last_record = rt_tick_get() - record_period;
+#else
         rt_tick_t last = rt_tick_get();
+#endif
         uint64_t last_flush = runtime_now_us();
         bool write_ok = true;
         while (runtime_running() && session.bytes < LOG_SESSION_BYTES)
         {
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+            const rt_tick_t tick = rt_tick_get();
+            if (tick - last_record >= record_period)
+            {
+                last_record = tick;
+#endif
             if (clock_read(&clock) == STATUS_OK)
             {
                 write_ok = log_state(&session, &clock) && log_events(&session);
@@ -276,11 +340,22 @@ static void task_logger_entry(void *parameter)
                 {
                     write_ok = dfs_file_flush(&session.state) == 0 && dfs_file_flush(&session.events) == 0;
                     last_flush = clock.monotonic_us;
+                    update_free_space();
                 }
                 if (!write_ok)
                     break;
             }
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+            }
+            const bool export_active = log_export_worker_step(session.active_directory);
+            const rt_tick_t elapsed = rt_tick_get() - last_record;
+            rt_tick_t delay = elapsed < record_period ? record_period - elapsed : 1u;
+            if (export_active && delay > export_period)
+                delay = export_period;
+            rt_thread_delay(delay);
+#else
             rt_thread_delay_until(&last, rt_tick_from_millisecond(TASK_LOGGER_PERIOD_MS));
+#endif
         }
         runtime_stats.sd_recording = false;
         log_close(&session);

@@ -17,11 +17,12 @@
 | `ground_parameters.json` | QGC 元数据生成器、审计 |
 | `ground_parameters.md` | 人工核对 |
 
-当前固件目录有 **127 项**，MAVLink 参数列表公开其中 **66 项**，
-包括 `CTL_*`、`VEH_MASS`、`RC_MODE_*`、`RC_AUX_*` 和 `RC_REV_*`。方向反转使用 0 或 1。
+当前固件目录有 **127 项**，MAVLink 参数列表公开全部 **127 项**：
+`CTL_*`、`VEH_*`、`RC_MODE_*`、`RC_AUX_*`、`RC_REV_*`、遥控行程参数
+（`RC_MIN/MAX/TRIM_*`、`RC_CAL_OK`）以及 `CAL_*` 校准结果。方向反转使用 0 或 1。
 后文的 r5 验收记录对应当时的 H723 与 SIL 参数集。
 
-以下参数由固件内部使用：
+以下参数由固件内部使用（仍可经 MAVLink 读取；写入由参数协议校验）：
 
 | 类别 | 原因 |
 |---|---|

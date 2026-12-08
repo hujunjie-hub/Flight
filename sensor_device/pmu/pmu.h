@@ -1,9 +1,4 @@
-/* Current monitor on I2C2, native RT-Thread device.
- *
- * The fitted part is not specified yet, so the device exposes only a bounded
- * register read via rt_device_control. No model, address or scaling is
- * guessed and no configuration write is performed.
- */
+/* Current monitor transport on I2C2. */
 #ifndef PMU_H
 #define PMU_H
 
@@ -14,6 +9,7 @@
 #define CURRENT_MONITOR_DEVICE_NAME "current"
 
 #define CURRENT_MONITOR_CTRL_READ_REGISTERS (RT_DEVICE_CTRL_BASE(Miscellaneous) + 0x10)
+#define CURRENT_MONITOR_CTRL_WRITE_REGISTER (RT_DEVICE_CTRL_BASE(Miscellaneous) + 0x11)
 
 struct current_monitor_request
 {

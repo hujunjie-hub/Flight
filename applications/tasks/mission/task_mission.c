@@ -133,6 +133,7 @@ static bool task_mission_step(rt_tick_t next_release) {
    * the 4 KiB mission stack: the bench closed-loop output had reached 92.5%
    * of the product stack before this change. */
   static FmsInputView input;
+  static FaultSummary fault_summary;
   static GuidanceInput gin;
   OperationRequest requests[PRODUCT_MAX_PENDING_OPERATION_REQUESTS];
   OperatorInput op;
@@ -263,6 +264,10 @@ static bool task_mission_step(rt_tick_t next_release) {
   if(have_op) input.presence_mask|=FMS_INPUT_HAS_OPERATOR;
   if(input.mission_candidate) input.presence_mask|=FMS_INPUT_HAS_MISSION_CANDIDATE;
   input.evaluation_time_us = now;
+  if (runtime_build_fault_summary(&input, &fault_summary)) {
+    input.fault_summary = &fault_summary;
+    input.presence_mask |= FMS_INPUT_HAS_FAULT_SUMMARY;
+  }
 
   /* FMS owns initialization of this output, including the not-ready case.
    * The task keeps the workspace off its stack. */
@@ -444,12 +449,24 @@ static bool task_mission_step(rt_tick_t next_release) {
   ++runtime_data.bundle_revision;
   ++runtime_data.plan_revision;
   {
+    const uint32_t evidence = fms_output.decision_event.evidence_mask;
+    const bool failsafe_changed = planning_status == STATUS_OK &&
+      (runtime_data.fms.failsafe_level != fms_output.state_snapshot.failsafe_level ||
+       runtime_data.fms_failsafe_evidence != evidence);
+    const bool fault_changed = input.fault_summary &&
+      (runtime_data.fault_summary.fault_domain_mask != fault_summary.fault_domain_mask ||
+       runtime_data.fault_summary.highest_severity_fault_id != fault_summary.highest_severity_fault_id ||
+       runtime_data.fault_summary.active_fault_count != fault_summary.active_fault_count);
     int changed = runtime_data.fms.arm_state != fms_output.state_snapshot.arm_state ||
       runtime_data.fms.authority_epoch != fms_output.state_snapshot.authority_epoch ||
       runtime_data.fms.directive_epoch != fms_output.state_snapshot.directive_epoch ||
       runtime_data.fms.failsafe_level != fms_output.state_snapshot.failsafe_level;
     runtime_data.fms = fms_output.state_snapshot;
     runtime_data.prearm = fms_output.prearm_result;
+    if (planning_status == STATUS_OK)
+      runtime_data.fms_failsafe_evidence = evidence;
+    if (input.fault_summary)
+      runtime_data.fault_summary = fault_summary;
 #if defined(FLIGHT_M5_HOST_PLANNER) || defined(FLIGHT_GCS_SIGNING_ENABLED)
     runtime_data.mission_status = fms_output.mission_status;
 #endif
@@ -476,10 +493,16 @@ static bool task_mission_step(rt_tick_t next_release) {
 #endif
     }
     runtime_data_set_event_epochs(&fms_output.state_snapshot);
+    if (fault_changed)
+      runtime_data_record_event(SOURCE_PLATFORM, RUNTIME_EVENT_FAULT_SUMMARY,
+          fault_summary.highest_severity_fault_id, fault_summary.highest_severity, runtime_now_us());
+    if (failsafe_changed)
+      runtime_data_record_event(SOURCE_M4, RUNTIME_EVENT_FMS_FAILSAFE, evidence,
+          fms_output.state_snapshot.failsafe_level, runtime_now_us());
     if (changed)
     {
       runtime_data_record_event(SOURCE_M4, 0, fms_output.decision_event.reason_code,
-          fms_output.state_snapshot.failsafe_level ? 1u : 0u, runtime_now_us());
+          fms_output.state_snapshot.failsafe_level, runtime_now_us());
     }
   }
 #ifdef FLIGHT_BENCH_CLOSED_LOOP

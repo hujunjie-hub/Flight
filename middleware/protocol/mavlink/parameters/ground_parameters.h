@@ -140,8 +140,14 @@ static const GroundParameter ground_parameters[] = {
     {"RC_AUX_14", 0.000000000e+00f, 0.000000000e+00f, 4.000000000e+00f, 1},
     {"RC_AUX_15", 0.000000000e+00f, 0.000000000e+00f, 4.000000000e+00f, 1},
     {"RC_AUX_16", 0.000000000e+00f, 0.000000000e+00f, 4.000000000e+00f, 1},
+    {"SAF_RC_LOST_MS", 3.000000000e+02f, 5.000000000e+01f, 2.000000000e+03f, 1},
+    {"SAF_RC_BACK_MS", 3.000000000e+02f, 0.000000000e+00f, 5.000000000e+03f, 1},
+    {"SAF_NAV_ENT_MS", 2.000000000e+02f, 0.000000000e+00f, 5.000000000e+03f, 1},
+    {"SAF_ATT_STD_RAD", 1.500000000e-01f, 1.000000000e-02f, 1.000000000e+00f, 1},
+    {"SAF_POS_STD_M", 1.000000000e+00f, 1.000000000e-01f, 1.000000000e+01f, 1},
+    {"SAF_GEOFENCE", 0.000000000e+00f, 0.000000000e+00f, 1.000000000e+00f, 1},
 };
-enum { GROUND_PARAMETER_COUNT = 127 };
+enum { GROUND_PARAMETER_COUNT = 133 };
 
 static void ground_configure_controller(ProductControllerConfig *config)
 {
@@ -374,6 +380,28 @@ static void ground_values_from_payload(float *v,
     v[67] = p->motor_yaw_torque_ratio_m[1];
     v[68] = p->motor_yaw_torque_ratio_m[2];
     v[69] = p->motor_yaw_torque_ratio_m[3];
+}
+
+/* Ground safety group appended after the controller fields. The runtime
+ * overlays these values onto the FMS payload before the FMS starts. */
+enum {
+    GROUND_SAF_RC_LOST_MS = GROUND_PARAMETER_COUNT - 6,
+    GROUND_SAF_RC_BACK_MS,
+    GROUND_SAF_NAV_ENT_MS,
+    GROUND_SAF_ATT_STD_RAD,
+    GROUND_SAF_POS_STD_M,
+    GROUND_SAF_GEOFENCE
+};
+
+static void ground_fms_payload_from_values(ProductFmsConfigPayload *p,
+                                           const float *v)
+{
+    p->rc_lost_timeout_us = (uint32_t)(v[GROUND_SAF_RC_LOST_MS] * 1000.0f + 0.5f);
+    p->rc_recovery_dwell_us = (uint32_t)(v[GROUND_SAF_RC_BACK_MS] * 1000.0f + 0.5f);
+    p->nav_enter_dwell_us = (uint32_t)(v[GROUND_SAF_NAV_ENT_MS] * 1000.0f + 0.5f);
+    p->attitude_std_limit_rad = v[GROUND_SAF_ATT_STD_RAD];
+    p->horizontal_position_std_limit_m = v[GROUND_SAF_POS_STD_M];
+    p->geofence_required = v[GROUND_SAF_GEOFENCE] >= 0.5f ? 1u : 0u;
 }
 
 #endif

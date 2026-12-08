@@ -23,6 +23,8 @@ group = []
 sensor_probe = ' -DFLIGHT_M3_COST_PROBE' if os.environ.get('FLIGHT_M3_COST_PROBE') else ''
 group.extend(DefineGroup('FlightSensors', sources, depend=['BSP_USING_FLIGHT_DRIVERS'],
     CPPPATH=paths, LOCAL_CFLAGS=' -std=c99' + sensor_probe, LIBS=['m']))
+group.extend(DefineGroup('FlightIna228', ['pmu/ina228.c'], depend=['FLIGHT_INA228'],
+    CPPPATH=paths, LOCAL_CFLAGS=' -std=c99'))
 group.extend(DefineGroup('DShotDevice', ['actuator/dshot.c'],
     depend=['BSP_USING_FLIGHT_DRIVERS'], CPPPATH=[os.path.join(cwd, 'actuator')],
     LOCAL_CFLAGS=' -std=c99'))

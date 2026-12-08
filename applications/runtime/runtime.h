@@ -21,7 +21,7 @@ Status runtime_submit_operator(const OperatorInput *input);
 #endif
 Status runtime_submit_measurement(const SensorMeasurement *measurement);
 /* Native safety driver input. Submit one independently timed sample per call:
- * ENERGY_STATE with BATTERY_FRACTION, or GROUND_CONTACT. */
+ * ENERGY_STATE with an optional BATTERY_FRACTION, or GROUND_CONTACT. */
 Status runtime_submit_fms_safety_observation(const ProductFmsInputExtension *observation);
 #if defined(FLIGHT_M5_HOST_PLANNER) || defined(FLIGHT_GCS_SIGNING_ENABLED) || defined(FLIGHT_HOST_SIL)
 /* Trusted in-process ingress. M4 authorizes the submitted requests.
@@ -35,8 +35,6 @@ Status runtime_get_mission_status(MissionStatus *status);
 #endif
 #ifdef FLIGHT_GCS_SIGNING_ENABLED
 Status runtime_get_gcs_ack(uint32_t session, uint32_t request, CommandAck *ack);
-Status runtime_get_gcs_navigation(NavigationSnapshot *nav, NavigationCapability *capability,
-                                  NavigationOriginSnapshot *origin);
 #endif
 #ifdef FLIGHT_M5_HOST_PLANNER
 /* In-process obstacle producer. A full slot is reported so the producer can retry. */
@@ -46,6 +44,9 @@ Status runtime_submit_obstacle_observations(const ProductObstacleObservation *ob
 /* Session tuning entry point: applies a controller payload only while the FMS
  * reports DISARMED. Returns STATUS_NOT_PERMITTED while armed. */
 Status runtime_apply_controller_parameters(const ProductControllerConfigPayload *payload);
+/* Overlay the ground safety parameter group onto the FMS configuration before
+ * the FMS is initialized. Call after the tuning journal has been restored. */
+void runtime_apply_ground_safety(ProductFmsConfigPayload *payload);
 typedef struct {
   uint32_t started, provisional_parameters, imu_batches, imu_rejected;
   uint32_t measurement_rejected, nav_updates, control_updates, control_rejected;
@@ -79,6 +80,10 @@ typedef struct {
   uint8_t severity;
   uint32_t time_epoch;
 } RuntimeEvent;
+enum {
+  RUNTIME_EVENT_FMS_FAILSAFE = 1u, /* reason_code holds FMS_EVIDENCE_* bits */
+  RUNTIME_EVENT_FAULT_SUMMARY = 2u /* reason_code holds RuntimeFaultId */
+};
 Status runtime_get_sensor_health(unsigned index,RuntimeSensorHealth *out);
 /* Derived sensor-quality metrics published in FCU_SENSOR_METRICS. Fields whose
  * validity bit is clear are not computed on this product revision. */

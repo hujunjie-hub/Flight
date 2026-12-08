@@ -82,13 +82,15 @@ typedef struct {
   MissionUploadCandidate mission;
   FmsStateSnapshot fms;
   PreArmCheckResult prearm;
+  uint32_t fms_failsafe_evidence;
+  FaultSummary fault_summary;
 #if defined(FLIGHT_M5_HOST_PLANNER) || defined(FLIGHT_GCS_SIGNING_ENABLED)
   MissionStatus mission_status;
 #endif
 #ifdef FLIGHT_GCS_SIGNING_ENABLED
   CommandAck gcs_ack;
-  NavigationOriginSnapshot gcs_origin;
 #endif
+  NavigationOriginSnapshot gcs_origin;
 #ifdef FLIGHT_M5_HOST_PLANNER
   ProductObstacleObservation obstacle_observations[PRODUCT_MAX_GUIDANCE_OBSERVATIONS_PER_UPDATE];
   uint16_t obstacle_count;
@@ -97,6 +99,9 @@ typedef struct {
 } RuntimeData;
 
 extern RuntimeData runtime_data;
+#if defined(FLIGHT_INA228) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+void runtime_power_telemetry(uint16_t *voltage_mv, int16_t *current_ca, uint8_t *energy_state);
+#endif
 extern RuntimeStats runtime_stats;
 #ifdef FLIGHT_GCS_SIGNING_ENABLED
 bool runtime_gcs_provision_load(void);
@@ -127,12 +132,29 @@ void runtime_calibration_storage_load(void);
 void runtime_calibration_storage_queue(void);
 void runtime_calibration_storage_step(void);
 void runtime_calibration_storage_print(void);
+void runtime_tuning_storage_load(uint32_t config_hash);
+void runtime_tuning_storage_queue(void);
+void runtime_tuning_storage_step(void);
+/* 0: no local edits, 1: pending, 2: saved and verified, 3: write failed. */
+unsigned runtime_tuning_storage_status(uint32_t *revision);
 bool runtime_data_take_critical_event(RuntimeEvent *event);
 bool runtime_nor_writes_allowed(void);
 #endif
 int runtime_data_header_is_current(const ContractHeader *header, uint64_t now);
 /* Caller holds the runtime data mutex. */
 bool runtime_data_fms_safety_observation(ProductFmsInputExtension *out, uint64_t now);
+typedef enum {
+    RUNTIME_FAULT_NONE = 0,
+    RUNTIME_FAULT_ACTUATOR_REPORTED = 1,
+    RUNTIME_FAULT_CONTROL_FAILED = 2,
+    RUNTIME_FAULT_ENERGY_CRITICAL = 3,
+    RUNTIME_FAULT_RC_LINK_LOST = 4,
+    RUNTIME_FAULT_CONTROL_DEGRADED = 5,
+    RUNTIME_FAULT_NAV_DEGRADED = 6,
+    RUNTIME_FAULT_ENERGY_LOW = 7,
+    RUNTIME_FAULT_RC_LINK_DEGRADED = 8
+} RuntimeFaultId;
+bool runtime_build_fault_summary(const FmsInputView *input, FaultSummary *summary);
 unsigned runtime_data_take_requests(OperationRequest *out);
 bool runtime_data_take_measurement(SensorMeasurement *out, uint64_t *admitted_at_us);
 void runtime_data_controller_input(const ControlBundle *bundle,
@@ -184,6 +206,7 @@ Status task_sensor_prepare(const sensor_imu_config_t *imu,
                            const ClockInstant *clock);
 Status runtime_calibration_init(sensor_imu_config_t *imu);
 Status runtime_parameters_init(const ProductControllerConfigPayload *defaults);
+bool runtime_set_tuning_parameter(unsigned index, float value);
 bool runtime_calibration_mag_ready(void);
 
 #if defined(FLIGHT_BENCH_MOUNT_ALIGN)

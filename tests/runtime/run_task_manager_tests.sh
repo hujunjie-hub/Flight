@@ -205,18 +205,36 @@ cc -std=c99 -Wall -Wextra -Werror -Wno-unused-function -ffunction-sections -fdat
     -Wl,--gc-sections -lm -o "$BUILD_DIR/native_rc_input"
 "$BUILD_DIR/native_rc_input"
 
-cc -std=c99 -Wall -Wextra -Werror -Wno-unused-function -ffunction-sections -fdata-sections \
-    -I"$ROOT/applications/runtime" -I"$ROOT/applications/tasks/communication" \
+for profile in plain signed; do
+    set --
+    if [ "$profile" = signed ]; then
+        set -- -DFLIGHT_GCS_SIGNING_ENABLED
+    fi
+    cc -std=c99 -Wall -Wextra -Werror -Wno-unused-function -ffunction-sections -fdata-sections "$@" \
+        -I"$ROOT/applications/runtime" -I"$ROOT/applications/tasks" -I"$ROOT/applications/tasks/communication" \
+        -I"$ROOT/middleware/communication" -I"$ROOT/middleware/protocol" \
+        -I"$ROOT/middleware/contracts" -I"$ROOT/middleware/sensor" \
+        -I"$ROOT/middleware/param" -I"$ROOT/sensor_device" -I"$ROOT/tests/runtime/stubs" \
+        -I"$ROOT/middleware/model/fms" "$ROOT/applications/tasks/communication/task_gcs.c" \
+        "$ROOT/middleware/protocol/mavlink/mavlink_action.c" \
+        "$ROOT/middleware/protocol/mavlink/mavlink_frame.c" \
+        "$ROOT/middleware/sensor/calibration/sensor_calibration_service.c" \
+        "$ROOT/middleware/param/parameter_store.c" "$ROOT/tests/runtime/test_gcs_maintenance.c" \
+        -Wl,--gc-sections -lm -o "$BUILD_DIR/gcs_maintenance"
+    "$BUILD_DIR/gcs_maintenance"
+done
+
+cc -std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -Werror \
+    -DFLIGHT_GCS_SIGNING_ENABLED -DFLIGHT_LOGGER_ENABLE \
+    -I"$ROOT/applications/runtime" -I"$ROOT/applications/tasks" \
     -I"$ROOT/middleware/communication" -I"$ROOT/middleware/protocol" \
     -I"$ROOT/middleware/contracts" -I"$ROOT/middleware/sensor" \
-    -I"$ROOT/middleware/param" -I"$ROOT/sensor_device" -I"$ROOT/tests/runtime/stubs" \
-    -I"$ROOT/middleware/model/fms" "$ROOT/applications/tasks/communication/task_gcs.c" \
-    "$ROOT/middleware/protocol/mavlink/mavlink_action.c" \
+    -I"$ROOT/sensor_device" -I"$ROOT/tests/runtime/stubs" -I"$ROOT/middleware/model/fms" \
+    "$ROOT/applications/tasks/communication/task_gcs_log_export.c" \
+    "$ROOT/applications/tasks/logger/log_export_worker.c" \
     "$ROOT/middleware/protocol/mavlink/mavlink_frame.c" \
-    "$ROOT/middleware/sensor/calibration/sensor_calibration_service.c" \
-    "$ROOT/middleware/param/parameter_store.c" "$ROOT/tests/runtime/test_gcs_maintenance.c" \
-    -Wl,--gc-sections -lm -o "$BUILD_DIR/gcs_maintenance"
-"$BUILD_DIR/gcs_maintenance"
+    "$ROOT/tests/runtime/test_log_export.c" -o "$BUILD_DIR/log_export"
+"$BUILD_DIR/log_export"
 
 cc -std=c99 -Wall -Wextra -Werror -I"$ROOT/middleware/protocol" \
     "$ROOT/middleware/protocol/mavlink/mavlink_signing.c" \
@@ -235,10 +253,18 @@ for planner in default m5; do
         -I"$ROOT/sensor_device" -I"$ROOT/tests/runtime/stubs" \
         "$ROOT/applications/tasks/communication/task_gcs_operations.c" \
         "$ROOT/middleware/protocol/mavlink/mavlink_action.c" \
+        "$ROOT/middleware/protocol/mavlink/mavlink_position.c" \
         "$ROOT/middleware/protocol/mavlink/mavlink_frame.c" "$ROOT/tests/runtime/test_gcs_signed_operations.c" \
         -lm -o "$BUILD_DIR/gcs_signed_operations"
     "$BUILD_DIR/gcs_signed_operations"
 done
+
+cc -std=c99 -Wall -Wextra -Werror -I"$ROOT/middleware/protocol" -I"$ROOT/middleware/contracts" \
+    "$ROOT/middleware/protocol/mavlink/mavlink_frame.c" \
+    "$ROOT/middleware/protocol/mavlink/mavlink_position.c" \
+    "$ROOT/tests/runtime/test_mavlink_position.c" -lm -o "$BUILD_DIR/mavlink_position"
+"$BUILD_DIR/mavlink_position"
+python3 "$ROOT/tests/runtime/test_analyze_flight_log.py"
 
 cc -std=c99 -Wall -Wextra -Werror -DFLIGHT_GCS_SIGNING_ENABLED \
     -I"$ROOT/middleware/communication" -I"$ROOT/middleware/protocol" \

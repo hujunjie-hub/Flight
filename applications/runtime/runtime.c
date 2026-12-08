@@ -373,6 +373,12 @@ int runtime_initialize(void)
     INIT_PORT(estimator_init(&config.estimator));
     initialized_modules |= RUNTIME_MODULE_CONTROLLER;
     INIT_PORT(controller_init(&config.controller));
+#if defined(FLIGHT_NOR_LOG_ENABLE) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+    runtime_tuning_storage_load(config.controller.parameter_hash);
+#endif
+    /* Ground safety limits come from the parameter catalog (tuning journal);
+     * the FMS copies them at init, so overlay before fms_policy_init. */
+    runtime_apply_ground_safety(&config.fms.payload);
     initialized_modules |= RUNTIME_MODULE_FMS;
     INIT_PORT(fms_policy_init(&config.fms));
     initialized_modules |= RUNTIME_MODULE_GUIDANCE;

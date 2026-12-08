@@ -11,6 +11,7 @@
 #include <math.h>
 #include "flight_state_machine/fms_internal.h"
 #include "geofence_geometry/geofence_geometry.h"
+#include <stdbool.h>
 
 static void fms_set_tracking_scale(FmsEngine *e, float scale)
 {
@@ -448,10 +449,13 @@ static void fms_prearm_check(const FmsEngine *e, const FmsInputs *in, FmsPrearm 
   }
 
   /* 6 BATTERY_ENERGY */
-  if (in->ext_ok != 0u && (in->ext->valid_mask & PRODUCT_FMS_EXT_ENERGY_STATE) != 0u &&
-      (in->ext->valid_mask & PRODUCT_FMS_EXT_BATTERY_FRACTION) != 0u) {
-    if (in->energy_state == ENERGY_NORMAL &&
-        in->battery_fraction >= e->policy->battery_arm_min_fraction && in->battery_fraction <= 1.0f) {
+  const bool battery_fraction = in->ext_ok &&
+      (in->ext->valid_mask & PRODUCT_FMS_EXT_BATTERY_FRACTION) != 0u;
+  const bool platform_voltage_policy = in->ext_ok && in->ext->header.source_id == SOURCE_PLATFORM;
+  if (in->ext_ok && (in->ext->valid_mask & PRODUCT_FMS_EXT_ENERGY_STATE) &&
+      (battery_fraction || platform_voltage_policy)) {
+    if (in->energy_state == ENERGY_NORMAL && (!battery_fraction ||
+        (in->battery_fraction >= e->policy->battery_arm_min_fraction && in->battery_fraction <= 1.0f))) {
       fms_prearm_set(check, PREARM_ID_BATTERY_ENERGY, PREARM_ITEM_PASS);
     } else {
       fms_prearm_set(check, PREARM_ID_BATTERY_ENERGY, PREARM_ITEM_FAIL);

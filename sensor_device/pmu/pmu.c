@@ -1,10 +1,4 @@
-/* Current monitor on I2C2.
- *
- * Native RT-Thread device "current". The fitted part is not specified
- * yet, so only a bounded register read is exposed through
- * CURRENT_MONITOR_CTRL_READ_REGISTERS. No model, address, scaling or
- * configuration write is guessed.
- */
+/* Current monitor transport on I2C2. */
 #include "pmu.h"
 #include "board_device.h"
 #include <rtdevice.h>
@@ -39,7 +33,8 @@ static rt_err_t current_control(rt_device_t dev, int cmd, void *args)
 {
     struct current_monitor_request *request = args;
 
-    if (cmd != CURRENT_MONITOR_CTRL_READ_REGISTERS)
+    if (cmd != CURRENT_MONITOR_CTRL_READ_REGISTERS &&
+        cmd != CURRENT_MONITOR_CTRL_WRITE_REGISTER)
     {
         return -RT_ENOSYS;
     }
@@ -51,6 +46,19 @@ static rt_err_t current_control(rt_device_t dev, int cmd, void *args)
         request->address < 0x08u || request->address > 0x77u)
     {
         return -RT_EINVAL;
+    }
+
+    if (cmd == CURRENT_MONITOR_CTRL_WRITE_REGISTER)
+    {
+        /* The INA228 owner writes only CONFIG and ADC_CONFIG. */
+        if (request->address < 0x40u || request->address > 0x4fu ||
+            request->length != 2u || request->reg > 1u)
+            return -RT_EINVAL;
+        uint8_t bytes[] = {request->reg, request->data[0], request->data[1]};
+        struct rt_i2c_msg message = {
+            .addr = request->address, .flags = RT_I2C_WR, .buf = bytes, .len = sizeof(bytes)
+        };
+        return rt_i2c_transfer(g_current_bus, &message, 1u) == 1 ? RT_EOK : -RT_EIO;
     }
 
     uint8_t reg = request->reg;
@@ -74,6 +82,6 @@ static int current_register(void)
     g_current_dev.type = RT_Device_Class_Miscellaneous;
     g_current_dev.ops = &current_ops;
     return rt_device_register(&g_current_dev, CURRENT_MONITOR_DEVICE_NAME,
-                              RT_DEVICE_FLAG_RDONLY);
+                              RT_DEVICE_FLAG_RDWR);
 }
 INIT_DEVICE_EXPORT(current_register);

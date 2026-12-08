@@ -124,8 +124,17 @@ static void publish_native_rc(const ClockInstant *clock, uint64_t frame_age, boo
         .valid_frame_count = received_frames
     };
     link.header.message_type = MSG_COMMUNICATION_LINK_STATUS;
-    if (link_quality != 0u)
+    const int16_t rssi = telemetry_link_rc_rssi_dbm();
+    if (rssi != TELEMETRY_LINK_RSSI_UNKNOWN) {
+        link.rssi_dbm = rssi;
+        link.header.validity_flags |= VALIDITY_RSSI_VALID;
+    }
+    if (link_quality != 0u) {
         link.header.validity_flags |= VALIDITY_LQ_VALID;
+        /* CRSF link quality is the percentage of received frames. */
+        link.packet_loss_ppm = (uint32_t)(100u - link_quality) * 10000u;
+        link.header.validity_flags |= VALIDITY_LOSS_VALID;
+    }
     if (!usable) {
         runtime_data_publish_native_rc(NULL, &link);
         return;

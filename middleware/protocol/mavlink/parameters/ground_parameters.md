@@ -1,7 +1,7 @@
 # Flight 参数目录
 
-由 `tools/generate_ground_config.py` 从 config/ 五份 YAML 生成，SHA256 `63547de6956d277f6557300c93e0ff6673542e619515ca5f26983f38fc1e3e8e`。
-参数在运行时通过 MAVLink 参数协议读写，写入只在本上电周期有效；重启后恢复 YAML 默认值。
+由 `tools/generate_ground_config.py` 从 config/ 五份 YAML 生成，SHA256 `63547de6956d277f6557300c93e0ff6673542e619515ca5f26983f38fc1e3e8e`。`SAF_*` 安全保护组在生成器不在工作树时按同一格式手工追加（`safety.yaml` 为占位来源），条目与 `ground_parameters.{h,json}` 保持一致。
+板端通过 MAVLink 参数协议读写目录中开放的参数。签名版接受发给本机的签名写入，写入要求飞控未解锁并处于输出抑制策略。带 NOR 的原生固件会自动保存 `CTL_*`，遥控映射和反向沿用标定存储。等待地面站收到 `Flight: controller tuning saved to NOR` 后再断电。`VEH_MASS` 为只读产品参数，旧存档仍可恢复控制增益，机体质量取当前产品配置。
 
 | 名称 | 标题 | 分组 | 默认值 | 范围 | 单位 |
 |---|---|---|---|---|---|
@@ -132,3 +132,9 @@
 | `RC_AUX_14` | 辅助开关 14 | 遥控飞行模式 | 0 | 0 … 4 | - |
 | `RC_AUX_15` | 辅助开关 15 | 遥控飞行模式 | 0 | 0 … 4 | - |
 | `RC_AUX_16` | 辅助开关 16 | 遥控飞行模式 | 0 | 0 … 4 | - |
+| `SAF_RC_LOST_MS` | 遥控丢失超时 | 安全保护 | 300 | 50 … 2000 | ms |
+| `SAF_RC_BACK_MS` | 遥控恢复确认 | 安全保护 | 300 | 0 … 5000 | ms |
+| `SAF_NAV_ENT_MS` | 导航重新进入确认 | 安全保护 | 200 | 0 … 5000 | ms |
+| `SAF_ATT_STD_RAD` | 姿态标准差门限 | 安全保护 | 0.15 | 0.01 … 1 | rad |
+| `SAF_POS_STD_M` | 水平位置标准差门限 | 安全保护 | 1 | 0.1 … 10 | m |
+| `SAF_GEOFENCE` | 强制地理围栏 | 安全保护 | 0 | 0 … 1 | - |

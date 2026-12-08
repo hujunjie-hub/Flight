@@ -33,6 +33,10 @@ uint32_t telemetry_link_poll_rc(void);
 /* CRSF decode: returns the number of new RC frames and copies the latest
  * 16 channels plus uplink link quality. */
 uint32_t telemetry_link_poll_rc_channels(uint16_t channels[16], uint8_t *link_quality);
+/* Latest uplink RSSI from the RC receiver, or TELEMETRY_LINK_RSSI_UNKNOWN
+ * when the receiver has not reported fresh link statistics. */
+#define TELEMETRY_LINK_RSSI_UNKNOWN ((int16_t)-32768)
+int16_t telemetry_link_rc_rssi_dbm(void);
 /* Request receiver binding without exposing the ELRS device API to applications. */
 bool telemetry_link_request_rc_bind(void);
 void telemetry_link_poll_transmit(void);

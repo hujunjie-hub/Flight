@@ -130,6 +130,12 @@ void fms_mission_commit(FmsEngine *e, const FmsInputs *in, const OperationReques
   r->ack_state = COMMAND_ACK_REJECTED;
   r->reason_code = 1u;
 
+  /* Requests from the ground uplink have no approved altitude contract. */
+  if (req->header.source_id == SOURCE_GCS) {
+    r->reason_code = 4u; /* UNSUPPORTED */
+    return;
+  }
+
   if (e->flight.arm_state != ARM_STATE_DISARMED) {
     r->reason_code = 11u;
     return;
@@ -416,7 +422,8 @@ void fms_mission_clear(FmsEngine *e, const FmsInputs *in, const OperationRequest
     r->reason_code = reason;
     return;
   }
-  if (e->mission.state == MISSION_STATE_RUNNING || e->mission.state == MISSION_STATE_PAUSED) {
+  if (e->mission.state == MISSION_STATE_RUNNING || e->mission.state == MISSION_STATE_PAUSED ||
+      (req->header.source_id == SOURCE_GCS && e->flight.arm_state != ARM_STATE_DISARMED)) {
     r->reason_code = 11u;
     return;
   }

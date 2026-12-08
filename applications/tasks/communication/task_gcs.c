@@ -1,9 +1,11 @@
 #include "task_comm.h"
 #include "task_gcs_internal.h"
 #include "runtime_internal.h"
+#include "task_log_export.h"
 #include "fms_contract/fms_contract.h"
 #include "mavlink/mavlink_action.h"
 #include "mavlink/mavlink_frame.h"
+#include "mavlink/mavlink_position.h"
 #include "mavlink/mavlink_rtcm.h"
 #include "calibration/sensor_calibration_service.h"
 #include "parameter_store.h"
@@ -15,7 +17,7 @@
 #include <string.h>
 
 enum {
-  MAV_ACCEPTED = 0, MAV_DENIED = 2, MAV_UNSUPPORTED = 3,
+  MAV_ACCEPTED = 0, MAV_TEMPORARILY_REJECTED = 1, MAV_DENIED = 2, MAV_UNSUPPORTED = 3,
   MAV_CMD_PREFLIGHT_CALIBRATION = 241, MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN = 246,
   MAV_CMD_USER_2 = 31011,
   MAV_CMD_SET_MESSAGE_INTERVAL = 511, MAV_CMD_REQUEST_MESSAGE = 512,
@@ -26,14 +28,27 @@ enum {
 static uint16_t next_parameter = UINT16_MAX;
 static uint32_t extended_state_period_us = EXTENDED_STATE_DEFAULT_US;
 static uint64_t reboot_at_us;
+static uint64_t next_geographic, next_home;
+#if defined(FLIGHT_NOR_LOG_ENABLE) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+static unsigned last_tuning_status;
+static uint32_t last_tuning_revision;
+#endif
 
 void comm_gcs_reset(void)
 {
   next_parameter = UINT16_MAX;
   extended_state_period_us = EXTENDED_STATE_DEFAULT_US;
   reboot_at_us = 0u;
+  next_geographic = next_home = 0u;
+#if defined(FLIGHT_NOR_LOG_ENABLE) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+  last_tuning_status = 0u;
+  last_tuning_revision = 0u;
+#endif
 #ifdef FLIGHT_GCS_SIGNING_ENABLED
   comm_gcs_signed_reset();
+#ifdef FLIGHT_LOGGER_ENABLE
+  log_export_reset();
+#endif
 #endif
 }
 
@@ -246,6 +261,8 @@ static void respond_to_command(uint8_t id, const uint8_t *p, uint8_t system, uin
     }
   } else if (command == MAV_CMD_USER_2 && id == COMMAND_LONG) {
     handle_calibration_capture(p, ack);
+  } else if (command == MAV_CMD_REQUEST_MESSAGE && message == FLIGHT_MAV_HOME_POSITION) {
+    ack[2] = comm_gcs_publish_geographic(runtime_now_us(), true) ? MAV_ACCEPTED : MAV_TEMPORARILY_REJECTED;
   } else if (command == MAV_CMD_SET_MESSAGE_INTERVAL && message == EXTENDED_SYS_STATE) {
     const float interval = wire_read_float(p + 4);
     if (interval == -1.0f || interval == 0.0f ||
@@ -276,6 +293,10 @@ void comm_gcs_receive(uint8_t id, const uint8_t *p, uint8_t system, uint8_t comp
                       uint32_t verified_session)
 {
 #ifdef FLIGHT_GCS_SIGNING_ENABLED
+#ifdef FLIGHT_LOGGER_ENABLE
+  if (log_export_receive(id, p, verified_session))
+    return;
+#endif
   if (comm_gcs_signed_receive(id, p, system, component, verified_session))
     return;
 #else
@@ -308,7 +329,11 @@ void comm_gcs_receive(uint8_t id, const uint8_t *p, uint8_t system, uint8_t comp
     }
     if (p[22] != 9 || !isfinite(value)) {
       gcs_status_text(4, "Flight: parameter type must be REAL32");
-    } else if (!maintenance_allowed() || !parameter_store_set((unsigned)index, value)) {
+    } else if (!maintenance_allowed()
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+               || !verified_session || p[5] != 1u
+#endif
+               || !runtime_set_tuning_parameter((unsigned)index, value)) {
       gcs_status_text(4, "Flight: parameter rejected (range or state)");
     }
     /* QGC only commits a value after seeing the echoed PARAM_VALUE. */
@@ -372,4 +397,29 @@ void comm_gcs_publish(uint64_t now) {
 #endif
   comm_gcs_publish_event_telemetry();
   if(now-last_telemetry>=100000) { comm_gcs_publish_flight_status(now); last_telemetry=now; }
+  if (now >= next_geographic && telemetry_link_tx_idle()) {
+    next_geographic = now + 200000u;
+    if (now >= next_home && comm_gcs_publish_geographic(now, true))
+      next_home = now + 1000000u;
+    else
+      (void)comm_gcs_publish_geographic(now, false);
+  }
+#if defined(FLIGHT_NOR_LOG_ENABLE) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+  uint32_t tuning_revision;
+  const unsigned tuning_status = runtime_tuning_storage_status(&tuning_revision);
+  if ((tuning_status != last_tuning_status || tuning_revision != last_tuning_revision) &&
+      telemetry_link_tx_idle()) {
+    last_tuning_status = tuning_status;
+    last_tuning_revision = tuning_revision;
+    if (tuning_status == 1u)
+      gcs_status_text(6, "Flight: controller tuning pending NOR save");
+    else if (tuning_status == 2u)
+      gcs_status_text(6, "Flight: controller tuning saved to NOR");
+    else if (tuning_status == 3u)
+      gcs_status_text(4, "Flight: controller tuning NOR save failed");
+  }
+#endif
+#if defined(FLIGHT_GCS_SIGNING_ENABLED) && defined(FLIGHT_LOGGER_ENABLE)
+  log_export_publish();
+#endif
 }

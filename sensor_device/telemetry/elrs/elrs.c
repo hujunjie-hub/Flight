@@ -16,6 +16,7 @@ static uint8_t parser_buffer[CRSF_MAX_FRAME];
 static unsigned parser_length;
 static uint16_t channels[16];
 static uint8_t link_quality;
+static int16_t link_rssi_dbm = ELRS_RSSI_UNKNOWN;
 static bool have_link_statistics;
 static rt_tick_t last_statistics_tick;
 static uint32_t channel_frames;
@@ -67,8 +68,10 @@ static bool parse_frame(const uint8_t *frame, unsigned total)
         return true;
     }
     if (type == CRSF_TYPE_LINK_STATISTICS && payload_length == 10u && payload[2] <= 100u) {
-        /* Statistics are link evidence, never a fresh operator frame. */
+        /* Statistics are link evidence, never a fresh operator frame. CRSF
+         * reports RSSI as the magnitude of the negative dBm value. */
         link_quality = payload[2];
+        link_rssi_dbm = -(int16_t)payload[0];
         last_statistics_tick = rt_tick_get();
         have_link_statistics = true;
     }
@@ -157,6 +160,13 @@ uint32_t elrs_poll_channels(uint16_t out_channels[16], uint8_t *out_link_quality
         *out_link_quality = fresh ? link_quality : 0u;
     }
     return frames;
+}
+
+int16_t elrs_rssi_dbm(void)
+{
+    const bool fresh = have_link_statistics &&
+        rt_tick_get() - last_statistics_tick <= rt_tick_from_millisecond(500);
+    return fresh ? link_rssi_dbm : ELRS_RSSI_UNKNOWN;
 }
 
 uint32_t elrs_channel_frames(void)

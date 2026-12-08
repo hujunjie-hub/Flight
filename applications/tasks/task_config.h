@@ -73,6 +73,7 @@ extern const TaskDescriptor task_magnetometer;
 extern const TaskDescriptor task_gnss;
 #endif
 extern const TaskDescriptor task_supervisor;
+extern const TaskDescriptor task_power;
 #ifdef FLIGHT_LOGGER_ENABLE
 extern const TaskDescriptor task_logger;
 #endif

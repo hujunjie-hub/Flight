@@ -22,6 +22,9 @@ static const TaskDescriptor *const g_tasks[] = {
     &task_gnss,
 #endif
     &task_supervisor,
+#if defined(FLIGHT_INA228) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+    &task_power,
+#endif
 #ifdef FLIGHT_LOGGER_ENABLE
     &task_logger,
 #endif

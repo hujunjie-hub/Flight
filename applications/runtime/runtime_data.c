@@ -418,16 +418,19 @@ Status runtime_submit_fms_safety_observation(const ProductFmsInputExtension *obs
     if (!observation)
         return STATUS_INVALID_ARGUMENT;
     const ContractHeader *header = &observation->header;
-    const bool energy = observation->valid_mask == FMS_ENERGY_OBSERVATION_MASK;
+    const bool energy = observation->valid_mask == FMS_ENERGY_OBSERVATION_MASK ||
+                        observation->valid_mask == PRODUCT_FMS_EXT_ENERGY_STATE;
+    const bool fraction = (observation->valid_mask & PRODUCT_FMS_EXT_BATTERY_FRACTION) != 0u;
     const bool contact = observation->valid_mask == PRODUCT_FMS_EXT_GROUND_CONTACT;
     if ((!energy && !contact) || header->message_type != MSG_PRODUCT_FMS_INPUT_EXTENSION ||
         header->source_id != SOURCE_PLATFORM || header->valid_until_us <= header->timestamp_sample_us ||
         header->valid_until_us - header->timestamp_sample_us > FMS_SAFETY_OBSERVATION_MAX_LEASE_US ||
-        (energy && (observation->energy_state > ENERGY_CRITICAL ||
-                    !isfinite(observation->battery_remaining_fraction) ||
-                    observation->battery_remaining_fraction < 0.0f ||
-                    observation->battery_remaining_fraction > 1.0f)) ||
-        (contact && observation->ground_contact_state > GROUND_CONTACT_NO_CONTACT))
+        (energy && observation->energy_state > ENERGY_CRITICAL) ||
+        (fraction && (!isfinite(observation->battery_remaining_fraction) ||
+                      observation->battery_remaining_fraction < 0.0f ||
+                      observation->battery_remaining_fraction > 1.0f)) ||
+        (contact && (observation->ground_contact_state > GROUND_CONTACT_NO_CONTACT ||
+                    header->timestamp_quality == TIMESTAMP_QUALITY_RECEIVE_TIME_ESTIMATED)))
         return STATUS_INVALID_ARGUMENT;
 
     const Status status = lock_input(header);
@@ -466,7 +469,7 @@ bool runtime_data_fms_safety_observation(ProductFmsInputExtension *out, uint64_t
             out->header = energy->header;
         else if (energy->header.valid_until_us < out->header.valid_until_us)
             out->header.valid_until_us = energy->header.valid_until_us;
-        out->valid_mask |= FMS_ENERGY_OBSERVATION_MASK;
+        out->valid_mask |= energy->valid_mask;
         out->energy_state = energy->energy_state;
         out->battery_remaining_fraction = energy->battery_remaining_fraction;
     }

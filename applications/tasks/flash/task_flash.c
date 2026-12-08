@@ -49,6 +49,7 @@ static void task_flash_entry(void *parameter)
         }
 #if !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
         runtime_calibration_storage_step();
+        runtime_tuning_storage_step();
 #endif
         bool ready = event_journal_open(&journal);
         if (ready && pending_boot)
@@ -70,6 +71,7 @@ static void task_flash_entry(void *parameter)
 #endif
 #if !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
             runtime_calibration_storage_step();
+            runtime_tuning_storage_step();
 #endif
             RuntimeEvent event;
             if (runtime_data_take_critical_event(&event) && !store_event(&journal, &event, false))

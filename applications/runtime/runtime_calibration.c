@@ -541,6 +541,12 @@ static void calibration_parameter_changed(unsigned index)
     const char *name = parameter_store_name(index);
     if (!name)
         return;
+#if defined(FLIGHT_NOR_LOG_ENABLE) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+    if (parameter_store_is_tuning(index)) {
+        runtime_tuning_storage_queue();
+        return;
+    }
+#endif
     if (strncmp(name, "RC_MODE_", 8u) == 0 || strncmp(name, "RC_AUX_", 7u) == 0 ||
         strncmp(name, "RC_REV_", 7u) == 0) {
 #if defined(FLIGHT_NOR_LOG_ENABLE) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)

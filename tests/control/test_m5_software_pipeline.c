@@ -14,6 +14,7 @@ void flight_m5_test_mpc_step(uint32_t *revision);
 static uint64_t now_us = 3000000u;
 static FmsEngine fms;
 static uint32_t sequence;
+static bool lose_rc;
 
 static ContractHeader stamp(uint16_t type, uint16_t source, uint64_t ttl_us)
 {
@@ -138,8 +139,8 @@ Status fms_policy_update(const FmsInputView *input, FmsOutputView *output)
 {
     const CommunicationLinkStatus rc = {
         .header = stamp(MSG_COMMUNICATION_LINK_STATUS, SOURCE_RC, 100000u),
-        .link_kind = LINK_KIND_RC, .link_state = LINK_STATE_HEALTHY,
-        .last_rx_us = now_us, .last_valid_frame_us = now_us
+        .link_kind = LINK_KIND_RC, .link_state = lose_rc ? LINK_STATE_LOST : LINK_STATE_HEALTHY,
+        .last_rx_us = now_us, .last_valid_frame_us = lose_rc ? now_us - 1000000u : now_us
     };
     FmsInputView simulated = *input;
     simulated.link_statuses = &rc;
@@ -260,7 +261,8 @@ static void step_m6_from_plan(const ControlPlan *plan, ControllerOutput *out, St
         assert(status != STATUS_OK);
 }
 
-static void test_position_hold_recovery(uint16_t observation_source, bool timeout)
+static void test_position_hold_recovery(uint16_t observation_source, bool timeout, bool actuator_fault,
+                                        bool fenced)
 {
     const ControlPlan *plan = &runtime_data.control_plan;
     ControllerOutput control;
@@ -269,6 +271,17 @@ static void test_position_hold_recovery(uint16_t observation_source, bool timeou
     fms.flight.flight_mode = FLIGHT_MODE_POS_HOLD;
     fms.flight.arming_start_us = now_us;
     fms.land.state = LANDED_STATE_IN_AIR;
+    if (fenced) {
+        const ProductGeofenceSnapshot fence = {
+            .validity = PRODUCT_GEOFENCE_VALID, .frame_id = FRAME_LOCAL_NED,
+            .fence_id = 1u, .origin_id = 1u, .state_epoch = 1u,
+            .kind = PRODUCT_GEOFENCE_KEEP_IN, .vertex_count = 4u,
+            .vertices_ne_m = {{-3.0f, -3.0f}, {3.0f, -3.0f}, {3.0f, 3.0f}, {-3.0f, 3.0f}},
+            .max_height_above_home_m = 5.0f
+        };
+        assert(fms_geofence_configure(&fms, &fence) == STATUS_OK);
+        fms.config.payload.geofence_required = 1u;
+    }
     for (unsigned tick = 0; tick < 2u; ++tick) {
         now_us += 20000u;
         publish_simulated_sensors();
@@ -294,10 +307,21 @@ static void test_position_hold_recovery(uint16_t observation_source, bool timeou
     now_us += 20000u;
     publish_simulated_sensors();
     runtime_data.control_cap = rejected_capability;
+    if (actuator_fault)
+        runtime_data.actuator.fault_mask = 1u;
     flight_m5_test_mission_step();
+    if (actuator_fault) {
+        assert(fms.flight.failsafe_level == FAILSAFE_TERMINAL && fms.flight.terminal_latched);
+        assert(plan->permit.permit_flags == PERMIT_FLAG_REVOKED);
+        assert(actuator_apply(&old_demand, &old_permit, &actuator_status) != STATUS_OK);
+        assert(software_commits == 1u);
+        puts("Combined obstacle-feed loss and actuator failure: terminal protection overrides M5 recovery PASS");
+        return;
+    }
     assert(fms.flight.failsafe_level == FAILSAFE_ACTION_REQUIRED);
-    assert(fms.flight.flight_mode == FLIGHT_MODE_EMERGENCY_LAND);
-    assert(plan->guidance_status.reference_kind == GUIDANCE_REFERENCE_ALTITUDE_AUTOMATIC);
+    assert(fms.flight.flight_mode == (fenced ? FLIGHT_MODE_AUTO_LAND : FLIGHT_MODE_EMERGENCY_LAND));
+    assert(plan->guidance_status.reference_kind ==
+           (fenced ? GUIDANCE_REFERENCE_TRAJECTORY : GUIDANCE_REFERENCE_ALTITUDE_AUTOMATIC));
     assert(plan->permit.permit_flags == PERMIT_FLAG_REVOKED);
     assert(actuator_apply(&old_demand, &old_permit, &actuator_status) != STATUS_OK);
 
@@ -326,7 +350,8 @@ static void test_position_hold_recovery(uint16_t observation_source, bool timeou
     assert(actuator_guard_frame_boundary(now_us) == STATUS_OK);
     assert(software_commits == 2u);
     assert(!fms.flight.terminal_latched);
-    puts("M5 position hold dropout: M4 revokes old permit and M6/M7 commit bounded landing under the new one PASS");
+    puts(fenced ? "M5 obstacle-feed loss inside fence: certified 3-D landing and replacement permit PASS" :
+         "M5 position hold dropout: M4 revokes old permit and M6/M7 commit bounded landing under the new one PASS");
 }
 
 static void test_native_safety_inputs(uint16_t observation_source)
@@ -371,6 +396,91 @@ static void test_native_safety_inputs(uint16_t observation_source)
     puts("Native safety ingress: replay and invalid battery rejected, contact expires independently, stale energy selects LAND PASS");
 }
 
+static void publish_voltage_energy(uint8_t state, uint64_t lease_us)
+{
+    ProductFmsInputExtension energy = {
+        .header = stamp(MSG_PRODUCT_FMS_INPUT_EXTENSION, SOURCE_PLATFORM, lease_us),
+        .valid_mask = PRODUCT_FMS_EXT_ENERGY_STATE, .energy_state = state
+    };
+    energy.header.timestamp_sample_us -= 2000u;
+    energy.header.event_time_uncertainty_us = 2000u;
+    energy.header.timestamp_quality = TIMESTAMP_QUALITY_RECEIVE_TIME_ESTIMATED;
+    energy.header.timestamp_flags |= TIMESTAMP_FLAG_EVENT_BRACKETED;
+    assert(runtime_submit_fms_safety_observation(&energy) == STATUS_OK);
+}
+
+static void test_combined_faults(const char *scenario, uint16_t observation_source)
+{
+    const bool hard_actuator = strcmp(scenario, "--combined-actuator") == 0;
+    const bool stale_power = strcmp(scenario, "--combined-stale-power") == 0;
+    const bool low_power = strcmp(scenario, "--combined-low-power") == 0;
+    const bool expired_home = strcmp(scenario, "--combined-expired-home") == 0;
+    const bool navigation_loss = strcmp(scenario, "--combined-navigation") == 0;
+    const bool healthy_return = strcmp(scenario, "--combined-control-return") == 0;
+    assert(hard_actuator || stale_power || low_power || expired_home || navigation_loss || healthy_return);
+
+    fms.flight.arm_state = ARM_STATE_ARMED;
+    fms.flight.flight_mode = FLIGHT_MODE_POS_HOLD;
+    fms.flight.arming_start_us = now_us;
+    fms.land.state = LANDED_STATE_IN_AIR;
+    for (unsigned tick = 0; tick < 2u; ++tick) {
+        now_us += 20000u;
+        publish_simulated_sensors();
+        publish_voltage_energy(ENERGY_NORMAL, 15000u);
+        submit_clearance(observation_source);
+        flight_m5_test_mission_step();
+    }
+    assert(fms.flight.energy_monitor_active && fms.flight.failsafe_level == FAILSAFE_NORMAL);
+    const ActuationPermit old_permit = runtime_data.control_plan.permit;
+    ControllerOutput control;
+    ActuatorStatus actuator;
+    step_m6_from_plan(&runtime_data.control_plan, &control, STATUS_OK);
+    assert(actuator_apply(&control.actuator_demand, &old_permit, &actuator) == STATUS_OK);
+    assert(actuator_guard_frame_boundary(now_us) == STATUS_OK);
+
+    now_us += 20000u;
+    assert(now_us < old_permit.permit_expires_at_us);
+    lose_rc = true;
+    publish_simulated_sensors();
+    if (!stale_power)
+        publish_voltage_energy(hard_actuator ? ENERGY_CRITICAL :
+                               low_power ? ENERGY_LOW : ENERGY_NORMAL, 120000u);
+    if (hard_actuator)
+        runtime_data.actuator.fault_mask = 1u;
+    if (expired_home)
+        fms.home.snap.home_expires_at_us = now_us;
+    if (navigation_loss) {
+        runtime_data.nav.core.valid_mask &=
+            ~(NAV_VALID_HORIZONTAL_POSITION | NAV_VALID_HORIZONTAL_VELOCITY);
+        runtime_data.nav_cap.capability_mask = runtime_data.nav.core.valid_mask;
+    }
+    submit_clearance(observation_source);
+    flight_m5_test_mission_step();
+
+    assert(fms.flight.failsafe_level == (hard_actuator ? FAILSAFE_TERMINAL : FAILSAFE_ACTION_REQUIRED));
+    assert(fms.flight.terminal_latched == hard_actuator);
+    if (!hard_actuator)
+        assert(fms.flight.flight_mode == (healthy_return ? FLIGHT_MODE_AUTO_RETURN : FLIGHT_MODE_AUTO_LAND));
+    assert(actuator_apply(&control.actuator_demand, &old_permit, &actuator) != STATUS_OK);
+    assert(software_commits == 1u);
+
+    if (hard_actuator) {
+        assert(runtime_data.control_plan.permit.permit_flags == PERMIT_FLAG_REVOKED);
+        now_us += 20000u;
+        lose_rc = false;
+        runtime_data.actuator.fault_mask = 0u;
+        publish_simulated_sensors();
+        publish_voltage_energy(ENERGY_NORMAL, 120000u);
+        submit_clearance(observation_source);
+        flight_m5_test_mission_step();
+        assert(fms.flight.terminal_latched && fms.flight.critical_energy_latched);
+        assert(!fms.permit.active);
+        assert(runtime_data.control_plan.permit.permit_flags != PERMIT_SCOPE_CONTROL_ACTIVE);
+        assert(software_commits == 1u);
+    }
+    printf("Combined fault case %s: failsafe selection and previous M7 permit rejection PASS\n", scenario);
+}
+
 static void test_autonomous_fence_entry(void)
 {
     NavigationSnapshot nav = runtime_data.nav;
@@ -391,8 +501,52 @@ static void test_autonomous_fence_entry(void)
     assert(!fms_capable_for_mode(&fms, &in, FLIGHT_MODE_AUTO_MISSION, 1u));
     assert(!fms_capable_for_mode(&fms, &in, FLIGHT_MODE_AUTO_RETURN, 1u));
     assert(fms_capable_for_mode(&fms, &in, FLIGHT_MODE_ALT_HOLD, 1u));
+    nav.core.position_ned_m[0] = 0.25f;
+    assert(fms_capable_for_mode(&fms, &in, FLIGHT_MODE_AUTO_LAND, 1u));
+    nav.core.valid_mask &= ~NAV_VALID_HORIZONTAL_POSITION;
+    assert(!fms_capable_for_mode(&fms, &in, FLIGHT_MODE_AUTO_LAND, 1u));
     fms_geofence_init(&fms);
     fms.config.payload.geofence_required = 0u;
+}
+
+static void test_ground_mission_upload_gate(void)
+{
+    FmsEngine engine = fms;
+    MissionUploadCandidate candidate = {
+        .header = stamp(MSG_MISSION_UPLOAD_CANDIDATE, SOURCE_GCS, 100000u),
+        .source_session_id = 1u, .transaction_id = 2u, .mission_hash = 3u,
+        .origin_id = 1u, .state_epoch = 1u,
+        .mission = {.mission_id = 7u, .mission_revision = 1u, .mission_hash = 3u, .waypoint_count = 1u}
+    };
+    candidate.mission.waypoints[0] = (ProductMissionWaypoint){
+        .waypoint_id = 1u, .position_ned_m = {0.25f, 0.25f, -0.75f},
+        .acceptance_radius_m = 0.15f, .speed_limit_mps = 1.0f
+    };
+    const FmsInputs input = {.now_us = now_us, .nav = &runtime_data.nav, .nav_ok = 1u,
+        .cap = &runtime_data.nav_cap, .cap_ok = 1u, .candidate = &candidate, .candidate_ok = 1u};
+    OperationRequest operation = request(2u, PRODUCT_CMD_MISSION_COMMIT);
+    operation.header.source_id = SOURCE_GCS;
+    operation.payload.valid_mask = PRODUCT_OPERATION_VALID_MISSION_ID |
+        PRODUCT_OPERATION_VALID_MISSION_TRANSACTION;
+    operation.payload.mission_id = 7u;
+    operation.payload.mission_transaction_id = 2u;
+    FmsCmdResult result = {0};
+    fms_mission_commit(&engine, &input, &operation, &result);
+    assert(result.ack_state == COMMAND_ACK_REJECTED && result.reason_code == 4u);
+    operation.header.source_id = candidate.header.source_id = SOURCE_COMPANION;
+    fms_mission_commit(&engine, &input, &operation, &result);
+    assert(result.ack_state == COMMAND_ACK_COMPLETED);
+
+    operation.header.source_id = SOURCE_GCS;
+    operation.payload.valid_mask = PRODUCT_OPERATION_VALID_MISSION_ID | PRODUCT_OPERATION_VALID_MISSION_EPOCH;
+    operation.payload.mission_epoch = engine.mission.mission_epoch;
+    engine.flight.arm_state = ARM_STATE_ARMED;
+    fms_mission_clear(&engine, &input, &operation, &result);
+    assert(result.ack_state == COMMAND_ACK_REJECTED && result.reason_code == 11u);
+    engine.flight.arm_state = ARM_STATE_DISARMED;
+    fms_mission_clear(&engine, &input, &operation, &result);
+    assert(result.ack_state == COMMAND_ACK_COMPLETED && engine.mission.state == MISSION_STATE_IDLE);
+    puts("M4 rejects deferred ground uploads, keeps local missions, and locks out armed ground clear PASS");
 }
 
 int main(int argc, char **argv)
@@ -401,8 +555,11 @@ int main(int argc, char **argv)
     const bool onboard = argc == 2 && strcmp(argv[1], "--onboard") == 0;
     const bool recovery = argc == 2 && strcmp(argv[1], "--position-hold-loss") == 0;
     const bool timeout = argc == 2 && strcmp(argv[1], "--position-hold-timeout") == 0;
+    const bool obstacle_actuator = argc == 2 && strcmp(argv[1], "--position-hold-actuator-fault") == 0;
+    const bool fenced = argc == 2 && strcmp(argv[1], "--position-hold-fence-loss") == 0;
     const bool safety_inputs = argc == 2 && strcmp(argv[1], "--native-safety-inputs") == 0;
-    assert(argc == 1 || onboard || recovery || timeout || safety_inputs);
+    const bool combined = argc == 2 && strncmp(argv[1], "--combined-", 11u) == 0;
+    assert(argc == 1 || onboard || recovery || timeout || obstacle_actuator || fenced || safety_inputs || combined);
     const uint16_t observation_source = onboard ? SOURCE_PLATFORM : SOURCE_COMPANION;
     ProductFmsConfig fms_config;
     ProductGuidanceConfig guidance_config;
@@ -434,11 +591,15 @@ int main(int argc, char **argv)
         .home_expires_at_us = now_us + 10000000u, .position_ned_m = {0.25f, 0.25f, 0.25f}
     };
     test_autonomous_fence_entry();
-    if (recovery || timeout || safety_inputs) {
-        if (safety_inputs)
+    if (argc == 1)
+        test_ground_mission_upload_gate();
+    if (recovery || timeout || obstacle_actuator || fenced || safety_inputs || combined) {
+        if (combined)
+            test_combined_faults(argv[1], observation_source);
+        else if (safety_inputs)
             test_native_safety_inputs(observation_source);
         else
-            test_position_hold_recovery(observation_source, timeout);
+            test_position_hold_recovery(observation_source, timeout, obstacle_actuator, fenced);
         assert(actuator_stop() == STATUS_OK);
         assert(runtime_data_deinit() == STATUS_OK);
         return 0;

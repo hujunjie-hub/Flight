@@ -2,6 +2,21 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
+
+static float applied_mass;
+
+static Status apply_tuning(const ProductControllerConfigPayload *payload)
+{
+    applied_mass = payload->mass_kg;
+    return STATUS_OK;
+}
+
+static Status reject_tuning(const ProductControllerConfigPayload *payload)
+{
+    (void)payload;
+    return STATUS_INVALID_ARGUMENT;
+}
 
 int main(void)
 {
@@ -22,7 +37,7 @@ int main(void)
     assert(parameter_store_store((unsigned)mag_ok, 1.0f));
     assert(parameter_store_store((unsigned)mag_bias, -9.25f));
     assert(parameter_store_store((unsigned)rc_trim, 1000.0f));
-    assert(parameter_store_store((unsigned)mass, 3.0f));
+    assert(!parameter_store_store((unsigned)mass, 3.0f));
 
     parameter_store_init(&initial);
     assert(parameter_store_value((unsigned)mag_ok) == 1.0f);
@@ -69,6 +84,37 @@ int main(void)
     assert(parameter_store_store((unsigned)mag_bias, 8.0f));
     assert(!parameter_store_restore_calibration(uid, stored, length));
     assert(parameter_store_value((unsigned)mag_bias) == 8.0f);
-    puts("Runtime restart preserves board calibration and reinstalls the controller profile: PASS");
+    const int gain = parameter_store_find_exposed("CTL_FB_KP_X");
+    assert(gain >= 0);
+    /* The fixture's zero-filled payload predates the tuning catalog. Give
+     * each tuning field a valid value so the restore checks the whole set. */
+    for (unsigned i = 0; i < parameter_store_count(); ++i)
+        if (parameter_store_is_tuning(i) && i != (unsigned)mass)
+            (void)parameter_store_set(i, 1.0f);
+    const int delay = parameter_store_find_exposed("CTL_ACT_DLY");
+    const int hover = parameter_store_find_exposed("CTL_HOVER_THR");
+    assert(delay >= 0 && hover >= 0);
+    assert(parameter_store_set((unsigned)delay, 0.01f));
+    assert(parameter_store_set((unsigned)hover, 0.5f));
+    assert(parameter_store_find_exposed("VEH_MASS") == mass);
+    assert(!parameter_store_set((unsigned)mass, 3.0f));
+    assert(parameter_store_set((unsigned)gain, 4.0f));
+    const size_t tuning = parameter_store_encode_tuning(uid, 7u, stored, sizeof(stored));
+    assert(tuning && tuning <= sizeof(stored));
+    /* Legacy schema's first parameter was mass. Older records could contain 3 kg. */
+    memcpy(stored + 24u, (uint8_t[]){0u, 0u, 0x40u, 0x40u}, 4u);
+    parameter_store_init(&initial);
+    assert(!parameter_store_restore_tuning(other_uid, 7u, stored, tuning, apply_tuning));
+    assert(!parameter_store_restore_tuning(uid, 8u, stored, tuning, apply_tuning));
+    assert(!parameter_store_restore_tuning(uid, 7u, stored, tuning, reject_tuning));
+    assert(parameter_store_value((unsigned)mass) == 2.0f);
+    assert(parameter_store_restore_tuning(uid, 7u, stored, tuning, apply_tuning));
+    assert(applied_mass == 2.0f && parameter_store_value((unsigned)mass) == 2.0f);
+    assert(parameter_store_value((unsigned)gain) == 4.0f);
+    assert(parameter_store_value((unsigned)mag_bias) == 8.0f);
+    memset(stored + tuning - 4u, 0xff, 4u);
+    assert(!parameter_store_restore_tuning(uid, 7u, stored, tuning, apply_tuning));
+    assert(parameter_store_value((unsigned)gain) == 4.0f);
+    puts("Calibration and tuning restart, identity, compatibility and all-or-none restore: PASS");
     return 0;
 }

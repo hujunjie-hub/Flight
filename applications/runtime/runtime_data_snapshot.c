@@ -70,20 +70,6 @@ Status runtime_get_mission_status(MissionStatus *status)
 #endif
 
 #ifdef FLIGHT_GCS_SIGNING_ENABLED
-Status runtime_get_gcs_navigation(NavigationSnapshot *nav, NavigationCapability *capability,
-                                  NavigationOriginSnapshot *origin)
-{
-    if (!nav || !capability || !origin)
-        return STATUS_INVALID_ARGUMENT;
-    if (!lock_snapshot())
-        return STATUS_NOT_READY;
-    *nav = runtime_data.nav;
-    *capability = runtime_data.nav_cap;
-    *origin = runtime_data.gcs_origin;
-    runtime_data_unlock();
-    return STATUS_OK;
-}
-
 Status runtime_get_gcs_ack(uint32_t session, uint32_t request, CommandAck *ack)
 {
     if (!session || !request || !ack)

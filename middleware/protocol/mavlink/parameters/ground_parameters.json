@@ -2285,6 +2285,108 @@
         "value"
       ],
       "description": "高档触发，0 无，1 角速度，2 姿态，3 定高，4 定点。"
+    },
+    {
+      "name": "SAF_RC_LOST_MS",
+      "title": "遥控丢失超时",
+      "group": "安全保护",
+      "units": "ms",
+      "value": 300.0,
+      "minimum": 50.0,
+      "maximum": 2000.0,
+      "writable": true,
+      "kind": "scalar",
+      "file": "safety.yaml",
+      "path": [
+        "safety",
+        "saf_rc_lost_ms"
+      ],
+      "description": "遥控信号丢失超过该时间后进入失控保护处理。"
+    },
+    {
+      "name": "SAF_RC_BACK_MS",
+      "title": "遥控恢复确认",
+      "group": "安全保护",
+      "units": "ms",
+      "value": 300.0,
+      "minimum": 0.0,
+      "maximum": 5000.0,
+      "writable": true,
+      "kind": "scalar",
+      "file": "safety.yaml",
+      "path": [
+        "safety",
+        "saf_rc_back_ms"
+      ],
+      "description": "遥控信号恢复后需要持续有效该时间才退出失控保护。"
+    },
+    {
+      "name": "SAF_NAV_ENT_MS",
+      "title": "导航重新进入确认",
+      "group": "安全保护",
+      "units": "ms",
+      "value": 200.0,
+      "minimum": 0.0,
+      "maximum": 5000.0,
+      "writable": true,
+      "kind": "scalar",
+      "file": "safety.yaml",
+      "path": [
+        "safety",
+        "saf_nav_ent_ms"
+      ],
+      "description": "导航精度恢复后持续满足门限该时间才重新进入导航模式。"
+    },
+    {
+      "name": "SAF_ATT_STD_RAD",
+      "title": "姿态标准差门限",
+      "group": "安全保护",
+      "units": "rad",
+      "value": 0.15,
+      "minimum": 0.01,
+      "maximum": 1.0,
+      "writable": true,
+      "kind": "scalar",
+      "file": "safety.yaml",
+      "path": [
+        "safety",
+        "saf_att_std_rad"
+      ],
+      "description": "姿态估计 1σ 标准差上限；超过后判定导航姿态不可信。"
+    },
+    {
+      "name": "SAF_POS_STD_M",
+      "title": "水平位置标准差门限",
+      "group": "安全保护",
+      "units": "m",
+      "value": 1.0,
+      "minimum": 0.1,
+      "maximum": 10.0,
+      "writable": true,
+      "kind": "scalar",
+      "file": "safety.yaml",
+      "path": [
+        "safety",
+        "saf_pos_std_m"
+      ],
+      "description": "水平位置估计 1σ 标准差上限；超过后判定导航位置不可信。"
+    },
+    {
+      "name": "SAF_GEOFENCE",
+      "title": "强制地理围栏",
+      "group": "安全保护",
+      "units": "-",
+      "value": 0.0,
+      "minimum": 0.0,
+      "maximum": 1.0,
+      "writable": true,
+      "kind": "scalar",
+      "file": "safety.yaml",
+      "path": [
+        "safety",
+        "saf_geofence"
+      ],
+      "description": "1 = 未配置围栏时拒绝解锁；需要先在飞控中装订围栏。"
     }
   ],
   "fields": [
