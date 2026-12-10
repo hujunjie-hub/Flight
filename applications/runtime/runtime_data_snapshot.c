@@ -54,6 +54,32 @@ Status runtime_get_fms(FmsStateSnapshot *state, PreArmCheckResult *prearm)
     return STATUS_OK;
 }
 
+Status runtime_get_origin(NavigationOriginSnapshot *origin)
+{
+    if (!origin) {
+        return STATUS_INVALID_ARGUMENT;
+    }
+    if (!lock_snapshot()) {
+        return STATUS_NOT_READY;
+    }
+    *origin = runtime_data.gcs_origin;
+    runtime_data_unlock();
+    return STATUS_OK;
+}
+
+Status runtime_get_home(ProductHomeTargetSnapshot *home)
+{
+    if (!home) {
+        return STATUS_INVALID_ARGUMENT;
+    }
+    if (!lock_snapshot()) {
+        return STATUS_NOT_READY;
+    }
+    *home = runtime_data.control_plan.directive.payload.home;
+    runtime_data_unlock();
+    return STATUS_OK;
+}
+
 #if defined(FLIGHT_M5_HOST_PLANNER) || defined(FLIGHT_GCS_SIGNING_ENABLED)
 Status runtime_get_mission_status(MissionStatus *status)
 {

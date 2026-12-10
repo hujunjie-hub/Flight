@@ -28,6 +28,8 @@ typedef void (*TelemetryReceive)(uint8_t id, const uint8_t *payload,
 void telemetry_link_poll_receive(TelemetryReceive receive);
 uint32_t telemetry_link_poll_rc(void);
 uint32_t telemetry_link_poll_rc_channels(uint16_t channels[16], uint8_t *link_quality);
+#define TELEMETRY_LINK_RSSI_UNKNOWN ((int16_t)-32768)
+int16_t telemetry_link_rc_rssi_dbm(void);
 bool telemetry_link_request_rc_bind(void);
 void telemetry_link_poll_transmit(void);
 void telemetry_link_send(uint32_t id, unsigned crc_extra, const uint8_t *payload, unsigned length);

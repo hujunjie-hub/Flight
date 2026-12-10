@@ -66,6 +66,10 @@ void runtime_get_stats(RuntimeStats *out);
 /* Copies only; telemetry never borrows an algorithm's mutable storage. */
 Status runtime_get_navigation(NavigationSnapshot *nav, NavigationCapability *cap);
 Status runtime_get_fms(FmsStateSnapshot *fms, PreArmCheckResult *prearm);
+/* Latest ground-station origin and home target snapshots (freshness checked by
+ * the caller). Used by the mission upload to convert global waypoints. */
+Status runtime_get_origin(NavigationOriginSnapshot *origin);
+Status runtime_get_home(ProductHomeTargetSnapshot *home);
 bool runtime_bench_inhibit_active(void);
 /* Integration diagnostics, not public Port/ABI types. Snapshots are owned by
  * the runtime; the event FIFO is volatile RAM, never a durable flight log. */

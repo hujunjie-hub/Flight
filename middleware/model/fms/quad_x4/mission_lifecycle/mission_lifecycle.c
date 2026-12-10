@@ -130,11 +130,10 @@ void fms_mission_commit(FmsEngine *e, const FmsInputs *in, const OperationReques
   r->ack_state = COMMAND_ACK_REJECTED;
   r->reason_code = 1u;
 
-  /* Requests from the ground uplink have no approved altitude contract. */
-  if (req->header.source_id == SOURCE_GCS) {
-    r->reason_code = 4u; /* UNSUPPORTED */
-    return;
-  }
+  /* Ground-uplink commits are validated by the signed mission transaction
+   * (session, mission id/epoch), the navigation origin/state epoch and the
+   * waypoint altitude window in fms_mission_validate_payload(); there is no
+   * separate source-based rejection. */
 
   if (e->flight.arm_state != ARM_STATE_DISARMED) {
     r->reason_code = 11u;

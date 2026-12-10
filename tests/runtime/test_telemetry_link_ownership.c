@@ -86,6 +86,7 @@ uint32_t elrs_poll_channels(uint16_t out_channels[16], uint8_t *out_link_quality
     (void)out_link_quality;
     return 0u;
 }
+int16_t elrs_rssi_dbm(void) { return (int16_t)-32768; }
 bool elrs_send_bind(void) { return true; }
 
 #ifndef FLIGHT_GCS_SIGNING_ENABLED

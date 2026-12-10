@@ -36,4 +36,4 @@ python tools/analyze_flight_log.py STATE.CSV EVENTS.CSV --timeline timeline.csv
 
 全球位置和返航点消息使用同一导航原点和同一时钟代次的有效快照。全球位置还需要当前返航点及可验证的平均海平面高度参考。返航点可通过 `MAV_CMD_REQUEST_MESSAGE` 请求。
 
-地面站航点上传暂停，`MISSION_COUNT` 和 `MISSION_ITEM_INT` 获得 `MAV_MISSION_UNSUPPORTED`。上位机测试夹具的本地 NED 任务继续用于回归。签名的 `MISSION_CLEAR_ALL` 仅在未解锁且任务未运行、未暂停时受理，回复来自 M4 的处理结果。飞行日志记录电源采样、避障失败原因、许可原因和执行器故障位。
+签名会话可上传任务：`MISSION_COUNT` / `MISSION_REQUEST_INT` / `MISSION_ITEM_INT` 按 1–32 个相对高度航点接收，FMS 校验高度窗口、速度、围栏与原点/代次后提交，`MISSION_REQUEST_LIST` 回读当前会话任务。围栏与集结点上传仍不提供。签名的 `MISSION_CLEAR_ALL` 仅在未解锁且任务未运行、未暂停时受理，回复来自 M4 的处理结果。飞行日志记录电源采样、避障失败原因、许可原因和执行器故障位。

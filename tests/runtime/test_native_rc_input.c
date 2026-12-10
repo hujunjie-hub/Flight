@@ -95,6 +95,8 @@ void sensor_calibration_feed_rc(const uint16_t channels[16], uint64_t time)
 { assert(channels[0] == raw[0] && time == now_us); }
 uint32_t telemetry_link_poll_rc_channels(uint16_t channels[16], uint8_t *quality)
 { return elrs_poll_channels(channels, quality); }
+int16_t telemetry_link_rc_rssi_dbm(void)
+{ return (int16_t)-32768; }
 void telemetry_link_send(uint32_t id, unsigned crc_extra, const uint8_t *payload, unsigned length)
 {
     (void)crc_extra;

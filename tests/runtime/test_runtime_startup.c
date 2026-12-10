@@ -321,6 +321,11 @@ void fms_default_config(ProductFmsConfig *config)
     memset(config, 0, sizeof(*config));
 }
 
+void runtime_apply_ground_safety(ProductFmsConfigPayload *payload)
+{
+    (void)payload;
+}
+
 void guidance_default_config(ProductGuidanceConfig *config)
 {
     memset(config, 0, sizeof(*config));

@@ -18,12 +18,36 @@ enum { PEER_SESSION = 7u, MISSION_START = 300u, RETURN = 20u, LAND = 21u,
        MISSION_UNSUPPORTED = 3u };
 
 Status clock_read(ClockInstant *clock) { *clock = clock_state; return STATUS_OK; }
+int runtime_running(void) { return 1; }
 int runtime_data_header_is_current(const ContractHeader *header, uint64_t now)
 { (void)header; return now == clock_state.monotonic_us; }
 Status runtime_get_fms(FmsStateSnapshot *out, PreArmCheckResult *prearm)
 {
     (void)prearm;
     *out = (FmsStateSnapshot){.arm_state = arm_state};
+    return STATUS_OK;
+}
+Status runtime_get_navigation(NavigationSnapshot *nav, NavigationCapability *cap)
+{
+    (void)cap;
+    memset(nav, 0, sizeof(*nav));
+    nav->origin_id = 1u;
+    nav->state_epoch = 1u;
+    return STATUS_OK;
+}
+Status runtime_get_origin(NavigationOriginSnapshot *origin)
+{
+    memset(origin, 0, sizeof(*origin));
+    origin->valid_mask = 3u;
+    origin->latitude_deg = 31.2;
+    origin->longitude_deg = 121.5;
+    origin->local_radius_limit_m = 10000.0f;
+    return STATUS_OK;
+}
+Status runtime_get_home(ProductHomeTargetSnapshot *home)
+{
+    memset(home, 0, sizeof(*home));
+    home->validity = PRODUCT_HOME_VALID;
     return STATUS_OK;
 }
 Status runtime_submit_operation_request(const OperationRequest *request)
@@ -34,10 +58,14 @@ Status runtime_submit_operation_request(const OperationRequest *request)
 }
 Status runtime_submit_mission(const MissionUploadCandidate *candidate, const OperationRequest *request)
 {
-    (void)candidate;
-    (void)request;
-    assert(0 && "deferred waypoint uploads must never reach M4");
-    return STATUS_NOT_PERMITTED;
+    assert(candidate->mission.waypoint_count == 1u);
+    assert(candidate->mission.waypoints[0].position_ned_m[2] == -5.0f);
+    assert(request->command_code == PRODUCT_CMD_MISSION_COMMIT);
+    assert(request->payload.mission_id == candidate->mission.mission_id);
+    assert(request->payload.mission_transaction_id == candidate->transaction_id);
+    assert(request->source_session_id == candidate->source_session_id);
+    last_request = *request;
+    return STATUS_OK;
 }
 Status runtime_get_gcs_ack(uint32_t session, uint32_t request, CommandAck *ack)
 {
@@ -76,21 +104,31 @@ static void finish(uint16_t state)
 
 int main(void)
 {
+    /* One relative-altitude waypoint 5 m above home at the origin. */
     uint8_t count[38] = {1, 0, 1, 1};
     uint8_t item[38] = {0};
     item[32] = item[33] = 1u;
+    item[34] = 6u; /* GLOBAL_RELATIVE_ALT_INT */
+    item[36] = 1u; /* auto continue */
+    wire_u16(item + 28, 0u);
+    wire_u16(item + 30, 16u); /* MAV_CMD_NAV_WAYPOINT */
+    wire_float(item + 24, 5.0f);
+    wire_u32(item + 16, (uint32_t)(int32_t)(31.2 * 1e7));
+    wire_u32(item + 20, (uint32_t)(int32_t)(121.5 * 1e7));
     uint8_t list[38] = {1, 1};
+    uint8_t request[38] = {0};
+    request[2] = request[3] = 1u;
     comm_gcs_signed_reset();
     assert(!receive(MISSION_COUNT, count, 0u) && sent_id == 0u);
-    assert(receive(MISSION_COUNT, count, PEER_SESSION) && sent_id == MISSION_ACK &&
-           sent[2] == MISSION_UNSUPPORTED);
-    for (uint8_t frame = 3u; frame <= 6u; frame += 3u) {
-        item[34] = frame;
-        assert(receive(MISSION_ITEM_INT, item, PEER_SESSION) && sent_id == MISSION_ACK &&
-               sent[2] == MISSION_UNSUPPORTED);
-    }
+    assert(receive(MISSION_COUNT, count, PEER_SESSION) && sent_id == MISSION_REQUEST_INT &&
+           sent[0] == 0u && sent[2] == 1u);
     assert(last_request.request_id == 0u);
-    assert(receive(MISSION_REQUEST_LIST, list, PEER_SESSION) && sent_id == MISSION_COUNT && sent[0] == 0u);
+    assert(receive(MISSION_ITEM_INT, item, PEER_SESSION));
+    finish(COMMAND_ACK_COMPLETED);
+    assert(sent_id == MISSION_ACK && sent[2] == 0u);
+    assert(receive(MISSION_REQUEST_LIST, list, PEER_SESSION) && sent_id == MISSION_COUNT && sent[0] == 1u);
+    assert(receive(MISSION_REQUEST_INT, request, PEER_SESSION) && sent_id == MISSION_ITEM_INT &&
+           sent[30] == 16u && sent[34] == 6u);
 
     uint8_t set_home[38] = {0};
     set_home[30] = set_home[31] = 1u;
@@ -98,9 +136,10 @@ int main(void)
     wire_float(set_home, 1.0f);
     assert(receive(COMMAND_LONG, set_home, PEER_SESSION));
     assert(last_request.command_code == PRODUCT_CMD_SET_HOME && last_request.payload.valid_mask == 0u);
+    const uint8_t last_sent_id = sent_id;
     tx_busy = true;
     finish(COMMAND_ACK_COMPLETED);
-    assert(sent_id == MISSION_COUNT);
+    assert(sent_id == last_sent_id);
     tx_busy = false;
     comm_gcs_signed_poll(clock_state.monotonic_us);
     assert(sent_id == COMMAND_ACK && sent[2] == 0u);
@@ -142,5 +181,5 @@ int main(void)
     finish(COMMAND_ACK_COMPLETED);
     assert(sent_id == MISSION_ACK && sent[2] == 0u);
     assert(receive(MISSION_REQUEST_LIST, list, PEER_SESSION) && sent[0] == 0u);
-    puts("Waypoint upload deferral and signed Home, clear, return and land commands: PASS");
+    puts("Waypoint upload/download and signed Home, clear, return and land commands: PASS");
 }
