@@ -1,6 +1,7 @@
 """Select one implementation per firmware model interface."""
 import os
 from building import *
+from build_support.flight_mbd import MbdBundle
 from build_support.flight_options import navigation_compile_flags
 
 cwd = GetCurrentDir()
@@ -34,14 +35,30 @@ models = [
 ]
 
 group = []
+bundle_dir = os.environ.get('FLIGHT_MBD_BUNDLE')
+bundle = MbdBundle(bundle_dir, os.path.join(cwd, '../..')) if bundle_dir else None
+mbd_variant = '#build/flight_mbd'
+use_mbd_runtime = False
+if bundle:
+    VariantDir(mbd_variant, str(bundle.root), duplicate=0)
 estimator_flags = ' -DFLIGHT_NAV_DTCM' + navigation_compile_flags(GetDepend, os.environ)['estimator']
 for name, dependency, sources, includes in models:
+    defines = []
+    if bundle and GetDepend(dependency):
+        sources, generated, defines = bundle.select(name, sources)
+        sources += [mbd_variant + '/' + path for path in generated]
+        use_mbd_runtime |= bool(generated)
     group.extend(DefineGroup(name, sources, depend=[dependency], CPPPATH=paths,
         LOCAL_CPPPATH=[os.path.join(cwd, folder) for folder in includes],
+        LOCAL_CPPDEFINES=defines,
         LOCAL_CFLAGS=' -std=c99',
         LOCAL_CXXFLAGS=' -std=c++14 -fno-exceptions -fno-rtti -fno-threadsafe-statics' +
         (estimator_flags if name == 'Navigation' else ''),
         LIBS=['m']))
+
+if use_mbd_runtime:
+    group.extend(DefineGroup('MbdRuntime', [mbd_variant + '/' + path for path in bundle.runtime],
+        depend=[]))
 
 if GetDepend('FMS_ENABLE') or GetDepend('GUIDANCE_ENABLE'):
     group.extend(DefineGroup('FlightGeometry', ['fms/geofence_geometry/geofence_geometry.c'],

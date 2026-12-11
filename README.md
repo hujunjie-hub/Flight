@@ -16,6 +16,8 @@ ADIS16505、UM982、BMP585 和 BMM350 经 M2 进入 KF-GINS 导航。FMS 管理�
 
 使用 GNU Arm 工具链，可用 `RTT_EXEC_PATH` 指定目录。产物为 `Flight.elf`、`Flight.bin` 和 `Flight.map`。默认关闭板端 HIL。台架调试支持 USART1 和本体 USB CDC。[平台与驱动](spec/03_平台软件架构与驱动设计.md) · [HIL 接入](doc/simulation/HIL_LINK.md)
 
+与 Flight_Matlab 联调时，在 MATLAB 工程中运行 `script/codegen/sync_flight_mbd.ps1` 生成并验证模型代码包。把输出路径设为 `FLIGHT_MBD_BUNDLE` 后运行同一条 SCons 构建命令，即可选用已验证的着陆判定、操作权仲裁、电机分配、ADRC 和参考采样。常规构建使用 Flight 原生实现，完整失效保护由固件负责。
+
 拆桨台架可单独构建四源闭环与 DShot 验收镜像。构建开关、输出会话和验收口径见[台架验收](spec/09_需求验证实施与发布管理.md#3-dshot-实板台架)。
 
 需要验证避障任务时，构建前设置 `FLIGHT_M5_ADVANCED_PLANNER=1`，也可在 Kconfig 中开启同名选项。该功能默认关闭，开启后需要实时障碍观测。[M5 可选规划链](spec/04_飞控核心模块与控制系统设计.md#23-可选避障规划)

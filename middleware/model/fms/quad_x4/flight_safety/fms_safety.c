@@ -137,6 +137,7 @@ void fms_land_init(FmsEngine *e)
   e->land.revision = 1u;
 }
 
+#ifndef FLIGHT_MBD_LAND_DETECTOR
 static uint32_t fms_land_dwell_us(uint8_t state)
 {
   return (state == LANDED_STATE_LANDED) ? 2000000u : 200000u;
@@ -250,6 +251,8 @@ void fms_land_tick(FmsEngine *e, const FmsInputs *in)
     e->land.confidence = confidence;
   }
 }
+
+#endif
 
 /* ------------------------------------------------------------------ */
 /* home                                                               */

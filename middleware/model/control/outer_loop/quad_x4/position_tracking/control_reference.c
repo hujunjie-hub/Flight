@@ -35,6 +35,7 @@ uint8_t control_reference_time_within_gamma2(float local_seconds,
   return (uint8_t)(fabs((double)local_seconds - exact) <= bound);
 }
 
+#ifndef FLIGHT_MBD_CONTROL_REFERENCE
 Status control_reference_grid(const MotionReference *ref, uint32_t *step_us_out)
 {
   if (!ref || !step_us_out || ref->point_count != PRODUCT_PREVIEW_COUNT ||
@@ -172,3 +173,4 @@ Status control_sample_reference(const MotionReference *ref, uint64_t time,
   return status == STATUS_OK ? control_sample_reference_on_grid(ref, time, step_us, out)
                              : status;
 }
+#endif

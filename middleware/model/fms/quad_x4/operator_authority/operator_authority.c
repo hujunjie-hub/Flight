@@ -105,6 +105,7 @@ uint8_t fms_mode_transition(FmsEngine *e, uint8_t mode, const FmsInputs *in,
 /* authority arbitration                                              */
 /* ------------------------------------------------------------------ */
 
+#ifndef FLIGHT_MBD_OPERATOR_AUTHORITY
 void fms_authority_update(FmsEngine *e, const FmsInputs *in)
 {
   uint32_t bits = 0u;
@@ -201,6 +202,7 @@ void fms_authority_update(FmsEngine *e, const FmsInputs *in)
 
   e->authority.last_mode_bits = in->rc_fresh ? bits : bits & ~PRODUCT_MODE_SWITCH_MAPPED;
 }
+#endif
 
 /* ------------------------------------------------------------------ */
 /* failsafe level and forced safe action                              */
