@@ -18,6 +18,7 @@
 typedef struct {
     uint8_t data[MAVLINK_HIL_RX_CAPACITY];
     uint16_t length;
+    uint16_t start;
     uint32_t dropped;
 } mavlink_hil_rx_t;
 

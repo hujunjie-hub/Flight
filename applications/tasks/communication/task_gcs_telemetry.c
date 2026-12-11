@@ -43,11 +43,10 @@ static void fill_telemetry_header(uint8_t *p,uint64_t now,uint64_t boot) {
 }
 /* One extra diagnostic per status period bounds UART load and queue burst.
  * Unknown hardware metrics keep their validity bits clear. */
-static void publish_rotating_diagnostic(uint64_t now, uint64_t boot) {
+static void publish_rotating_diagnostic(uint64_t now, uint64_t boot, const RuntimeStats *stats) {
   static unsigned slot;
   uint8_t p[128];
-  RuntimeStats stats;
-  fill_telemetry_header(p,now,boot);runtime_get_stats(&stats);
+  fill_telemetry_header(p, now, boot);
   if(slot<4) {
     RuntimeSensorHealth h;
     if(!runtime_get_sensor_health(slot,&h)) {
@@ -79,7 +78,7 @@ static void publish_rotating_diagnostic(uint64_t now, uint64_t boot) {
       wire_u32(p + FCU_CONTROL_STATUS_REASON_CODE, cap.reason_code);
       wire_u16(p + FCU_CONTROL_STATUS_SOLVER_STATUS, (uint16_t)health.solver_status);
     } else {
-      wire_u32(p + FCU_CONTROL_STATUS_REASON_CODE, (uint32_t)-stats.control_status);
+      wire_u32(p + FCU_CONTROL_STATUS_REASON_CODE, (uint32_t)-stats->control_status);
     }
     telemetry_link_send(FCU_CONTROL_STATUS_ID, FCU_CONTROL_STATUS_CRC, p,
                         FCU_CONTROL_STATUS_LEN);
@@ -133,8 +132,12 @@ static void publish_rotating_diagnostic(uint64_t now, uint64_t boot) {
      * validity bits: 0 task id, 1 wcet, 2 stack free, 3 deadline misses,
      *                4 heap free. */
     uint32_t validity = 0u;
-    wire_u32(p+FCU_RESOURCE_STATUS_DEADLINE_MISS_COUNT,stats.deadline_misses);
+    wire_u32(p+FCU_RESOURCE_STATUS_DEADLINE_MISS_COUNT,stats->deadline_misses);
     validity |= 1u << 3;
+#ifndef FLIGHT_HOST_SIL
+    /* The host SIL runs on the PC scheduler: its thread stubs have no stack
+     * accounting and the process heap is not the flight heap, so nothing is
+     * published there. */
     {
       rt_thread_t self = rt_thread_self();
       uint8_t marker;
@@ -153,11 +156,12 @@ static void publish_rotating_diagnostic(uint64_t now, uint64_t boot) {
         validity |= 1u << 4;
       }
     }
+#endif
     wire_u32(p+FCU_RESOURCE_STATUS_VALIDITY_MASK,validity);
     telemetry_link_send(FCU_RESOURCE_STATUS_ID,FCU_RESOURCE_STATUS_CRC,p,FCU_RESOURCE_STATUS_LEN);
   } else if(slot==9) {
-    wire_u32(p+FCU_STORAGE_STATUS_CRITICAL_EVENT_DROPS,stats.critical_event_drops);
-    wire_u32(p+FCU_STORAGE_STATUS_LOG_DROPS,stats.log_event_drops);
+    wire_u32(p+FCU_STORAGE_STATUS_CRITICAL_EVENT_DROPS,stats->critical_event_drops);
+    wire_u32(p+FCU_STORAGE_STATUS_LOG_DROPS,stats->log_event_drops);
     wire_u32(p+FCU_STORAGE_STATUS_REASON_CODE,19);
 #ifdef FLIGHT_NOR_LOG_ENABLE
     {
@@ -170,12 +174,14 @@ static void publish_rotating_diagnostic(uint64_t now, uint64_t boot) {
     /* Storage state is 1 ready / 2 degraded / 3 unavailable. The device state
      * comes from the logger's own recording and I/O-error counters. */
     wire_u16(p+FCU_STORAGE_STATUS_SD_STATE,
-             (uint16_t)(stats.sd_recording ? (stats.sd_write_errors != 0u ? 2u : 1u) : 3u));
+             (uint16_t)(stats->sd_recording ? (stats->sd_write_errors != 0u ? 2u : 1u) : 3u));
     wire_u16(p+FCU_STORAGE_STATUS_NOR_STATE,
-             (uint16_t)(stats.nor_recording ? (stats.nor_io_errors != 0u ? 2u : 1u) : 3u));
+             (uint16_t)(stats->nor_recording ? (stats->nor_io_errors != 0u ? 2u : 1u) : 3u));
     /* Bits 0/1 = SD/NOR state provided. Bit 2 = SD free space provided; the
-     * logger measures it on the mounted card, absent cards stay unprovided. */
+     * logger measures it on the mounted card, absent cards stay unprovided.
+     * The host SIL has no SD filesystem, so bit 2 stays clear there. */
     uint32_t storage_validity = 3u;
+#ifndef FLIGHT_HOST_SIL
     {
       const uint32_t free_kib = task_logger_free_kib();
       if(free_kib != UINT32_MAX) {
@@ -183,6 +189,7 @@ static void publish_rotating_diagnostic(uint64_t now, uint64_t boot) {
         storage_validity |= 4u;
       }
     }
+#endif
     wire_u32(p+FCU_STORAGE_STATUS_VALIDITY_MASK,storage_validity);
     telemetry_link_send(FCU_STORAGE_STATUS_ID,FCU_STORAGE_STATUS_CRC,p,FCU_STORAGE_STATUS_LEN);
 #if FLIGHT_TELEMETRY_ABI_LOCK
@@ -378,7 +385,7 @@ void comm_gcs_publish_flight_status(uint64_t now) {
                         FCU_TIME_STATUS_LEN);
   }
 
-  publish_rotating_diagnostic(now, clock.boot_id);
+  publish_rotating_diagnostic(now, clock.boot_id, &stats);
   publish_fcu_sensor_metrics(now, clock.boot_id);
 }
 void comm_gcs_publish_standard_navigation(uint64_t now)

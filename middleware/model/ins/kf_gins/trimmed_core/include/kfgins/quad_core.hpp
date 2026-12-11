@@ -212,7 +212,7 @@ private:
     enum UpdateKind { kUpdateGnssPosition = 0, kUpdateGnssVelocity = 1, kUpdateBaro = 2, kUpdateHeading = 3 };
 
     struct Workspace {
-        Mat22 phi;     /* state transition, then reused as K*H*P during updates */
+        Mat22 phi;     /* state transition or covariance Cholesky factor */
         Mat22 scratch; /* temporary product / covariance backup */
         /*
          * P H^T (22x3) and H P (3x22) are 66 doubles each and are never live at

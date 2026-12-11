@@ -51,8 +51,44 @@ static void enqueue(uint8_t id, const uint8_t *payload, uint8_t length, uint8_t 
     uart_rx_size += encoded;
 }
 
+static void test_rx_partial_frame_at_capacity(void)
+{
+    mavlink_hil_rx_t rx = {0};
+    mavlink_hil_frame_t frame;
+    uint8_t wire[32];
+    uint8_t input[MAVLINK_HIL_RX_CAPACITY] = {0};
+    const size_t capacity = sizeof(input);
+    const size_t first_size = mavlink_hil_build_heartbeat(1u, wire, sizeof(wire));
+    const size_t prefix = 5u;
+    assert(first_size > prefix);
+    const size_t noise = capacity - first_size - prefix;
+    memcpy(input + noise, wire, first_size);
+    const size_t second_size = mavlink_hil_build_heartbeat(2u, wire, sizeof(wire));
+    assert(second_size > prefix);
+    memcpy(input + capacity - prefix, wire, prefix);
+
+    assert(mavlink_hil_rx_feed(&rx, input, capacity) == capacity);
+    assert(mavlink_hil_rx_feed(&rx, input, 1u) == 0u);
+    assert(mavlink_hil_rx_next(&rx, &frame) && frame.sequence == 1u);
+    assert(!mavlink_hil_rx_next(&rx, &frame));
+    assert(mavlink_hil_rx_feed(&rx, wire + prefix, second_size - prefix) == second_size - prefix);
+    assert(mavlink_hil_rx_next(&rx, &frame) && frame.sequence == 2u);
+    assert(!mavlink_hil_rx_next(&rx, &frame));
+    assert(rx.dropped == noise + 1u);
+
+    /* A corrupt candidate in front of a complete frame must not consume it. */
+    memcpy(input, wire, second_size);
+    input[second_size - 1u] ^= 1u;
+    memcpy(input + second_size, wire, second_size);
+    assert(mavlink_hil_rx_feed(&rx, input, second_size * 2u) == second_size * 2u);
+    assert(mavlink_hil_rx_next(&rx, &frame) && frame.sequence == 2u);
+    assert(!mavlink_hil_rx_next(&rx, &frame));
+    assert(rx.dropped == noise + 1u + second_size);
+}
+
 int main(void)
 {
+    test_rx_partial_frame_at_capacity();
     const sim_context_t context = {.boot_id = 2u, .time_epoch = 3u};
     uint8_t sensor_payload[65] = {0};
     wire_float(sensor_payload + 16u, -9.80665f);

@@ -530,9 +530,14 @@ static void test_ground_mission_upload_gate(void)
         PRODUCT_OPERATION_VALID_MISSION_TRANSACTION;
     operation.payload.mission_id = 7u;
     operation.payload.mission_transaction_id = 2u;
+    operation.source_session_id = 2u;
     FmsCmdResult result = {0};
     fms_mission_commit(&engine, &input, &operation, &result);
-    assert(result.ack_state == COMMAND_ACK_REJECTED && result.reason_code == 4u);
+    assert(result.ack_state == COMMAND_ACK_REJECTED && result.reason_code == 15u);
+    operation.source_session_id = candidate.source_session_id;
+    fms_mission_commit(&engine, &input, &operation, &result);
+    assert(result.ack_state == COMMAND_ACK_COMPLETED);
+
     operation.header.source_id = candidate.header.source_id = SOURCE_COMPANION;
     fms_mission_commit(&engine, &input, &operation, &result);
     assert(result.ack_state == COMMAND_ACK_COMPLETED);
@@ -546,7 +551,7 @@ static void test_ground_mission_upload_gate(void)
     engine.flight.arm_state = ARM_STATE_DISARMED;
     fms_mission_clear(&engine, &input, &operation, &result);
     assert(result.ack_state == COMMAND_ACK_COMPLETED && engine.mission.state == MISSION_STATE_IDLE);
-    puts("M4 rejects deferred ground uploads, keeps local missions, and locks out armed ground clear PASS");
+    puts("M4 binds ground uploads to the staging session, accepts local missions, and rejects armed ground clear: PASS");
 }
 
 int main(int argc, char **argv)

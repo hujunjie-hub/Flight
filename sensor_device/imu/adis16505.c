@@ -2,7 +2,7 @@
  *
  * Native RT-Thread device "imu": init configures the part, open enables
  * DRDY capture, read returns one complete burst, control returns diagnostics.
- * The 100 Hz DMA burst is started from the TIM2 capture ISR through the
+ * The DMA burst is started from the TIM2 capture ISR through the
  * bounded SPI1 device-specific extension in drv_spi.c; the completion worker
  * only moves ownership and notifies readers through rx_indicate.
  */
@@ -118,30 +118,14 @@ sensor_status_t adis16505_decode_payload(const Adis16505Encoding *encoding,
     return SENSOR_OK;
 }
 
-#define IMU_TRANSFER_WORDS 17u
-#define IMU_PAYLOAD_BYTES 32u
-
-static inline void imu_burst_to_bytes(const uint16_t words[IMU_TRANSFER_WORDS],
-                                      uint8_t out[2u * IMU_TRANSFER_WORDS])
-{
-    for (unsigned i = 0; i < IMU_TRANSFER_WORDS; ++i)
-    {
-        out[2u * i] = (uint8_t)(words[i] >> 8);
-        out[2u * i + 1u] = (uint8_t)words[i];
-    }
-}
-
-static inline int imu_burst_checksum_valid(const uint8_t bytes[2u * IMU_TRANSFER_WORDS])
-{
-    return adis16505_payload_checksum(bytes + 2, IMU_PAYLOAD_BYTES) == SENSOR_OK;
-}
-
 #if !defined(FLIGHT_DRIVER_CODEC_TEST)
 #include "timer_capture.h"
 #include "board_device.h"
 #include "drv_spi.h"
 #include <string.h>
 
+#define IMU_PAYLOAD_BYTES 32u
+#define IMU_TRANSFER_WORDS (1u + IMU_PAYLOAD_BYTES / 2u)
 #define IMU_SLOTS 4u
 /* DMA descriptors only bridge the ISR and ingest thread. The CPU-only FIFO
  * has room for the startup bursts measured during peripheral recovery. The
@@ -320,7 +304,6 @@ static void imu_ingest(void *parameter)
         uint32_t pushed = 0u;
         uint32_t head;
         struct imu_raw_sample sample;
-        uint8_t wire[34];
 
         (void)rt_sem_take(&g_imu_sem, rt_tick_from_millisecond(2));
         rt_mutex_take(&g_imu_lock, RT_WAITING_FOREVER);
@@ -330,9 +313,14 @@ static void imu_ingest(void *parameter)
             slot = g_tail & (IMU_SLOTS - 1u);
             __DMB();
             memset(&sample, 0, sizeof(sample));
-            imu_burst_to_bytes(g_imu_rx[slot], wire);
-            /* Remove only the command-phase dummy; M2 consumes the 32-byte response. */
-            memcpy(sample.data, wire + 2u, IMU_PAYLOAD_BYTES);
+            /* Skip the command-phase word. M2 consumes the response in wire order. */
+            const uint16_t *response = g_imu_rx[slot] + 1u;
+            for (unsigned i = 0; i < IMU_PAYLOAD_BYTES / 2u; ++i)
+            {
+                const uint16_t word = response[i];
+                sample.data[2u * i] = (uint8_t)(word >> 8);
+                sample.data[2u * i + 1u] = (uint8_t)word;
+            }
             sample.length = IMU_PAYLOAD_BYTES;
             sample.sequence = g_meta[slot].capture.sequence;
             sample.capture_tick = g_meta[slot].capture.tick64;
@@ -346,7 +334,7 @@ static void imu_ingest(void *parameter)
                 sample.flags |= IMU_FLAG_TRANSPORT_ERROR;
                 g_stats.errors++;
             }
-            if (!imu_burst_checksum_valid(wire))
+            if (adis16505_payload_checksum(sample.data, sample.length) != SENSOR_OK)
             {
                 sample.flags |= IMU_FLAG_TRANSPORT_ERROR;
                 g_stats.checksum_errors++;

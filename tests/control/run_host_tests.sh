@@ -62,6 +62,7 @@ done
     -I middleware/actuator middleware/actuator/output_guard/actuator_guard.c \
     tests/control/test_m5_software_pipeline.c \
     applications/runtime/runtime_data.c applications/runtime/runtime_data_snapshot.c \
+    applications/runtime/runtime_fault_summary.c \
     applications/tasks/mission/task_mission.c applications/tasks/mpc/task_mpc.c \
     "$guidance/guidance_update/guidance.c" "$guidance/guidance_update/guidance_config.c" \
     "$guidance/guidance_update/guidance_input_checks.c" "$guidance/pilot_and_landing/pilot_and_landing.c" \

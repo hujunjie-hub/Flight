@@ -122,9 +122,8 @@ static uint16_t frame_crc(const uint8_t *frame, unsigned crc_offset, uint32_t id
 
 static void rx_take(mavlink_hil_rx_t *rx, unsigned count)
 {
-    if (count && count < rx->length)
-        memmove(rx->data, rx->data + count, rx->length - count);
     rx->length = (uint16_t)(rx->length - count);
+    rx->start = rx->length ? (uint16_t)(rx->start + count) : 0u;
 }
 
 uint16_t mavlink_hil_rx_feed(mavlink_hil_rx_t *rx, const uint8_t *data, uint16_t count)
@@ -136,7 +135,14 @@ uint16_t mavlink_hil_rx_feed(mavlink_hil_rx_t *rx, const uint8_t *data, uint16_t
         rx->dropped += count;
         return 0u;
     }
-    memcpy(rx->data + rx->length, data, take);
+    size_t tail = (size_t)rx->start + rx->length;
+    if (take > MAVLINK_HIL_RX_CAPACITY - tail)
+    {
+        memmove(rx->data, rx->data + rx->start, rx->length);
+        rx->start = 0u;
+        tail = rx->length;
+    }
+    memcpy(rx->data + tail, data, take);
     rx->length = (uint16_t)(rx->length + take);
     rx->dropped += (uint16_t)(count - take);
     return take;
@@ -147,11 +153,10 @@ uint16_t mavlink_hil_rx_feed(mavlink_hil_rx_t *rx, const uint8_t *data, uint16_t
 int mavlink_hil_rx_next(mavlink_hil_rx_t *rx, mavlink_hil_frame_t *out)
 {
     unsigned skipped = 0;
-    /* Scan once and compact only after consuming a frame or reaching a suffix
-     * that needs more bytes. An unknown header cannot delay a valid frame. */
+    /* Keep the unread suffix in place. An unknown header cannot delay a valid frame. */
     for (; skipped < rx->length; ++skipped)
     {
-        const uint8_t *frame = rx->data + skipped;
+        const uint8_t *frame = rx->data + rx->start + skipped;
         const unsigned available = rx->length - skipped;
         if (frame[0] != MAVLINK_V2_MAGIC)
             continue;

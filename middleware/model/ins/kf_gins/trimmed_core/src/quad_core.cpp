@@ -1062,7 +1062,7 @@ Status QuadCore::applyAcceptedUpdate(int m, const double *dz, const double *h, U
     /* Backup of the previous covariance for failure atomicity. */
     copy(covariance_, workspace_.scratch);
 
-    /* KHP = K * (H P), stored in workspace_.phi. */
+    /* H P uses the gain buffer after K has been saved in ks. */
     for (int c = 0; c < m; ++c) {
         for (int j = 0; j < kRank22; ++j) {
             double sum = 0.0;
@@ -1072,20 +1072,25 @@ Status QuadCore::applyAcceptedUpdate(int m, const double *dz, const double *h, U
             workspace_.gain.hp(c, j) = sum;
         }
     }
+    /* Apply KHP + (KHP)^T one pair at a time. Each dot product keeps its
+     * original order, and each pair shares one correction. */
     for (int i = 0; i < kRank22; ++i) {
-        for (int j = 0; j < kRank22; ++j) {
-            double sum = 0.0;
-            for (int c = 0; c < m; ++c) {
-                sum += workspace_.ks(i, c) * workspace_.gain.hp(c, j);
-            }
-            workspace_.phi(i, j) = sum;
+        double diagonal = 0.0;
+        for (int c = 0; c < m; ++c) {
+            diagonal += workspace_.ks(i, c) * workspace_.gain.hp(c, i);
         }
-    }
+        covariance_(i, i) -= diagonal + diagonal;
 
-    /* P = P - KHP - (KHP)^T */
-    for (int i = 0; i < kRank22; ++i) {
-        for (int j = 0; j < kRank22; ++j) {
-            covariance_(i, j) -= workspace_.phi(i, j) + workspace_.phi(j, i);
+        for (int j = i + 1; j < kRank22; ++j) {
+            double forward = 0.0;
+            double transpose = 0.0;
+            for (int c = 0; c < m; ++c) {
+                forward += workspace_.ks(i, c) * workspace_.gain.hp(c, j);
+                transpose += workspace_.ks(j, c) * workspace_.gain.hp(c, i);
+            }
+            const double correction = forward + transpose;
+            covariance_(i, j) -= correction;
+            covariance_(j, i) -= correction;
         }
     }
 
