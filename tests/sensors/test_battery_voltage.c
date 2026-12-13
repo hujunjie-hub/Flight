@@ -20,10 +20,30 @@ int main(void)
     for (unsigned sample = 0; sample < 3u; ++sample)
         (void)step(&filter, 12001u, true);
     assert(filter.state == ENERGY_NORMAL);
-    assert(step(&filter, 9999u, true) == ENERGY_NORMAL);
-    assert(step(&filter, 10001u, true) == ENERGY_NORMAL);
+    assert(step(&filter, 9999u, true) == ENERGY_UNKNOWN);
+    assert(step(&filter, 10001u, true) == ENERGY_UNKNOWN);
+    assert(filter.state == ENERGY_NORMAL); /* The debounce decision has not changed yet. */
     assert(step(&filter, 9999u, true) == ENERGY_LOW);
     assert(step(&filter, 9999u, true) == ENERGY_LOW);
     assert(step(&filter, 9999u, true) == ENERGY_CRITICAL);
-    puts("Battery voltage arm gate and mixed low/critical debounce: PASS");
+    assert(step(&filter, 12001u, true) == ENERGY_CRITICAL);
+    assert(step(&filter, 12001u, true) == ENERGY_CRITICAL);
+    assert(step(&filter, 12001u, true) == ENERGY_NORMAL);
+    assert(step(&filter, 10001u, true) == ENERGY_UNKNOWN);
+    assert(step(&filter, 12001u, true) == ENERGY_NORMAL);
+    /* An outage interrupts consecutive hazardous and recovery observations. */
+    assert(step(&filter, 9999u, true) == ENERGY_UNKNOWN);
+    assert(step(&filter, 9999u, true) == ENERGY_UNKNOWN);
+    battery_voltage_note_gap(&filter);
+    assert(step(&filter, 9999u, true) == ENERGY_UNKNOWN);
+    assert(step(&filter, 9999u, true) == ENERGY_UNKNOWN);
+    assert(step(&filter, 9999u, true) == ENERGY_CRITICAL);
+    assert(step(&filter, 12001u, true) == ENERGY_CRITICAL);
+    assert(step(&filter, 12001u, true) == ENERGY_CRITICAL);
+    battery_voltage_note_gap(&filter);
+    assert(step(&filter, 10500u, true) == ENERGY_CRITICAL);
+    assert(step(&filter, 12001u, true) == ENERGY_CRITICAL);
+    assert(step(&filter, 12001u, true) == ENERGY_CRITICAL);
+    assert(step(&filter, 12001u, true) == ENERGY_NORMAL);
+    puts("Battery thresholds, mixed debounce and outage recovery: PASS");
 }

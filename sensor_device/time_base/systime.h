@@ -30,6 +30,7 @@
 EXTERN_C_BEGIN
 
 #define TIME_SEGMENT_COUNT 64u
+#define TIME_MIN_TICK_HZ 1000000u
 /* Native receiver adapter pairs only with the most recent accepted edge. */
 Status time_get_latest_pps(PpsCaptureEvent *out);
 #define TIME_PPS_WINDOW 8u
@@ -136,10 +137,17 @@ Status systime_init(const TimeConfig *config, TickSource tick_source);
  * all public APIs are thread-context only while hooks are installed. */
 typedef void (*TimeAccessHook)(void *context);
 void systime_set_access_hooks(TimeAccessHook lock, TimeAccessHook unlock, void *context);
+/* Set before init for an independently maintained clock. The tick source must
+ * be monotonic within an epoch and nonblocking. The platform calls clock_read
+ * periodically to advance the discipline and publish a fresh anchor. */
+typedef uintptr_t (*TimeFastLock)(void);
+typedef void (*TimeFastUnlock)(uintptr_t state);
+void systime_set_fast_access_hooks(TimeFastLock lock, TimeFastUnlock unlock);
 Status systime_stop(void);
 
 /* Public Port functions (02 section 1.4.2). */
 Status clock_read(ClockInstant *out);
+Status clock_read_fast(ClockInstant *out);
 Status clock_now_us(uint64_t *mono_us);
 Status clock_ticks_to_mono_us(uint64_t tick64, uint32_t time_epoch, uint64_t *mono_us);
 Status time_get_status(TimeServiceStatus *out);
@@ -148,11 +156,6 @@ Status time_get_mapping_status(uint32_t source_clock_domain_id, ClockDomainMappi
 Status time_submit_pps(const PpsCaptureEvent *event);
 Status time_submit_gnss_time(const GnssTimeObservation *observation);
 Status time_submit_external_sync(const ExternalClockSyncObservation *observation);
-
-/* Diagnostics/testing helpers. */
-uint64_t time_map_tick(const TimeService *service, uint64_t tick64);
-uint32_t time_segment_count(const TimeService *service);
-int32_t time_applied_correction_ppb(const TimeService *service);
 
 EXTERN_C_END
 #endif /* SYSTIME_H */

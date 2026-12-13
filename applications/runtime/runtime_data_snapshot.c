@@ -120,12 +120,16 @@ Status runtime_get_sensor_metrics(RuntimeSensorMetrics *out)
     {
         return STATUS_INVALID_ARGUMENT;
     }
-    if (clock_now_us(&now_us) != STATUS_OK || !lock_snapshot())
+    if (!lock_snapshot())
     {
         return STATUS_NOT_READY;
     }
     *out = runtime_data.metrics;
     runtime_data_unlock();
+    if (clock_now_us(&now_us) != STATUS_OK)
+    {
+        return STATUS_NOT_READY;
+    }
     if (now_us < out->updated_us || now_us - out->updated_us > max_age_us)
     {
         out->validity_mask = 0u;
@@ -135,7 +139,8 @@ Status runtime_get_sensor_metrics(RuntimeSensorMetrics *out)
 
 void runtime_merge_sensor_metrics(const RuntimeSensorMetrics *metrics)
 {
-    if (!metrics || !runtime_running() || !runtime_data_lock(RT_WAITING_FOREVER))
+    /* This optional diagnostic must not delay the IMU and control owner. */
+    if (!metrics || !runtime_running() || !runtime_data_lock(0))
     {
         return;
     }

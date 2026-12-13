@@ -9,6 +9,7 @@ enum { ELRS_BIND_FRAME_SIZE = 9 };
 void elrs_encode_bind(uint8_t frame[ELRS_BIND_FRAME_SIZE]);
 bool elrs_send_bind(void);
 bool elrs_open(void);
+bool elrs_close(void);
 size_t elrs_read(uint8_t *buffer, size_t capacity);
 
 /* Read the UART and decode CRSF frames.  Returns the number of RC_CHANNELS

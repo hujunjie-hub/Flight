@@ -85,7 +85,8 @@ bool elrs_open(void)
 
     struct serial_configure config;
     rt_device_t device = rt_device_find(RC_UART_NAME);
-    if (!device || rt_device_control(device, RT_SERIAL_CTRL_GET_CONFIG, &config) != RT_EOK)
+    if (!device || device->ref_count ||
+        rt_device_control(device, RT_SERIAL_CTRL_GET_CONFIG, &config) != RT_EOK)
         return false;
     if (config.baud_rate != 115200u) {
         config.baud_rate = 115200u;
@@ -97,6 +98,21 @@ bool elrs_open(void)
         return false;
     receiver = device;
     return true;
+}
+
+bool elrs_close(void)
+{
+    rt_device_t device = receiver;
+    receiver = RT_NULL;
+    parser_length = 0u;
+    memset(channels, 0, sizeof(channels));
+    link_quality = 0u;
+    link_rssi_dbm = ELRS_RSSI_UNKNOWN;
+    have_link_statistics = false;
+    if (!device)
+        return true;
+    const rt_err_t result = rt_device_close(device);
+    return result == RT_EOK || result == -RT_ENOSYS;
 }
 
 void elrs_encode_bind(uint8_t frame[ELRS_BIND_FRAME_SIZE])

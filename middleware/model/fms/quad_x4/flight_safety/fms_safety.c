@@ -518,7 +518,7 @@ static void fms_prearm_check(const FmsEngine *e, const FmsInputs *in, FmsPrearm 
   }
 
   /* 13 GEOFENCE */
-  if (e->config.payload.geofence_required != 0u) {
+  if (e->config.payload.geofence_required != 0u || e->geofence.fence_count != 0u) {
     if (e->geofence.fence_count == 0u) {
       fms_prearm_set(check, PREARM_ID_GEOFENCE, PREARM_ITEM_FAIL);
     } else if (in->nav_ok != 0u &&

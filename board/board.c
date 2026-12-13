@@ -10,6 +10,12 @@
 
 #include "board.h"
 
+/* The Cortex-M7 RT-Thread port saves PRIMASK in its IRQ lock. */
+rt_bool_t rt_hw_interrupt_is_disabled(void)
+{
+    return (__get_PRIMASK() & 1u) != 0u;
+}
+
 #if defined(FLIGHT_SIM_LINK) && defined(RT_USING_CONSOLE) && defined(RT_USING_DEVICE)
 #include <rtdevice.h>
 

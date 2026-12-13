@@ -7,6 +7,19 @@ static rt_device_t radio;
 static uint8_t tx_callback_registered;
 static volatile bool tx_busy;
 
+static bool close_reference(void)
+{
+    rt_device_t device = radio;
+    /* The RT-Thread device core consumes this reference before calling the
+     * driver. Retrying the driver's final CLOSE through the same handle would
+     * fail at ref_count == 0. */
+    radio = RT_NULL;
+    tx_callback_registered = 0u;
+    tx_busy = false;
+    const rt_err_t result = rt_device_close(device);
+    return result == RT_EOK || result == -RT_ENOSYS;
+}
+
 static rt_err_t tx_complete(rt_device_t device, void *buffer)
 {
     (void)device;
@@ -20,9 +33,7 @@ bool data_radio_open(void)
     struct serial_configure config;
     rt_device_t device;
 
-    /* A previous open may have succeeded while callback registration or the
-     * subsequent close failed. Keep that exact handle and retry only the
-     * missing ownership transition; never open the same device twice. */
+    /* A live reference can remain after a retryable callback failure. */
     if (radio)
     {
         if (tx_callback_registered)
@@ -38,7 +49,8 @@ bool data_radio_open(void)
     }
 
     device = rt_device_find(TELEMETRY_UART_NAME);
-    if (!device || rt_device_control(device, RT_SERIAL_CTRL_GET_CONFIG, &config) != RT_EOK)
+    if (!device || device->ref_count ||
+        rt_device_control(device, RT_SERIAL_CTRL_GET_CONFIG, &config) != RT_EOK)
     {
         return false;
     }
@@ -56,16 +68,12 @@ bool data_radio_open(void)
         return false;
     }
 
-    /* Record device ownership immediately after OPEN. If callback setup fails
-     * and CLOSE also fails, a later open/close can still recover this handle. */
+    /* Record ownership before publishing the completion callback. */
     radio = device;
     tx_busy = false;
     if (rt_device_set_tx_complete(radio, tx_complete) != RT_EOK)
     {
-        if (rt_device_close(radio) == RT_EOK)
-        {
-            radio = RT_NULL;
-        }
+        (void)close_reference();
         return false;
     }
 
@@ -99,14 +107,7 @@ bool data_radio_close(void)
         tx_callback_registered = 0u;
     }
 
-    if (rt_device_close(radio) != RT_EOK)
-    {
-        return false;
-    }
-
-    radio = RT_NULL;
-    tx_busy = false;
-    return true;
+    return close_reference();
 }
 
 size_t data_radio_read(uint8_t *buffer, size_t capacity)
@@ -115,6 +116,16 @@ size_t data_radio_read(uint8_t *buffer, size_t capacity)
         return 0u;
     const rt_ssize_t count = rt_device_read(radio, 0, buffer, capacity);
     return count > 0 ? (size_t)count : 0u;
+}
+
+bool data_radio_stop(void)
+{
+    if (radio && tx_busy) {
+        if (rt_device_control(radio, FLIGHT_UART_CTRL_ABORT_TX, RT_NULL) != RT_EOK)
+            return false;
+        tx_busy = false;
+    }
+    return data_radio_close();
 }
 
 bool data_radio_tx_busy(void)

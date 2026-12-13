@@ -11,6 +11,7 @@
 #include <rtthread.h>
 #ifdef FLIGHT_RUNTIME_ENABLE
 #include "runtime.h"
+#include "runtime_service.h"
 #ifdef FLIGHT_GCS_SIGNING_ENABLED
 #include "runtime_internal.h"
 #endif
@@ -37,6 +38,8 @@ int main(void)
     flight_bench_cpu_install();
 #endif
 #ifdef FLIGHT_RUNTIME_ENABLE
+    if (runtime_service_init() != RT_EOK)
+        LOG_W("Flight shutdown notifications unavailable; using timed service.");
 #ifdef FLIGHT_GCS_SIGNING_ENABLED
     if (!runtime_gcs_provision_load())
         LOG_W("Ground signing credential unavailable.");
@@ -60,7 +63,13 @@ int main(void)
     !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_BENCH_CLOSED_LOOP)
         flight_calibration_debug_service();
 #endif
+#if defined(FLIGHT_RUNTIME_ENABLE) && defined(FLIGHT_RUNTIME_TARGET_VALIDATION)
+        runtime_service_wait(1000u);
+#elif defined(FLIGHT_RUNTIME_ENABLE)
+        runtime_service_wait(0u);
+#else
         rt_thread_mdelay(1000);
+#endif
     }
 
     return RT_EOK;

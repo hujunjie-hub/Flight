@@ -18,6 +18,7 @@ static OperatorInput operator_view;
 static CommunicationLinkStatus link_view;
 static bool operator_present;
 static uint8_t standard_rc_count;
+static unsigned standard_rc_reports;
 
 static uint8_t crc8(const uint8_t *bytes, size_t size)
 {
@@ -75,7 +76,17 @@ rt_err_t rt_device_control(rt_device_t device, int command, void *arg)
     return RT_EOK;
 }
 rt_err_t rt_device_open(rt_device_t device, int flags)
-{ assert(device == &uart && flags); return RT_EOK; }
+{
+    assert(device == &uart && flags && !device->ref_count);
+    ++device->ref_count;
+    return RT_EOK;
+}
+rt_err_t rt_device_close(rt_device_t device)
+{
+    assert(device == &uart && device->ref_count == 1u);
+    --device->ref_count;
+    return RT_EOK;
+}
 rt_ssize_t rt_device_read(rt_device_t device, int position, void *buffer, size_t capacity)
 {
     assert(device == &uart && position == 0 && input_size <= capacity);
@@ -103,6 +114,7 @@ void telemetry_link_send(uint32_t id, unsigned crc_extra, const uint8_t *payload
     if (id == RC_CHANNELS) {
         assert(length == 42u);
         standard_rc_count = payload[40];
+        ++standard_rc_reports;
     }
 }
 Status clock_now_us(uint64_t *out)
@@ -181,5 +193,22 @@ int main(void)
     statistics(100u);
     hold_sticks(26u);
     assert(!operator_present && link_view.link_state == LINK_STATE_LOST);
-    puts("Native RC: calibration, explicit takeover, statistics isolation and loss/reacquisition PASS");
+    statistics(100u);
+    assert(elrs_rssi_dbm() != ELRS_RSSI_UNKNOWN);
+    sticks();
+    comm_rc_publish_status(status);
+    assert(standard_rc_count == 16u);
+    const unsigned reports_before_restart = standard_rc_reports;
+    assert(elrs_close() && uart.ref_count == 0u);
+    comm_rc_reset();
+    comm_rc_publish_status(status);
+    assert(standard_rc_reports == reports_before_restart);
+    assert(status[FCU_RC_INPUT_STATUS_LINK_STATE] == LINK_STATE_UNKNOWN);
+    assert(elrs_rssi_dbm() == ELRS_RSSI_UNKNOWN && elrs_close());
+    assert(elrs_open() && uart.ref_count == 1u);
+    uint16_t channels[16];
+    uint8_t quality = 100u;
+    assert(elrs_poll_channels(channels, &quality) == 0u && quality == 0u && channels[0] == 0u);
+    assert(elrs_close() && uart.ref_count == 0u);
+    puts("Native RC: calibration, takeover, link loss, and session reopen PASS");
 }

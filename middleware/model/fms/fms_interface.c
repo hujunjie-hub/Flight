@@ -21,6 +21,11 @@ Status fms_policy_get_health(FmsHealth *output)
     return fms_model_get_health(output);
 }
 
+void fms_confirm_revocation(const ActuationPermit *accepted)
+{
+    fms_model_confirm_revocation(accepted);
+}
+
 Status fms_policy_stop(void)
 {
     return fms_model_stop();
@@ -45,3 +50,11 @@ Status fms_configure_product_geofence(const ProductGeofenceConfig *config)
 {
     return fms_model_configure_product_geofence(config);
 }
+
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+Status fms_replace_operational_fences(const ProductGeofenceSnapshot *fences, uint16_t count,
+                                      const NavigationSnapshot *nav)
+{
+    return fms_model_replace_operational_fences(fences, count, nav);
+}
+#endif

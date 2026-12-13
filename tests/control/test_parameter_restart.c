@@ -6,6 +6,12 @@
 
 static float applied_mass;
 
+static void set_word(uint8_t *bytes, uint32_t word)
+{
+    for (unsigned i = 0; i < 4u; ++i)
+        bytes[i] = (uint8_t)(word >> (8u * i));
+}
+
 static Status apply_tuning(const ProductControllerConfigPayload *payload)
 {
     applied_mass = payload->mass_kg;
@@ -101,17 +107,34 @@ int main(void)
     assert(parameter_store_set((unsigned)gain, 4.0f));
     const size_t tuning = parameter_store_encode_tuning(uid, 7u, stored, sizeof(stored));
     assert(tuning && tuning <= sizeof(stored));
-    /* Legacy schema's first parameter was mass. Older records could contain 3 kg. */
-    memcpy(stored + 24u, (uint8_t[]){0u, 0u, 0x40u, 0x40u}, 4u);
+    assert(stored[0] == 2u && tuning + 4u <= sizeof(stored));
+    const int fence = parameter_store_find("SAF_GEOFENCE");
+    assert(fence >= 0);
+    uint8_t legacy[256];
+    memcpy(legacy, stored, 24u);
+    set_word(legacy, 1u);
+    set_word(legacy + 4u, 0xb1bd679fu);
+    set_word(legacy + 24u, 0x40400000u); /* V1 recorded 3 kg. */
+    memcpy(legacy + 28u, stored + 24u, tuning - 24u);
     parameter_store_init(&initial);
     assert(!parameter_store_restore_tuning(other_uid, 7u, stored, tuning, apply_tuning));
     assert(!parameter_store_restore_tuning(uid, 8u, stored, tuning, apply_tuning));
     assert(!parameter_store_restore_tuning(uid, 7u, stored, tuning, reject_tuning));
     assert(parameter_store_value((unsigned)mass) == 2.0f);
-    assert(parameter_store_restore_tuning(uid, 7u, stored, tuning, apply_tuning));
+    assert(parameter_store_restore_tuning(uid, 7u, legacy, tuning + 4u, apply_tuning));
     assert(applied_mass == 2.0f && parameter_store_value((unsigned)mass) == 2.0f);
     assert(parameter_store_value((unsigned)gain) == 4.0f);
     assert(parameter_store_value((unsigned)mag_bias) == 8.0f);
+    assert(parameter_store_value((unsigned)fence) == 1.0f);
+    assert(parameter_store_set((unsigned)gain, 9.0f));
+    assert(parameter_store_restore_tuning(uid, 7u, stored, tuning, apply_tuning));
+    assert(parameter_store_value((unsigned)gain) == 4.0f);
+    assert(!parameter_store_restore_tuning(uid, 7u, stored, tuning - 24u, apply_tuning));
+    memcpy(legacy, stored, tuning);
+    set_word(legacy + 4u, 0x4ea207a5u); /* V2 with only the required controller fields. */
+    assert(parameter_store_restore_tuning(uid, 7u, legacy, tuning - 24u, apply_tuning));
+    assert(parameter_store_value((unsigned)fence) == 0.0f);
+    assert(parameter_store_value((unsigned)gain) == 4.0f);
     memset(stored + tuning - 4u, 0xff, 4u);
     assert(!parameter_store_restore_tuning(uid, 7u, stored, tuning, apply_tuning));
     assert(parameter_store_value((unsigned)gain) == 4.0f);

@@ -14,10 +14,6 @@
 #include <cmath>
 #include <cstring>
 #include <new>
-#ifdef FLIGHT_HOST_SIL
-#include <cinttypes>
-#include <cstdio>
-#endif
 
 /* TEMPORARY DIAGNOSTIC (H723 M3 replay bring-up): coherent time-base probe.
  * The H723 capture reads RAM with one HotPlug transaction per field, so any two
@@ -2530,19 +2526,6 @@ extern "C" Status ins_model_update(uint64_t now, bool defer_aiding) {
       if (newly_latched & ins::NisCapabilityLatch::kVelocityLatched)
         nav.velocity_observed = false;
     }
-#ifdef FLIGHT_HOST_SIL
-    const auto &position = nav.candidate.latest_evaluation[0];
-    const auto &velocity = nav.candidate.latest_evaluation[1];
-    if (position.sample_time_us || velocity.sample_time_us)
-      std::printf("[gnss-commit] state_us=%" PRIu64 " revision=%" PRIu32
-                  " journal=%" PRIu32 " position_sample_us=%" PRIu64
-                  " position_accepted=%u velocity_sample_us=%" PRIu64
-                  " velocity_accepted=%u\n",
-                  nav.state_time, nav.fusion_revision + 1u,
-                  nav.candidate.journal_high_watermark, position.sample_time_us,
-                  static_cast<unsigned>(position.accepted), velocity.sample_time_us,
-                  static_cast<unsigned>(velocity.accepted));
-#endif
 #if defined(FLIGHT_M3_COST_PROBE)
     {
       const auto &ev_pos = nav.candidate.latest_evaluation[0];
@@ -3282,7 +3265,7 @@ extern "C" Status ins_model_reset(const EstimatorResetRequest *request) {
   publish(now.monotonic_us);
   return STATUS_OK;
 }
-#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+#if defined(FLIGHT_HOST_TEST)
 extern "C" Status ins_model_recover_host_gnss_disagreement(
     const EstimatorResetRequest *request, uint32_t state_epoch, uint32_t origin_id) {
   if (!request) return STATUS_INVALID_ARGUMENT;

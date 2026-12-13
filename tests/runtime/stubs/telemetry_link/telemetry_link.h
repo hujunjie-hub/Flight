@@ -37,5 +37,7 @@ bool telemetry_link_tx_idle(void);
 void telemetry_link_print_diagnostics(void);
 Status telemetry_link_release_radio(void);
 Status telemetry_link_reclaim_radio(void);
+void telemetry_link_start(bool use_radio);
+Status telemetry_link_stop(void);
 
 #endif

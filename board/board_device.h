@@ -22,6 +22,7 @@
 #define GNSS_POWER_PIN GET_PIN(C, 1)
 #define GNSS_STATUS_PIN GET_PIN(C, 0)
 #define TELEMETRY_UART_NAME "uart2"
+#define FLIGHT_UART_CTRL_ABORT_TX 0x101
 #define RC_UART_NAME "uart3"
 #define PG7_LED_PIN GET_PIN(G, 7)
 

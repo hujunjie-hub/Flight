@@ -4,9 +4,9 @@
 #include "ports/port_api.h"
 #include <string.h>
 
-/* F1: must stay below the 11 ms minimum receiver Output Delay; see time_worker.
- * The Host runner pins this budget (tests/time/run_host_tests.py). */
+/* F1: stay below the 11 ms minimum receiver Output Delay; see time_worker. */
 #define TIME_PPS_DRAIN_INTERVAL_MS 2u
+#define TIME_ANCHOR_MAINTENANCE_MS 100u
 
 static struct rt_mutex g_time_mutex;
 static struct rt_thread g_time_thread;
@@ -21,6 +21,16 @@ static void raw_lock(void *ctx)
 static void raw_unlock(void *ctx)
 {
     (void)rt_mutex_release((rt_mutex_t)ctx);
+}
+
+static uintptr_t fast_irq_lock(void)
+{
+    return (uintptr_t)rt_hw_interrupt_disable();
+}
+
+static void fast_irq_unlock(uintptr_t state)
+{
+    rt_hw_interrupt_enable((rt_base_t)state);
 }
 
 static Status ticks(uint64_t *value, uint32_t *epoch)
@@ -38,6 +48,8 @@ static Status ticks(uint64_t *value, uint32_t *epoch)
 
 static void time_worker(void *parameter)
 {
+    rt_tick_t last_maintenance = rt_tick_get();
+    const rt_tick_t maintenance = rt_tick_from_millisecond(TIME_ANCHOR_MAINTENANCE_MS);
     (void)parameter;
     for (;;)
     {
@@ -53,9 +65,11 @@ static void time_worker(void *parameter)
                                                       : TIMER_CAPTURE_VALID;
             (void)time_submit_pps(&event);
         }
-        {
-            TimeServiceStatus status;
-            (void)time_get_status(&status);
+        const rt_tick_t now = rt_tick_get();
+        if (now - last_maintenance >= maintenance) {
+            ClockInstant clock;
+            (void)clock_read(&clock);
+            last_maintenance = now;
         }
         /* F1: the 1 Hz RECTIMEA log is processed 11..45 ms after its PPS edge
          * (receiver Output Delay + 460800-baud transport), and sensor_gnss.c
@@ -104,6 +118,7 @@ static int board_systime_init(void)
         goto close_timebase;
     }
     systime_set_access_hooks(raw_lock, raw_unlock, &g_time_mutex);
+    systime_set_fast_access_hooks(fast_irq_lock, fast_irq_unlock);
     if (systime_init(&cfg, ticks) != STATUS_OK)
     {
         goto clear_hooks;
@@ -123,6 +138,7 @@ static int board_systime_init(void)
 stop_service:
     (void)systime_stop();
 clear_hooks:
+    systime_set_fast_access_hooks(NULL, NULL);
     systime_set_access_hooks(NULL, NULL, NULL);
     (void)rt_mutex_detach(&g_time_mutex);
 close_timebase:

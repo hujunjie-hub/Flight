@@ -14,6 +14,7 @@ struct rt_device {
     unsigned marker;
     rt_device_rx_indicate_t rx_indicate;
     uint8_t ref_count;
+    unsigned type;
 };
 
 #define RT_DEVICE_OFLAG_RDONLY 0x01
@@ -24,6 +25,7 @@ struct rt_device {
 #define RT_DEVICE_FLAG_STANDALONE 0x04
 #define RT_Device_Class_Sensor 1u
 #define RT_Device_Class_Miscellaneous 2u
+#define RT_Device_Class_MTD 3u
 #define RT_DEVICE_CTRL_BASE(type) 0x1000u
 #define RT_SERIAL_RX_NON_BLOCKING 0x10
 #define RT_SERIAL_TX_NON_BLOCKING 0x20

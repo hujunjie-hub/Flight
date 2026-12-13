@@ -4,6 +4,7 @@
 #include "task_config.h"
 #include "runtime_internal.h"
 #include "fms_interface.h"
+#include "output_guard/actuator_guard.h"
 #include <math.h>
 #include <string.h>
 
@@ -139,6 +140,11 @@ static bool task_mission_step(rt_tick_t next_release) {
   OperatorInput op;
   static NavigationCapability nav_cap;
   static ControlCapability control;
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+  static ProductGeofenceSnapshot gcs_fences[PRODUCT_MAX_GEOFENCE_POLYGONS];
+  ContractHeader gcs_fence_header = {0};
+  uint16_t gcs_fence_count = 0;
+#endif
   NmpcFeedback nmpc_feedback;
   uint32_t count;
   uint8_t have_op;
@@ -148,11 +154,8 @@ static bool task_mission_step(rt_tick_t next_release) {
 #ifdef FLIGHT_NATIVE_RC_INPUT
   CommunicationLinkStatus native_rc;
 #endif
-#ifdef FLIGHT_HOST_SIL
-  CommunicationLinkStatus sim_rc = {0};
-#endif
-#ifdef FLIGHT_BENCH_CLOSED_LOOP
-  CommunicationLinkStatus bench_rc = {0};
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_BENCH_CLOSED_LOOP)
+  CommunicationLinkStatus virtual_rc = {0};
 #endif
   /* Wake promptly for the first validated GNSS fix: a 20 ms periodic
    * phase can otherwise consistently miss its 20 ms measurement TTL. */
@@ -167,6 +170,13 @@ static bool task_mission_step(rt_tick_t next_release) {
   memset(&input,0,sizeof(input));
   if (!runtime_data_lock(RT_WAITING_FOREVER)) return planning_reservation_enabled;
   planning_nav = runtime_data.nav;
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+  if (runtime_data.gcs_fence.pending) {
+    gcs_fence_header = runtime_data.gcs_fence.header;
+    gcs_fence_count = runtime_data.gcs_fence.count;
+    memcpy(gcs_fences, runtime_data.gcs_fence.fences, gcs_fence_count * sizeof(gcs_fences[0]));
+  }
+#endif
   nav_cap = runtime_data.nav_cap;
   planning_actuator=runtime_data.actuator; planning_actuator_cap=runtime_data.actuator_cap;
   control = runtime_data.control_cap;
@@ -174,14 +184,26 @@ static bool task_mission_step(rt_tick_t next_release) {
   origin=runtime_data.origin_candidate; next_origin=runtime_data.next_origin_id;
   count=runtime_data_take_requests(requests);
   op=runtime_data.operator_input; have_op=runtime_data.have_operator;
-#ifndef FLIGHT_HOST_SIL
   const bool have_fms_safety = runtime_data_fms_safety_observation(&input.product_extension, now);
-#endif
 #ifdef FLIGHT_NATIVE_RC_INPUT
   native_rc = runtime_data.rc_link;
 #endif
   input.mission_candidate = runtime_data_claim_mission();
   runtime_data_unlock();
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+  if (gcs_fence_header.sequence) {
+    const uint64_t validation_now = runtime_now_us();
+    const bool fresh = runtime_data_header_is_current(&gcs_fence_header, validation_now) &&
+        (!gcs_fence_count || runtime_data_header_is_current(&planning_nav.header, validation_now));
+    const Status result = fresh ? fms_replace_operational_fences(gcs_fences, gcs_fence_count, &planning_nav) :
+                                  STATUS_STALE_DATA;
+    if (runtime_data_lock(RT_WAITING_FOREVER)) {
+      runtime_data.gcs_fence.result = result;
+      runtime_data.gcs_fence.pending = false;
+      runtime_data_unlock();
+    }
+  }
+#endif
   input.navigation = &planning_nav;
   input.navigation_capability = &nav_cap;
   input.actuator_status=&planning_actuator; input.actuator_capability=&planning_actuator_cap;
@@ -193,64 +215,38 @@ static bool task_mission_step(rt_tick_t next_release) {
   input.operator_input=have_op ? &op : 0;
   input.presence_mask=FMS_INPUT_HAS_NAV|FMS_INPUT_HAS_NAV_CAPABILITY|FMS_INPUT_HAS_ACTUATOR|
     FMS_INPUT_HAS_CONTROL|FMS_INPUT_HAS_GUIDANCE|FMS_INPUT_HAS_GUIDANCE_STATUS;
-#ifndef FLIGHT_HOST_SIL
   if (have_fms_safety) input.presence_mask |= FMS_INPUT_HAS_PRODUCT_EXTENSION;
-#endif
   if (nmpc_feedback.job_sequence) {
     input.nmpc_feedback = &nmpc_feedback;
     input.presence_mask |= FMS_INPUT_HAS_NMPC_FEEDBACK;
   }
-#ifdef FLIGHT_HOST_SIL
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_BENCH_CLOSED_LOOP)
+  /* The virtual RC link follows the age of the fixture's operator frame. */
   if (have_op) {
-    sim_rc.header = op.header;
-    sim_rc.header.message_type = MSG_COMMUNICATION_LINK_STATUS;
-    sim_rc.link_kind = LINK_KIND_RC;
-    sim_rc.link_state = LINK_STATE_HEALTHY;
-    sim_rc.last_valid_frame_us = op.header.timestamp_sample_us;
-    input.link_statuses = &sim_rc;
+    virtual_rc.header = op.header;
+    virtual_rc.header.message_type = MSG_COMMUNICATION_LINK_STATUS;
+    virtual_rc.link_kind = LINK_KIND_RC;
+    virtual_rc.link_state = LINK_STATE_HEALTHY;
+    virtual_rc.last_valid_frame_us = op.header.timestamp_sample_us;
+    virtual_rc.last_rx_us = op.header.timestamp_publish_us;
+    input.link_statuses = &virtual_rc;
     input.link_status_count = 1;
     input.presence_mask |= FMS_INPUT_HAS_LINKS;
   }
-  /* SIL profile assumption: the bench supplies the energy/battery evidence that
-   * the flight composition does not route into FMS yet. The values are the
-   * fixture's, not a measurement. */
-  memset(&input.product_extension,0,sizeof(input.product_extension));
-  input.product_extension.header.schema_major=CONTRACT_SCHEMA_MAJOR;
-  input.product_extension.header.schema_minor=CONTRACT_SCHEMA_MINOR;
-  input.product_extension.header.message_type=MSG_PRODUCT_FMS_INPUT_EXTENSION;
-  input.product_extension.header.source_id=SOURCE_COMPANION;
-  input.product_extension.header.profile_id=PRODUCT_PROFILE_ID;
-  input.product_extension.header.boot_id=planning_nav.header.boot_id;
-  input.product_extension.header.time_epoch=planning_nav.header.time_epoch;
-  input.product_extension.header.validity_flags=VALIDITY_PAYLOAD_VALID|VALIDITY_TIME_VALID;
-  input.product_extension.header.timestamp_sample_us=now;
-  input.product_extension.header.timestamp_publish_us=now;
-  input.product_extension.header.valid_until_us=now+200000u;
-  input.product_extension.header.timestamp_quality=TIMESTAMP_QUALITY_HARDWARE_CAPTURED;
-  input.product_extension.header.timestamp_flags=TIMESTAMP_FLAG_UNCERTAINTY_BOUNDED;
-  input.product_extension.header.event_time_uncertainty_us=50u;
-  input.product_extension.valid_mask=PRODUCT_FMS_EXT_ENERGY_STATE|PRODUCT_FMS_EXT_BATTERY_FRACTION|
-    PRODUCT_FMS_EXT_GROUND_CONTACT;
-  input.product_extension.ground_contact_state=flight_sil_ground_contact();
-  input.product_extension.energy_state=ENERGY_NORMAL;
-  input.product_extension.battery_remaining_fraction=0.9f;
-  input.presence_mask|=FMS_INPUT_HAS_PRODUCT_EXTENSION;
 #endif
-#ifdef FLIGHT_BENCH_CLOSED_LOOP
-  /* Bench closed loop: build the same synthetic healthy RC link the SIL branch
-   * builds, so M4 sees a fresh authenticated link (in->rc_fresh) and can
-   * publish the AuthorizedOperatorInput that M5 requires for the pilot
-   * trajectory. The last valid frame is the fixture's operator frame. */
-  if (have_op) {
-    bench_rc.header = op.header;
-    bench_rc.header.message_type = MSG_COMMUNICATION_LINK_STATUS;
-    bench_rc.link_kind = LINK_KIND_RC;
-    bench_rc.link_state = LINK_STATE_HEALTHY;
-    bench_rc.last_valid_frame_us = op.header.timestamp_sample_us;
-    bench_rc.last_rx_us = op.header.timestamp_publish_us;
-    input.link_statuses = &bench_rc;
-    input.link_status_count = 1;
-    input.presence_mask |= FMS_INPUT_HAS_LINKS;
+#ifdef FLIGHT_HOST_SIL
+  if (runtime_data_header_is_current(&planning_nav.header, now)) {
+    ProductFmsInputExtension *plant = &input.product_extension;
+    *plant = (ProductFmsInputExtension){
+      .header = planning_nav.header,
+      .valid_mask = PRODUCT_FMS_EXT_ENERGY_STATE | PRODUCT_FMS_EXT_BATTERY_FRACTION | PRODUCT_FMS_EXT_GROUND_CONTACT,
+      .energy_state = ENERGY_NORMAL,
+      .battery_remaining_fraction = 0.90f,
+      .ground_contact_state = flight_sil_ground_contact(),
+    };
+    plant->header.message_type = MSG_PRODUCT_FMS_INPUT_EXTENSION;
+    plant->header.source_id = SOURCE_COMPANION;
+    input.presence_mask |= FMS_INPUT_HAS_PRODUCT_EXTENSION;
   }
 #endif
 #ifdef FLIGHT_NATIVE_RC_INPUT
@@ -275,12 +271,19 @@ static bool task_mission_step(rt_tick_t next_release) {
   runtime_stats.planning_status = planning_status;
   runtime_stats.planning_updates++;
   bool guard_accepted = false;
+  const bool revocation = fms_output.actuation_permit.permit_flags == PERMIT_FLAG_REVOKED;
   /* Revoke/renew directly before doing any more planning work. */
-  if (planning_status == STATUS_OK)
+  if (planning_status == STATUS_OK || revocation)
   {
     const Status permit_status =
         actuator_update_permit(&fms_output.actuation_permit, runtime_now_us());
     guard_accepted = permit_status == STATUS_OK;
+    if (revocation) {
+      if (guard_accepted)
+        fms_confirm_revocation(&fms_output.actuation_permit);
+      else
+        actuator_guard_hold_failed_revocation(fms_output.actuation_permit.permit_epoch);
+    }
     if (permit_status != STATUS_OK)
     {
       runtime_stats.last_error = permit_status;
@@ -400,7 +403,7 @@ static bool task_mission_step(rt_tick_t next_release) {
     point.operating_speed_mps = hypotf(hypotf(point.state.state[3], point.state.state[4]),
                                        point.state.state[5]);
 #ifdef FLIGHT_HOST_SIL
-    point.operating_voltage_v = 16.0f; /* Simulation supply, no battery device. */
+    point.operating_voltage_v = 16.0f;
 #endif
     if (control_model_get_view(&point,.02f,&fms_output.safety_envelope,&control_model) != STATUS_OK)
       memset(&control_model,0,sizeof(control_model));
@@ -462,6 +465,7 @@ static bool task_mission_step(rt_tick_t next_release) {
       runtime_data.fms.directive_epoch != fms_output.state_snapshot.directive_epoch ||
       runtime_data.fms.failsafe_level != fms_output.state_snapshot.failsafe_level;
     runtime_data.fms = fms_output.state_snapshot;
+    runtime_data.landed = fms_output.landed_state;
     runtime_data.prearm = fms_output.prearm_result;
     if (planning_status == STATUS_OK)
       runtime_data.fms_failsafe_evidence = evidence;
@@ -518,6 +522,13 @@ static bool task_mission_step(rt_tick_t next_release) {
 void flight_m5_test_mission_step(void)
 {
   (void)task_mission_step(rt_tick_get() + rt_tick_from_millisecond(TASK_MISSION_PERIOD_MS));
+}
+
+void flight_sil_mission_step(rt_tick_t next_release, bool periodic)
+{
+  if (periodic)
+    reference_follow_up_used = false;
+  (void)task_mission_step(next_release);
 }
 #endif
 

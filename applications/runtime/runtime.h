@@ -23,7 +23,8 @@ Status runtime_submit_measurement(const SensorMeasurement *measurement);
 /* Native safety driver input. Submit one independently timed sample per call:
  * ENERGY_STATE with an optional BATTERY_FRACTION, or GROUND_CONTACT. */
 Status runtime_submit_fms_safety_observation(const ProductFmsInputExtension *observation);
-#if defined(FLIGHT_M5_HOST_PLANNER) || defined(FLIGHT_GCS_SIGNING_ENABLED) || defined(FLIGHT_HOST_SIL)
+#if defined(FLIGHT_M5_HOST_PLANNER) || defined(FLIGHT_GCS_SIGNING_ENABLED) || \
+    defined(FLIGHT_HOST_SIL) || (defined(FLIGHT_HOST_TEST) && defined(FLIGHT_M5_SOFTWARE_TEST))
 /* Trusted in-process ingress. M4 authorizes the submitted requests.
  * Commit and candidate are queued together for the same Mission cycle. */
 Status runtime_submit_mission(const MissionUploadCandidate *candidate,
@@ -56,7 +57,7 @@ typedef struct {
    * jobs so a fallback window can never be counted as coverage. */
   uint32_t mpc_solved, mpc_rejected;
   uint64_t mpc_covered_us;
-  uint32_t event_drops, log_event_drops, sd_write_errors;
+  uint32_t event_drops, log_event_drops, sd_write_errors, sd_unmount_errors;
   uint32_t critical_event_drops, nor_io_errors;
   bool sd_recording, nor_recording;
   Status navigation_status, control_status, planning_status, last_error;
@@ -86,7 +87,14 @@ typedef struct {
 } RuntimeEvent;
 enum {
   RUNTIME_EVENT_FMS_FAILSAFE = 1u, /* reason_code holds FMS_EVIDENCE_* bits */
-  RUNTIME_EVENT_FAULT_SUMMARY = 2u /* reason_code holds RuntimeFaultId */
+  RUNTIME_EVENT_FAULT_SUMMARY = 2u, /* reason_code holds RuntimeFaultId */
+  RUNTIME_EVENT_SUPERVISOR = 3u
+};
+enum {
+  RUNTIME_SUPERVISOR_TASK_EXIT = 1u,
+  RUNTIME_SUPERVISOR_CLOCK_FAILED = 2u,
+  RUNTIME_SUPERVISOR_WATCHDOG_FAILED = 3u,
+  RUNTIME_SUPERVISOR_HEARTBEAT_BASE = 16u /* add RuntimeOwner */
 };
 Status runtime_get_sensor_health(unsigned index,RuntimeSensorHealth *out);
 /* Derived sensor-quality metrics published in FCU_SENSOR_METRICS. Fields whose

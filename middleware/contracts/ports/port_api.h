@@ -28,6 +28,8 @@ EXTERN_C_BEGIN
 /* ------------------------------------------------------------------------- */
 
 Status clock_read(ClockInstant *out);
+/* Bounded local clock read for output guards. No scheduler or mutex access. */
+Status clock_read_fast(ClockInstant *out);
 Status clock_now_us(uint64_t *mono_us); /* convenience only; authorization uses clock_read */
 Status clock_ticks_to_mono_us(uint64_t tick64, uint32_t time_epoch, uint64_t *mono_us);
 Status time_get_status(TimeServiceStatus *out);

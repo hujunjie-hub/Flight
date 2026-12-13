@@ -373,7 +373,7 @@ static int task_manager_rollback_start(int result)
     {
         runtime_stats.last_error = STATUS_NOT_READY;
     }
-    shutdown_status = runtime_shutdown();
+    shutdown_status = runtime_rollback_start();
 
     /* A failed rollback is itself a startup failure: keep the caller from
      * mistaking a retained TCB/device/IPC owner for a cleanly stopped runtime. */
@@ -481,11 +481,11 @@ int runtime_start(void)
 
     if (result == RT_EOK)
     {
-        result = runtime_mark_running();
+        result = task_manager_mark_running();
     }
     if (result == RT_EOK)
     {
-        result = task_manager_mark_running();
+        result = runtime_mark_running();
     }
     if (result != RT_EOK)
     {

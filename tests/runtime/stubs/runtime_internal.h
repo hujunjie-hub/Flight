@@ -29,7 +29,7 @@ int runtime_mark_running(void);
 int runtime_start(void);
 int runtime_initialize(void);
 void runtime_request_stop(void);
-Status runtime_shutdown(void);
+Status runtime_rollback_start(void);
 int runtime_shutdown_pending(void);
 Status runtime_service(void);
 int runtime_running(void);

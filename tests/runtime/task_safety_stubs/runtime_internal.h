@@ -22,6 +22,11 @@ typedef enum {
 } RuntimeOwner;
 
 enum { SOURCE_PLATFORM = 7u };
+enum {
+    RUNTIME_EVENT_SUPERVISOR = 3u, RUNTIME_SUPERVISOR_TASK_EXIT = 1u,
+    RUNTIME_SUPERVISOR_CLOCK_FAILED = 2u, RUNTIME_SUPERVISOR_WATCHDOG_FAILED = 3u,
+    RUNTIME_SUPERVISOR_HEARTBEAT_BASE = 16u
+};
 
 typedef struct {
     uint32_t message_type;
@@ -65,6 +70,7 @@ extern RuntimeStats runtime_stats;
 uint64_t runtime_now_us(void);
 int runtime_running(void);
 void runtime_request_stop(void);
+void runtime_record_shutdown_fault(unsigned reason, uint64_t now);
 int task_manager_unexpected_exit(void);
 void runtime_data_mark_heartbeat(RuntimeOwner owner, uint64_t now);
 uint64_t runtime_data_get_heartbeat(RuntimeOwner owner);

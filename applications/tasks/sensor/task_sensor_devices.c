@@ -3,8 +3,6 @@
 #if !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
 #include "runtime_internal.h"
 #include "sample_acquisition/sensor_input.h"
-#include "bmp585.h"
-#include "bmm350.h"
 
 static void task_gnss_entry(void *parameter)
 {
@@ -23,7 +21,7 @@ static void task_barometer_entry(void *parameter)
     (void)parameter;
     while (runtime_running()) {
         sensor_baro_poll(runtime_now_us(), runtime_submit_measurement);
-        bmp585_wait_data_ready(timeout);
+        sensor_baro_wait(timeout);
     }
 }
 
@@ -33,7 +31,7 @@ static void task_magnetometer_entry(void *parameter)
     (void)parameter;
     while (runtime_running()) {
         sensor_mag_poll(runtime_now_us(), runtime_submit_measurement);
-        bmm350_wait_data_ready(timeout);
+        sensor_mag_wait(timeout);
     }
 }
 

@@ -10,7 +10,8 @@ rt_device_t um982_open(void)
 {
     struct serial_configure config;
     rt_device_t device = rt_device_find(GNSS_UART_NAME);
-    if (!device || rt_device_control(device, RT_SERIAL_CTRL_GET_CONFIG, &config) != RT_EOK)
+    if (!device || device->ref_count ||
+        rt_device_control(device, RT_SERIAL_CTRL_GET_CONFIG, &config) != RT_EOK)
     {
         return RT_NULL;
     }

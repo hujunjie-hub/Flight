@@ -44,18 +44,24 @@ typedef struct {
 
 typedef struct {
     float direction[3], thrust;
-    float direction_length;
+    float inverse_direction_length;
     float position_gradient[3], velocity_gradient[3];
 } NmpcStage;
 
 typedef struct {
-    ProductMotionPoint points[HORIZON];
+    float position_ned_m[3], velocity_ned_mps[3];
+} NmpcTrackingTarget;
+
+typedef struct {
+    NmpcTrackingTarget targets[HORIZON];
+    ProductMotionPoint sample;
     float feedforward[MOVES][3];
     float effort_reference[MOVES][3];
     float best[MOVES][3];
     float trial[MOVES][3];
     float gradient[MOVES][3];
     float command_direction[MOVES][3], command_thrust[MOVES];
+    float inverse_thrust[MOVES];
     NmpcStage stages[HORIZON];
 } NmpcWorkspace;
 
@@ -293,7 +299,7 @@ static float rollout(const SolverLimits *limits, PredictedState state,
             return INFINITY;
         }
         const unsigned move = k < MOVES ? k : MOVES - 1u;
-        const ProductMotionPoint *target = &work.points[k];
+        const NmpcTrackingTarget *target = &work.targets[k];
         const float *weights = k + 1u == HORIZON
             ? limits->config->mpc_qf_diag : limits->config->mpc_q_diag;
         NmpcStage *stage = &work.stages[k];
@@ -345,7 +351,7 @@ static float rollout(const SolverLimits *limits, PredictedState state,
             }
         }
         if (record_gradient) {
-            stage->direction_length = direction_length;
+            stage->inverse_direction_length = reciprocal;
             stage->thrust = state.thrust;
         }
     }
@@ -364,6 +370,7 @@ static float backward_gradient(const SolverLimits *limits, const float seed[3])
     memset(work.gradient, 0, sizeof(work.gradient));
     for (unsigned k = 0; k < MOVES; ++k) {
         const float *previous = k ? work.best[k - 1u] : seed;
+        work.inverse_thrust[k] = 1.0f / work.command_thrust[k];
         for (unsigned axis = 0; axis < 3; ++axis) {
             const float slew = work.best[k][axis] - previous[axis];
             const float change = 2.0f * limits->config->mpc_s_diag[axis] * slew;
@@ -388,19 +395,17 @@ static float backward_gradient(const SolverLimits *limits, const float seed[3])
         }
         thrust_adj += dot(acceleration_adj, stage->direction);
         const float alignment = dot(direction_adj, stage->direction);
-        const float inv_length = 1.0f / stage->direction_length;
         for (unsigned axis = 0; axis < 3; ++axis) {
             const float input_adj = (direction_adj[axis] - alignment * stage->direction[axis]) *
-                                    inv_length;
+                                    stage->inverse_direction_length;
             command_dir_adj[axis] = direction_alpha * input_adj;
             direction_adj[axis] = (1.0f - direction_alpha) * input_adj;
         }
         const float *direction = work.command_direction[move];
         const float along_force = dot(command_dir_adj, direction);
-        const float inv_thrust = 1.0f / work.command_thrust[move];
         for (unsigned axis = 0; axis < 3; ++axis)
             work.gradient[move][axis] += thrust_alpha * thrust_adj * direction[axis] +
-                (command_dir_adj[axis] - along_force * direction[axis]) * inv_thrust;
+                (command_dir_adj[axis] - along_force * direction[axis]) * work.inverse_thrust[move];
         thrust_adj *= 1.0f - thrust_alpha;
     }
 
@@ -450,7 +455,7 @@ static int horizontally_stationary(const ProductMotionPoint *point)
            a[0] * a[0] + a[1] * a[1] <= 0.0004f;
 }
 
-static unsigned feedback_seed_axes(const VehicleDirective *directive)
+static unsigned feedback_seed_axes(const VehicleDirective *directive, const ProductMotionPoint *last)
 {
     if (!directive)
         return 0u;
@@ -458,12 +463,11 @@ static unsigned feedback_seed_axes(const VehicleDirective *directive)
         /* A waypoint is reached only after the estimated position and speed
          * settle. Once the preview ends at rest, offer a tracking candidate
          * that can recover a missed stop in all three axes. */
-        const ProductMotionPoint *last = &work.points[HORIZON - 1u];
         if (norm_sq(last->velocity_ned_mps) <= 0.0004f &&
             norm_sq(last->acceleration_ned_mps2) <= 0.0004f)
             return 3u;
     }
-#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+#if defined(FLIGHT_HOST_TEST)
     /* Compare horizontal braking against feedforward during SIL landing. */
     if (directive->policy_id == 2u && uses_landing_plane(directive))
         return 2u;
@@ -510,34 +514,41 @@ Status nmpc_plan(const ControllerInput *input, const ProductControllerConfigPayl
     limits.stationary_landing = uses_landing_plane(input->directive) &&
         horizontally_stationary(&point);
     memcpy(work.feedforward[0], point.acceleration_ned_mps2, sizeof(work.feedforward[0]));
+    ProductMotionPoint *sample = &work.sample;
+    float *held_acceleration = work.effort_reference[MOVES - 1u];
     for (unsigned i = 0; i < HORIZON; ++i) {
         status = control_sample_reference_on_grid(input->reference,
-            time + (i + 1u) * NMPC_PERIOD_US, reference_step, &work.points[i]);
+            time + (i + 1u) * NMPC_PERIOD_US, reference_step, sample);
         if (status != STATUS_OK)
             return finish_solve(status);
-        if (limits.stationary_landing && !horizontally_stationary(&work.points[i]))
+        if (limits.stationary_landing && !horizontally_stationary(sample))
             limits.stationary_landing = 0;
-        if (i + 1u < MOVES)
-            memcpy(work.feedforward[i + 1u], work.points[i].acceleration_ned_mps2,
+        if (i + 1u < MOVES) {
+            memcpy(work.feedforward[i + 1u], sample->acceleration_ned_mps2,
                    sizeof(work.feedforward[0]));
+            if (i + 2u == MOVES)
+                memcpy(held_acceleration, sample->acceleration_ned_mps2, sizeof(work.effort_reference[0]));
+        } else if (i + 1u < HORIZON) {
+            for (unsigned axis = 0; axis < 3; ++axis)
+                held_acceleration[axis] += sample->acceleration_ned_mps2[axis];
+        }
+        NmpcTrackingTarget *target = &work.targets[i];
         for (unsigned axis = 0; axis < 3; ++axis) {
             const ControlModelBounds *bounds = limits.bounds;
-            if (interval_violation(work.points[i].position_ned_m[axis],
+            target->position_ned_m[axis] = sample->position_ned_m[axis];
+            target->velocity_ned_mps[axis] = sample->velocity_ned_mps[axis];
+            if (interval_violation(target->position_ned_m[axis],
                     bounds->state_min[axis], bounds->state_max[axis]) > constraint_tolerance ||
-                interval_violation(work.points[i].velocity_ned_mps[axis],
+                interval_violation(target->velocity_ned_mps[axis],
                     bounds->state_min[3u + axis], bounds->state_max[3u + axis]) > constraint_tolerance)
                 return finish_solve(STATUS_OUT_OF_RANGE);
         }
     }
-    memcpy(work.effort_reference, work.feedforward, sizeof(work.effort_reference));
+    memcpy(work.effort_reference, work.feedforward, (MOVES - 1u) * sizeof(work.feedforward[0]));
     /* The held move minimizes squared effort against the mean feedforward
      * over its stages, omitting the constant independent of the decision. */
-    for (unsigned axis = 0; axis < 3; ++axis) {
-        float sum = work.feedforward[MOVES - 1u][axis];
-        for (unsigned i = MOVES - 1u; i + 1u < HORIZON; ++i)
-            sum += work.points[i].acceleration_ned_mps2[axis];
-        work.effort_reference[MOVES - 1u][axis] = sum / (HORIZON - MOVES + 1u);
-    }
+    for (unsigned axis = 0; axis < 3; ++axis)
+        held_acceleration[axis] /= HORIZON - MOVES + 1u;
     PredictedState initial;
     memcpy(initial.position, navigation->position_ned_m, sizeof(initial.position));
     memcpy(initial.velocity, navigation->velocity_ned_mps, sizeof(initial.velocity));
@@ -558,16 +569,17 @@ Status nmpc_plan(const ControllerInput *input, const ProductControllerConfigPayl
     if (!isfinite(best_cost))
         return finish_solve(STATUS_NUMERIC_ERROR);
 
-    const unsigned tracking_axes = feedback_seed_axes(input->directive);
+    const unsigned tracking_axes = feedback_seed_axes(input->directive, sample);
     if (tracking_axes && !budget_expired(refinement_reserve_us)) {
         memcpy(work.trial, work.feedforward, sizeof(work.trial));
         for (unsigned k = 0; k < MOVES; ++k) {
             const float t = k * step_s;
-            const ProductMotionPoint *target = k ? &work.points[k - 1u] : &point;
+            const float *position = k ? work.targets[k - 1u].position_ned_m : point.position_ned_m;
+            const float *velocity = k ? work.targets[k - 1u].velocity_ned_mps : point.velocity_ned_mps;
             for (unsigned axis = 0; axis < tracking_axes; ++axis) {
-                const float position_error = target->position_ned_m[axis] -
+                const float position_error = position[axis] -
                     (initial.position[axis] + t * initial.velocity[axis]);
-                const float velocity_error = target->velocity_ned_mps[axis] - initial.velocity[axis];
+                const float velocity_error = velocity[axis] - initial.velocity[axis];
                 work.trial[k][axis] += config->fallback_kp_per_s2[axis] * position_error +
                     config->fallback_kd_per_s[axis] * velocity_error;
             }

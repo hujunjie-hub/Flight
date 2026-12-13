@@ -2115,7 +2115,7 @@ static uint8_t g_mag_ready;  /* part configured, bus and timebase held */
 static uint8_t g_mag_opened; /* single owner currently holds the device open */
 static volatile uint32_t g_mag_drdy_tick, g_mag_drdy_sequence;
 static struct rt_event g_mag_data_ready;
-static bool g_mag_edge_enabled;
+static bool g_mag_edge_attached, g_mag_edge_enabled;
 static uint32_t g_mag_drdy_consumed, g_mag_tick_hz, g_mag_drdy_min_ticks;
 #if defined(FLIGHT_M3_COST_PROBE)
 volatile uint32_t bmm350_capture_probe[8]; /* early edge, ambiguous latch, stale/missing, captured,
@@ -2242,15 +2242,9 @@ static rt_err_t mag_init(rt_device_t dev)
         rt_event_init(&g_mag_data_ready, "mag_dr", RT_IPC_FLAG_PRIO) == RT_EOK)
     {
         g_mag_drdy_min_ticks = g_mag_tick_hz / 200u;
-        if (rt_pin_attach_irq(MAG_DATA_READY_PIN, PIN_IRQ_MODE_RISING,
-                              mag_drdy_isr, RT_NULL) == RT_EOK)
-        {
-            g_mag_edge_enabled =
-                rt_pin_irq_enable(MAG_DATA_READY_PIN, PIN_IRQ_ENABLE) == RT_EOK;
-            if (!g_mag_edge_enabled)
-                (void)rt_pin_detach_irq(MAG_DATA_READY_PIN);
-        }
-        if (!g_mag_edge_enabled)
+        g_mag_edge_attached =
+            rt_pin_attach_irq(MAG_DATA_READY_PIN, PIN_IRQ_MODE_RISING, mag_drdy_isr, RT_NULL) == RT_EOK;
+        if (!g_mag_edge_attached)
             (void)rt_event_detach(&g_mag_data_ready);
     }
     g_mag_ready = 1u;
@@ -2268,12 +2262,15 @@ static rt_err_t mag_open(rt_device_t dev, rt_uint16_t oflag)
 {
     (void)dev;
     (void)oflag;
-
     if (!g_mag_ready)
-    {
         return -RT_EIO;
-    }
     g_mag_opened = 1u;
+    if (g_mag_edge_attached)
+    {
+        g_mag_drdy_consumed = g_mag_drdy_sequence;
+        (void)rt_event_control(&g_mag_data_ready, RT_IPC_CMD_RESET, RT_NULL);
+        g_mag_edge_enabled = rt_pin_irq_enable(MAG_DATA_READY_PIN, PIN_IRQ_ENABLE) == RT_EOK;
+    }
     return RT_EOK;
 }
 
@@ -2281,6 +2278,13 @@ static rt_err_t mag_close(rt_device_t dev)
 {
     (void)dev;
     g_mag_opened = 0u;
+    if (g_mag_edge_enabled)
+    {
+        const rt_err_t result = rt_pin_irq_enable(MAG_DATA_READY_PIN, PIN_IRQ_DISABLE);
+        if (result != RT_EOK)
+            return result;
+        g_mag_edge_enabled = false;
+    }
     return RT_EOK;
 }
 
@@ -2335,9 +2339,10 @@ static rt_ssize_t mag_read(rt_device_t dev, rt_off_t pos, void *buffer,
 
 static rt_err_t mag_control(rt_device_t dev, int cmd, void *args)
 {
-    (void)dev;
     switch (cmd)
     {
+    case MAG_CTRL_STOP_CAPTURE:
+        return mag_close(dev);
     case MAG_CTRL_READ_COMPENSATED:
     case MAG_CTRL_READ_TIMED:
     {
@@ -2482,6 +2487,6 @@ static int mag_register(void)
     g_mag_dev.type = RT_Device_Class_Sensor;
     g_mag_dev.ops = &mag_ops;
     return rt_device_register(&g_mag_dev, MAG_DEVICE_NAME,
-                              RT_DEVICE_FLAG_RDONLY);
+                              RT_DEVICE_FLAG_RDONLY | RT_DEVICE_FLAG_STANDALONE);
 }
 INIT_DEVICE_EXPORT(mag_register);

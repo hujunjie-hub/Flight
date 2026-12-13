@@ -29,8 +29,9 @@ bool hil_serial_open(void)
     if (serial)
         return true;
 
-    /* ELRS keeps its own receiver in both native and HIL builds. */
-    if (strcmp(hil_serial_device_name(), RC_UART_NAME) == 0)
+    /* UART3 and UART4 are wired to the receiver and GNSS in both builds. */
+    if (strcmp(hil_serial_device_name(), RC_UART_NAME) == 0 ||
+        strcmp(hil_serial_device_name(), GNSS_UART_NAME) == 0)
         return false;
 
     struct serial_configure config;
@@ -73,13 +74,13 @@ bool hil_serial_close(void)
     {
         return true;
     }
-    if (rt_device_close(serial) != RT_EOK)
-    {
-        return false;
-    }
+    /* Serial v2 and CDC own their transport teardown. Device CLOSE consumes
+     * the reference even if that teardown reports an error. */
+    rt_device_t device = serial;
     serial = RT_NULL;
     usb_cdc = false;
-    return true;
+    const rt_err_t result = rt_device_close(device);
+    return result == RT_EOK || result == -RT_ENOSYS;
 }
 
 size_t hil_serial_read(uint8_t *buffer, size_t capacity)

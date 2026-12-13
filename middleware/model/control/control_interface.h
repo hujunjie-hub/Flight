@@ -2,6 +2,7 @@
 #define CONTROL_INTERFACE_H
 #include "ports/port_api.h"
 EXTERN_C_BEGIN
+enum { CONTROL_OUTER_DEADLINE_US = 2000u };
 /* Run on the 50 Hz worker. Inputs are immutable for this call. It never runs
  * from controller_update; serialize lifecycle with both worker and fast loop.
  * Snapshot publication is nonblocking; calls on the worker itself serialize. */

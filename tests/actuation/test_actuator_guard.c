@@ -5,6 +5,7 @@
 
 #include "messages/message_ids.h"
 #include "output_guard/actuator_guard.h"
+#include "systime.h"
 
 /* The guard implementation exports these algorithm entry points; declare
  * them here because this host test intentionally links only the real guard. */
@@ -19,35 +20,46 @@ static const uint32_t TEST_TIME_EPOCH = 7u;
 static uint64_t g_now_us = 100000u;
 static unsigned g_commit_count;
 static unsigned g_inhibit_count;
+static unsigned g_zero_frames;
+static bool g_guard_locked;
 static Status g_poll_result;
 static bool g_revoke_during_poll;
+static bool g_future_apply_timestamp;
 
-Status clock_read(ClockInstant *out)
+static Status tick_source(uint64_t *ticks, uint32_t *epoch)
 {
-    if (!out)
-    {
-        return STATUS_INVALID_ARGUMENT;
-    }
-
-    out->boot_id = TEST_BOOT_ID;
-    out->time_epoch = TEST_TIME_EPOCH;
-    out->monotonic_us = g_now_us;
-    out->reserved = 0u;
+    *ticks = g_now_us;
+    *epoch = TEST_TIME_EPOCH;
     return STATUS_OK;
 }
+
+static void time_service_lock(void *context)
+{
+    (void)context;
+    assert(!g_guard_locked);
+}
+
+static void time_service_unlock(void *context) { (void)context; }
+static void guard_lock(void) { assert(!g_guard_locked); g_guard_locked = true; }
+static void guard_unlock(void) { assert(g_guard_locked); g_guard_locked = false; }
 
 static Status driver_commit(const uint16_t commands[4],
                             uint64_t *actual_apply_us)
 {
     unsigned i;
+    bool stopped = true;
 
     assert(commands != 0);
     assert(actual_apply_us != 0);
     for (i = 0; i < 4u; ++i)
     {
-        assert(commands[i] >= 48u);
-        assert(commands[i] <= 2047u);
+        const uint16_t code = commands[i];
+        assert(code == ACTUATOR_DSHOT_STOP ||
+               (code >= ACTUATOR_DSHOT_MIN_THROTTLE && code <= ACTUATOR_DSHOT_MAX_THROTTLE));
+        stopped = stopped && code == ACTUATOR_DSHOT_STOP;
     }
+    if (stopped)
+        ++g_zero_frames;
 
     ++g_commit_count;
     *actual_apply_us = g_now_us;
@@ -139,7 +151,7 @@ static Status driver_poll_apply(uint64_t *actual_apply_us)
         return STATUS_DEADLINE_MISSED;
     }
     if (g_poll_result == STATUS_OK)
-        *actual_apply_us = g_now_us;
+        *actual_apply_us = g_now_us + (g_future_apply_timestamp ? 1u : 0u);
     return g_poll_result;
 }
 
@@ -175,14 +187,164 @@ static void stop_in_precommit_window(void)
     assert(actuator_stop() == STATUS_OK);
 }
 
+static void test_permit_generation_handoff(void)
+{
+    ActuatorStatus status;
+    ActuatorCommitReceipt receipt;
+    const unsigned commits = g_commit_count;
+    g_now_us += 3000u;
+    publish_demand(g_now_us, 1u, 1u);
+    g_poll_result = STATUS_NOT_READY;
+    assert(actuator_guard_frame_boundary(g_now_us) == STATUS_OK);
+
+    ActuationPermit invalid = make_permit(g_now_us, 2u, 2u, PERMIT_SCOPE_CONTROL_ACTIVE);
+    invalid.header.message_type = MSG_ACTUATOR_DEMAND;
+    assert(actuator_update_permit(&invalid, g_now_us) == STATUS_NOT_PERMITTED);
+    invalid.header.message_type = MSG_ACTUATION_PERMIT;
+    invalid.permit_flags |= PERMIT_FLAG_REVOKED;
+    assert(actuator_update_permit(&invalid, g_now_us) == STATUS_NOT_PERMITTED);
+    invalid.permit_epoch = 1u;
+    invalid.permit_flags = PERMIT_SCOPE_IDLE_ONLY;
+    assert(actuator_update_permit(&invalid, g_now_us) == STATUS_NOT_PERMITTED);
+
+    const unsigned inhibits = g_inhibit_count;
+    const ActuationPermit replacement = make_permit(g_now_us, 3u, 2u, PERMIT_SCOPE_CONTROL_ACTIVE);
+    assert(actuator_update_permit(&replacement, g_now_us) == STATUS_OK);
+    assert(g_inhibit_count == inhibits + 1u);
+    const ActuationPermit late = make_permit(g_now_us, 4u, 1u, PERMIT_SCOPE_CONTROL_ACTIVE);
+    assert(actuator_update_permit(&late, g_now_us) == STATUS_STALE_DATA);
+
+    g_poll_result = STATUS_OK;
+    assert(actuator_poll(g_now_us, &status) == STATUS_OK);
+    assert(actuator_get_commit_receipt(&receipt) == STATUS_NOT_READY);
+    g_now_us += 3000u;
+    publish_demand(g_now_us, 4u, 2u);
+    assert(actuator_guard_frame_boundary(g_now_us) == STATUS_OK);
+    assert(g_commit_count == commits + 2u);
+    assert(actuator_get_commit_receipt(&receipt) == STATUS_OK);
+    assert(receipt.permit_epoch == 2u && receipt.applied_control_sequence == 4u);
+}
+
+static GroundStopCertificate ground_stop_certificate(void)
+{
+    const ActuationPermit revoked = make_permit(g_now_us, 2u, 2u, PERMIT_FLAG_REVOKED);
+    assert(actuator_update_permit(&revoked, g_now_us) == STATUS_OK);
+    GroundStopCertificate certificate = {
+        .header = revoked.header,
+        .stop_code = ACTUATOR_GROUND_STOP_CODE_ZERO,
+        .lifecycle = ACTUATOR_GROUND_STOP_LIFECYCLE_LANDED,
+        .ramp_nps = ACTUATOR_GROUND_STOP_MAX_RAMP_NPS,
+        .authority_epoch = revoked.authority_epoch, .directive_epoch = revoked.directive_epoch,
+        .certificate_expires_at_us = g_now_us + 200000u
+    };
+    certificate.header.message_type = MSG_GROUND_STOP_CERTIFICATE;
+    return certificate;
+}
+
+static void test_async_ground_stop_confirmation(void)
+{
+    ActuatorStatus status;
+    ActuatorCapability capability;
+    ActuatorCommitReceipt receipt;
+    g_now_us += 3000u;
+    publish_demand(g_now_us, 1u, 1u);
+    assert(actuator_guard_frame_boundary(g_now_us) == STATUS_OK);
+
+    const GroundStopCertificate certificate = ground_stop_certificate();
+    assert(actuator_guard_ground_stop(&certificate, g_now_us) == STATUS_OK);
+    const unsigned inhibits = g_inhibit_count;
+    g_now_us += ACTUATOR_GROUND_STOP_FRAME_US;
+    g_poll_result = STATUS_NOT_READY;
+    assert(actuator_guard_frame_boundary(g_now_us) == STATUS_OK);
+    assert(actuator_poll(g_now_us, &status) == STATUS_OK);
+    assert(actuator_get_capability(&capability) == STATUS_OK);
+    assert(status.available_mask == 0u && capability.available_mask == 0u);
+    assert(actuator_get_commit_receipt(&receipt) == STATUS_NOT_READY);
+    assert(g_inhibit_count == inhibits);
+
+    g_now_us += 100u;
+    g_poll_result = STATUS_OK;
+    assert(actuator_poll(g_now_us, &status) == STATUS_OK);
+    assert(actuator_get_commit_receipt(&receipt) == STATUS_OK);
+    assert(receipt.result_code == ACTUATOR_RECEIPT_COMMITTED && receipt.applied_control_sequence == 0u);
+    for (unsigned tick = 0; tick < 23u && actuator_guard_state() != ACTUATOR_GUARD_DISARMED; ++tick) {
+        g_now_us += ACTUATOR_GROUND_STOP_FRAME_US;
+        assert(actuator_guard_frame_boundary(g_now_us) == STATUS_OK);
+    }
+    assert(actuator_get_commit_receipt(&receipt) == STATUS_OK);
+    assert(receipt.result_code == ACTUATOR_RECEIPT_ZERO_TARGET_APPLIED);
+    assert(actuator_guard_state() == ACTUATOR_GUARD_DISARMED);
+}
+
+static void test_invalid_apply_confirmations(const ProductActuatorConfig *config)
+{
+    for (unsigned scenario = 0; scenario < 3u; ++scenario) {
+        assert(actuator_stop() == STATUS_OK);
+        assert(actuator_init(config) == STATUS_OK);
+        g_now_us += 3000u;
+        publish_demand(g_now_us, 1u, 1u);
+        g_poll_result = STATUS_NOT_READY;
+        assert(actuator_guard_frame_boundary(g_now_us) == STATUS_OK);
+        ActuatorStatus status;
+        ActuatorCommitReceipt receipt;
+        const unsigned inhibits = g_inhibit_count;
+
+        g_now_us += ACTUATOR_FRAME_CONFIRM_US - 1u;
+        assert(actuator_poll(g_now_us, &status) == STATUS_OK);
+        assert(g_inhibit_count == inhibits);
+        const bool future = scenario == 2u;
+        g_now_us += scenario == 1u ? 2u : 1u;
+        g_poll_result = scenario == 0u ? STATUS_NOT_READY : STATUS_OK;
+        g_future_apply_timestamp = future;
+        assert(actuator_poll(g_now_us, &status) ==
+               (future ? STATUS_STALE_DATA : STATUS_DEADLINE_MISSED));
+        g_future_apply_timestamp = false;
+        assert(status.fault_mask != 0u && g_inhibit_count > inhibits);
+        assert(actuator_guard_state() == ACTUATOR_GUARD_FAULT_LATCHED);
+        assert(actuator_get_commit_receipt(&receipt) == STATUS_NOT_READY);
+        const GroundStopCertificate certificate = ground_stop_certificate();
+        assert(actuator_guard_ground_stop(&certificate, g_now_us) == STATUS_NOT_READY);
+    }
+}
+
+static void test_ground_stop_shutdown_and_budget(const ProductActuatorConfig *config)
+{
+    for (unsigned expired = 0u; expired <= 1u; ++expired) {
+        assert(actuator_stop() == STATUS_OK);
+        assert(actuator_init(config) == STATUS_OK);
+        g_now_us += 3000u;
+        publish_demand(g_now_us, 1u, 1u);
+        assert(actuator_guard_frame_boundary(g_now_us) == STATUS_OK);
+        const GroundStopCertificate certificate = ground_stop_certificate();
+        assert(actuator_guard_ground_stop(&certificate, g_now_us) == STATUS_OK);
+        const unsigned commits = g_commit_count;
+        if (!expired)
+            actuator_guard_test_set_before_commit_hook(stop_in_precommit_window);
+        g_now_us += expired ? ACTUATOR_GROUND_STOP_MAX_APPLY_US : ACTUATOR_GROUND_STOP_FRAME_US;
+        assert(actuator_guard_frame_boundary(g_now_us) ==
+               (expired ? STATUS_DEADLINE_MISSED : STATUS_NOT_READY));
+        assert(g_commit_count == commits);
+        assert(actuator_guard_state() == (expired ? ACTUATOR_GUARD_FAULT_LATCHED : ACTUATOR_GUARD_DISARMED));
+    }
+}
+
 int main(void)
 {
     ActuatorDriver driver;
     ProductActuatorConfig config;
+    const TimeConfig time_config = {.boot_id = TEST_BOOT_ID, .time_epoch = TEST_TIME_EPOCH,
+                                   .tick_hz = TIME_MIN_TICK_HZ};
+
+    g_now_us = 0u;
+    systime_set_access_hooks(time_service_lock, time_service_unlock, NULL);
+    assert(systime_init(&time_config, tick_source) == STATUS_OK);
+    g_now_us = 100000u;
 
     memset(&driver, 0, sizeof(driver));
     driver.commit = driver_commit;
     driver.inhibit = driver_inhibit;
+    driver.lock = guard_lock;
+    driver.unlock = guard_unlock;
 
     assert(actuator_guard_set_driver(&driver) == STATUS_OK);
     fill_config(&config);
@@ -235,6 +397,23 @@ int main(void)
     assert(actuator_guard_frame_boundary(g_now_us) == STATUS_DEADLINE_MISSED);
     assert(actuator_guard_state() == ACTUATOR_GUARD_FAULT_LATCHED);
 
+    assert(actuator_stop() == STATUS_OK);
+    assert(actuator_init(&config) == STATUS_OK);
+    test_permit_generation_handoff();
+    assert(actuator_stop() == STATUS_OK);
+    assert(actuator_init(&config) == STATUS_OK);
+    test_async_ground_stop_confirmation();
+    const unsigned zero_frames = g_zero_frames;
+    assert(actuator_stop() == STATUS_OK);
+    for (unsigned motor = 0; motor < 4u; ++motor) {
+        config.payload.min_thrust_n[motor] = 1.0f;
+        config.payload.thrust_curve_n[motor][0] = 1.0f;
+    }
+    assert(actuator_init(&config) == STATUS_OK);
+    test_async_ground_stop_confirmation();
+    assert(g_zero_frames == zero_frames + 1u);
+    test_invalid_apply_confirmations(&config);
+    test_ground_stop_shutdown_and_budget(&config);
     puts("M7 actuator guard tests: PASS");
     return 0;
 }

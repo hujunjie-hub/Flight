@@ -481,7 +481,7 @@ void HAL_SD_MspInit(SD_HandleTypeDef* hsd)
 
     /* SDMMC1 interrupt Init */
     HAL_NVIC_SetPriority(SDMMC1_IRQn, 12, 0);
-    HAL_NVIC_EnableIRQ(SDMMC1_IRQn);
+    /* The MMC/SD host driver enables the IRQ after publishing its host. */
     /* USER CODE BEGIN SDMMC1_MspInit 1 */
 
     /* USER CODE END SDMMC1_MspInit 1 */

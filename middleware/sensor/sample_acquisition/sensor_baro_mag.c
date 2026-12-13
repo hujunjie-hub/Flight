@@ -136,20 +136,52 @@ static rt_device_t open_slow_sensor(const char *name, uint64_t now, uint64_t *re
     return RT_NULL;
 }
 
+enum { BARO_RETRY_MIN_US = 1000, BARO_RETRY_MAX_US = 100000 };
+static rt_device_t baro, mag;
+static uint64_t baro_retry_at, mag_retry_at;
+static uint32_t baro_retry_delay_us = BARO_RETRY_MIN_US;
+
+void sensor_baro_wait(int32_t timeout_ticks)
+{
+    bmp585_wait_data_ready(timeout_ticks);
+}
+
+void sensor_mag_wait(int32_t timeout_ticks)
+{
+    bmm350_wait_data_ready(timeout_ticks);
+}
+
+static bool stop_slow_sensor(rt_device_t *owned, int command)
+{
+    rt_device_t device = *owned;
+    if (!device)
+        return true;
+    if (rt_device_control(device, command, RT_NULL) != RT_EOK)
+        return false;
+    *owned = RT_NULL;
+    const rt_err_t result = rt_device_close(device);
+    return result == RT_EOK || result == -RT_ENOSYS;
+}
+
+Status sensor_baro_mag_stop(void)
+{
+    baro_retry_at = mag_retry_at = 0u;
+    baro_retry_delay_us = BARO_RETRY_MIN_US;
+    const bool baro_stopped = stop_slow_sensor(&baro, BAROMETER_CTRL_STOP_CAPTURE);
+    const bool mag_stopped = stop_slow_sensor(&mag, MAG_CTRL_STOP_CAPTURE);
+    return baro_stopped && mag_stopped ? STATUS_OK : STATUS_NOT_READY;
+}
+
 void sensor_baro_poll(uint64_t now, SensorMeasurementSink submit_measurement)
 {
-    enum { RETRY_MIN_US = 1000, RETRY_MAX_US = 100000 };
-    static rt_device_t baro;
-    static uint64_t retry_at;
-    static uint32_t retry_delay_us = RETRY_MIN_US;
     static struct barometer_raw_sample baro_sample;
     static SensorMeasurement measurement;
 
     if (!baro)
     {
-        baro = open_slow_sensor(BAROMETER_DEVICE_NAME, now, &retry_at);
+        baro = open_slow_sensor(BAROMETER_DEVICE_NAME, now, &baro_retry_at);
     }
-    if (!baro || now < retry_at)
+    if (!baro || now < baro_retry_at)
     {
         return;
     }
@@ -158,14 +190,14 @@ void sensor_baro_poll(uint64_t now, SensorMeasurementSink submit_measurement)
     {
         /* Retry an isolated bus error before the next conversion replaces
          * the sample. Consecutive errors still back off to 100 ms. */
-        retry_at = now + retry_delay_us;
-        retry_delay_us = retry_delay_us < RETRY_MAX_US / 2u ?
-                         retry_delay_us * 2u : RETRY_MAX_US;
+        baro_retry_at = now + baro_retry_delay_us;
+        baro_retry_delay_us = baro_retry_delay_us < BARO_RETRY_MAX_US / 2u ?
+                         baro_retry_delay_us * 2u : BARO_RETRY_MAX_US;
         return;
     }
     if (size == (rt_ssize_t)sizeof(baro_sample))
     {
-        retry_delay_us = RETRY_MIN_US;
+        baro_retry_delay_us = BARO_RETRY_MIN_US;
         BarometerReading reading;
         uint64_t capture_us = now;
         bool capture_ok = false;
@@ -300,22 +332,20 @@ void sensor_baro_poll(uint64_t now, SensorMeasurementSink submit_measurement)
 
 void sensor_mag_poll(uint64_t now, SensorMeasurementSink submit_measurement)
 {
-    static rt_device_t mag;
-    static uint64_t retry_at;
     struct magnetometer_timed timed_sample;
 
     if (!mag)
     {
-        mag = open_slow_sensor(MAG_DEVICE_NAME, now, &retry_at);
+        mag = open_slow_sensor(MAG_DEVICE_NAME, now, &mag_retry_at);
     }
-    if (!mag || now < retry_at)
+    if (!mag || now < mag_retry_at)
     {
         return;
     }
     const rt_err_t result = rt_device_control(mag, MAG_CTRL_READ_TIMED, &timed_sample);
     if (result != RT_EOK && result != -RT_EEMPTY)
     {
-        retry_at = now + 100000u;
+        mag_retry_at = now + 100000u;
     }
     if (result == RT_EOK)
     {

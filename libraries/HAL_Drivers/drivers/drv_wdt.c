@@ -8,7 +8,9 @@
  * 2018-12-07     balanceTWK        first version
  */
 
+#ifndef FLIGHT_HOST_TEST
 #include <board.h>
+#endif
 #include <rtthread.h>
 
 #if defined(RT_USING_WDT) && !defined(FLIGHT_HOST_TEST)
@@ -41,6 +43,7 @@ static rt_err_t wdt_control(rt_watchdog_t *wdt, int cmd, void *arg)
         if(HAL_IWDG_Refresh(&stm32_wdt.hiwdg) != HAL_OK)
         {
             LOG_E("watch dog keepalive fail.");
+            return -RT_ERROR;
         }
         break;
         /* set watchdog timeout */
@@ -133,36 +136,37 @@ INIT_BOARD_EXPORT(rt_wdt_init);
 #endif /* RT_USING_WDT */
 
 #if defined(BSP_USING_FLIGHT_DRIVERS) || defined(FLIGHT_HOST_TEST)
-#include "drv_wdt.h"
+#include "ports/watchdog.h"
 #ifndef RT_DEVICE_CTRL_WDT_SET_TIMEOUT
 #include <drivers/dev_watchdog.h>
 #endif
 
-void watchdog_keepalive(void)
+bool watchdog_keepalive(void)
 {
     static rt_device_t watchdog;
-    static int attempted;
-    if (!attempted)
+    static bool started;
+    if (!watchdog)
+    {
+        rt_device_t device = rt_device_find("wdt");
+        if (!device || rt_device_open(device, RT_DEVICE_OFLAG_RDWR) != RT_EOK)
+            return false;
+        watchdog = device;
+    }
+    if (!started)
     {
         rt_uint32_t timeout = 2u;
-        rt_device_t device = rt_device_find("wdt");
-        attempted = 1;
-        if (device && rt_device_open(device, RT_DEVICE_OFLAG_RDWR) == RT_EOK)
+        if (rt_device_control(watchdog, RT_DEVICE_CTRL_WDT_SET_TIMEOUT, &timeout) != RT_EOK ||
+            rt_device_control(watchdog, RT_DEVICE_CTRL_WDT_START, RT_NULL) != RT_EOK)
         {
-            if (rt_device_control(device, RT_DEVICE_CTRL_WDT_SET_TIMEOUT, &timeout) == RT_EOK &&
-                rt_device_control(device, RT_DEVICE_CTRL_WDT_START, RT_NULL) == RT_EOK)
-            {
-                watchdog = device;
-            }
-            else
-            {
-                (void)rt_device_close(device);
-            }
+            /* The device core consumes the reference before requesting STOP,
+             * which STM32 IWDG cannot perform. Reopen on the next attempt. */
+            rt_device_t device = watchdog;
+            watchdog = RT_NULL;
+            (void)rt_device_close(device);
+            return false;
         }
+        started = true;
     }
-    if (watchdog)
-    {
-        (void)rt_device_control(watchdog, RT_DEVICE_CTRL_WDT_KEEPALIVE, RT_NULL);
-    }
+    return rt_device_control(watchdog, RT_DEVICE_CTRL_WDT_KEEPALIVE, RT_NULL) == RT_EOK;
 }
 #endif /* BSP_USING_FLIGHT_DRIVERS || FLIGHT_HOST_TEST */

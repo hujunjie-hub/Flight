@@ -20,6 +20,7 @@ sensor_status_t bmp585_decode_payload(const uint8_t data[6], BarometerReading *r
 #define BAROMETER_DEVICE_NAME "barometer"
 
 #define BAROMETER_CTRL_GET_STATS (RT_DEVICE_CTRL_BASE(Sensor) + 0x10)
+#define BAROMETER_CTRL_STOP_CAPTURE (RT_DEVICE_CTRL_BASE(Sensor) + 0x11)
 
 /* Wait for a latched conversion edge, with a finite status-poll fallback. */
 void bmp585_wait_data_ready(rt_int32_t timeout);

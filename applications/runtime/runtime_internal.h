@@ -5,7 +5,7 @@
 #include "sample_normalization/sensor_sample.h"
 #include <rtthread.h>
 
-#if defined(BSP_USING_FLIGHT_DRIVERS) && !defined(FLIGHT_HOST_SIL) && \
+#if defined(BSP_USING_FLIGHT_DRIVERS) && \
     !defined(FLIGHT_BENCH_CLOSED_LOOP) && !defined(FLIGHT_SIM_LINK)
 #define FLIGHT_NATIVE_RC_INPUT 1
 #endif
@@ -58,6 +58,7 @@ typedef struct {
   EstimatorResetRequest origin_reset;
   uint8_t have_origin_reset;
   NavigationSnapshot nav;
+  MagSample latest_mag;
   NavigationCapability nav_cap;
   ActuatorStatus actuator;
   ActuatorCapability actuator_cap;
@@ -81,6 +82,7 @@ typedef struct {
 #endif
   MissionUploadCandidate mission;
   FmsStateSnapshot fms;
+  LandedStateSnapshot landed;
   PreArmCheckResult prearm;
   uint32_t fms_failsafe_evidence;
   FaultSummary fault_summary;
@@ -89,6 +91,13 @@ typedef struct {
 #endif
 #ifdef FLIGHT_GCS_SIGNING_ENABLED
   CommandAck gcs_ack;
+  struct {
+    ContractHeader header;
+    ProductGeofenceSnapshot fences[PRODUCT_MAX_GEOFENCE_POLYGONS];
+    uint16_t count;
+    bool pending;
+    Status result;
+  } gcs_fence;
 #endif
   NavigationOriginSnapshot gcs_origin;
 #ifdef FLIGHT_M5_HOST_PLANNER
@@ -99,7 +108,8 @@ typedef struct {
 } RuntimeData;
 
 extern RuntimeData runtime_data;
-#if defined(FLIGHT_INA228) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+#if defined(FLIGHT_INA228) && !defined(FLIGHT_SIM_LINK) && \
+    (!defined(FLIGHT_HOST_TEST) || defined(FLIGHT_POWER_TASK_TEST))
 void runtime_power_telemetry(uint16_t *voltage_mv, int16_t *current_ca, uint8_t *energy_state);
 #endif
 extern RuntimeStats runtime_stats;
@@ -110,6 +120,7 @@ void runtime_gcs_persistence_step(void);
 
 int runtime_data_init(uint64_t start_us);
 Status runtime_data_deinit(void);
+bool runtime_data_quiesce(void);
 int runtime_data_lock(rt_int32_t wait);
 void runtime_data_unlock(void);
 /* Claim under the runtime-data mutex; release after FMS returns. */
@@ -173,9 +184,15 @@ void runtime_cancel_start(void);
 int runtime_start_cancelled(void);
 int runtime_mark_running(void);
 int runtime_initialize(void);
-/* ISR-safe: publish stop only; all joins and resource cleanup stay in thread context. */
+/* ISR-safe. Publishes stop without joining tasks or releasing resources. */
 void runtime_request_stop(void);
-Status runtime_shutdown(void);
+void runtime_record_shutdown_fault(unsigned reason, uint64_t now);
+#ifdef FLIGHT_NOR_LOG_ENABLE
+bool runtime_read_shutdown_fault(RuntimeEvent *event);
+bool runtime_clear_shutdown_fault(void);
+#endif
+/* The startup owner calls this after cancelling initialization. */
+Status runtime_rollback_start(void);
 int runtime_shutdown_pending(void);
 int runtime_running(void);
 /* The single NMPC owner may reserve only a bounded interval from auxiliary M3 replay. */

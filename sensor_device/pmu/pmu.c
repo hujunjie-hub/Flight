@@ -43,7 +43,7 @@ static rt_err_t current_control(rt_device_t dev, int cmd, void *args)
         return -RT_EIO;
     }
     if (!request || !request->data || !request->length || request->length > 32u ||
-        request->address < 0x08u || request->address > 0x77u)
+        request->address != FLIGHT_INA228_ADDRESS)
     {
         return -RT_EINVAL;
     }
@@ -51,8 +51,7 @@ static rt_err_t current_control(rt_device_t dev, int cmd, void *args)
     if (cmd == CURRENT_MONITOR_CTRL_WRITE_REGISTER)
     {
         /* The INA228 owner writes only CONFIG and ADC_CONFIG. */
-        if (request->address < 0x40u || request->address > 0x4fu ||
-            request->length != 2u || request->reg > 1u)
+        if (request->length != 2u || request->reg > 1u)
             return -RT_EINVAL;
         uint8_t bytes[] = {request->reg, request->data[0], request->data[1]};
         struct rt_i2c_msg message = {
@@ -82,6 +81,6 @@ static int current_register(void)
     g_current_dev.type = RT_Device_Class_Miscellaneous;
     g_current_dev.ops = &current_ops;
     return rt_device_register(&g_current_dev, CURRENT_MONITOR_DEVICE_NAME,
-                              RT_DEVICE_FLAG_RDWR);
+                              RT_DEVICE_FLAG_RDWR | RT_DEVICE_FLAG_STANDALONE);
 }
 INIT_DEVICE_EXPORT(current_register);

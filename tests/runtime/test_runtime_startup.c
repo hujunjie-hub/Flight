@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -47,6 +48,7 @@ typedef enum {
 static StartupStep fail_at;
 static StartupStep cancel_at;
 static unsigned data_deinit_failures;
+static bool data_user_active;
 static unsigned imu_stop_failures;
 static unsigned radio_reclaim_failures;
 static unsigned dshot_close_failures;
@@ -56,9 +58,11 @@ static unsigned controller_stop_failures;
 static unsigned fms_stop_failures;
 static unsigned guidance_stop_failures;
 static unsigned actuator_stop_failures;
+static uint32_t estimator_profile_hash;
+static float controller_mass_kg;
 
 static unsigned data_owned;
-static unsigned radio_open = 1u;
+static unsigned radio_open;
 static unsigned radio_released;
 static unsigned dshot_open;
 static unsigned dshot_inhibited;
@@ -75,6 +79,7 @@ static unsigned stop_calls[5];
 static struct rt_thread *rt_threads[16];
 static unsigned rt_thread_count;
 static __thread unsigned rt_critical_depth;
+static __thread bool pause_after_shutdown_claim;
 static unsigned rt_fake_tick;
 static unsigned rt_sem_init_failures;
 static unsigned rt_sem_active;
@@ -121,6 +126,9 @@ static TestPause parameters_pause = {
     PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0
 };
 static TestPause inhibit_pause = {
+    PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0
+};
+static TestPause shutdown_claim_pause = {
     PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0
 };
 
@@ -219,9 +227,11 @@ static void reset_fixture(void)
 {
     pause_reset(&parameters_pause);
     pause_reset(&inhibit_pause);
+    pause_reset(&shutdown_claim_pause);
     fail_at = STEP_NONE;
     cancel_at = STEP_NONE;
     data_deinit_failures = 0u;
+    data_user_active = false;
     imu_stop_failures = 0u;
     radio_reclaim_failures = 0u;
     dshot_close_failures = 0u;
@@ -233,7 +243,9 @@ static void reset_fixture(void)
     actuator_stop_failures = 0u;
 
     data_owned = 0u;
-    radio_open = 1u;
+    estimator_profile_hash = PRODUCT_PROFILE_ID;
+    controller_mass_kg = 1.0f;
+    radio_open = 0u;
     radio_released = 0u;
     dshot_open = 0u;
     dshot_inhibited = 0u;
@@ -271,7 +283,7 @@ static void assert_all_released(void)
     assert(runtime_data.plan_event.initialized == 0);
     assert(runtime_data.mpc_event.initialized == 0);
     assert(data_owned == 0u);
-    assert(radio_open == 1u && radio_released == 0u);
+    assert(radio_open == 0u);
     assert(dshot_open == 0u);
     assert(imu_open == 0u);
     assert(estimator_active == 0u);
@@ -306,12 +318,16 @@ Status clock_now_us(uint64_t *mono_us)
 void ins_sim_config(ProductEstimatorConfig *config)
 {
     memset(config, 0, sizeof(*config));
+    config->profile_hash = estimator_profile_hash;
+    config->config_version = 1u;
 }
 
 void control_sim_config(ProductControllerConfig *config)
 {
     memset(config, 0, sizeof(*config));
-    config->payload.mass_kg = 1.0f;
+    config->profile_hash = PRODUCT_PROFILE_ID;
+    config->config_version = 1u;
+    config->payload.mass_kg = controller_mass_kg;
 }
 
 uint32_t fms_selected_policy_id(void) { return 1u; }
@@ -319,6 +335,8 @@ uint32_t fms_selected_policy_id(void) { return 1u; }
 void fms_default_config(ProductFmsConfig *config)
 {
     memset(config, 0, sizeof(*config));
+    config->profile_hash = PRODUCT_PROFILE_ID;
+    config->config_version = 1u;
 }
 
 void runtime_apply_ground_safety(ProductFmsConfigPayload *payload)
@@ -329,6 +347,8 @@ void runtime_apply_ground_safety(ProductFmsConfigPayload *payload)
 void guidance_default_config(ProductGuidanceConfig *config)
 {
     memset(config, 0, sizeof(*config));
+    config->profile_hash = PRODUCT_PROFILE_ID;
+    config->config_version = 1u;
 }
 
 void sensor_imu_default_encoding(sensor_imu_config_t *config)
@@ -380,6 +400,8 @@ Status runtime_data_deinit(void)
     return STATUS_OK;
 }
 
+bool runtime_data_quiesce(void) { return !data_user_active; }
+
 void runtime_data_record_event(unsigned source, unsigned ns, unsigned reason,
                                unsigned severity, uint64_t now)
 {
@@ -394,16 +416,15 @@ Status telemetry_link_release_radio(void)
     return step_status(STEP_TELEMETRY_RELEASE);
 }
 
-Status telemetry_link_reclaim_radio(void)
+Status telemetry_link_stop(void)
 {
-    if (!radio_released) return STATUS_OK;
+    radio_released = 1u;
     if (radio_reclaim_failures)
     {
         --radio_reclaim_failures;
         return STATUS_NOT_READY;
     }
-    radio_released = 0u;
-    radio_open = 1u;
+    radio_open = 0u;
     return STATUS_OK;
 }
 
@@ -793,6 +814,10 @@ void rt_hw_interrupt_enable(rt_base_t level)
 {
     (void)level;
     rt_kernel_unlock();
+    if (pause_after_shutdown_claim) {
+        pause_after_shutdown_claim = false;
+        pause_wait(&shutdown_claim_pause);
+    }
 }
 rt_tick_t rt_tick_from_millisecond(rt_int32_t ms) { return (rt_tick_t)ms; }
 rt_tick_t rt_tick_get(void) { return rt_fake_tick; }
@@ -838,6 +863,8 @@ static void test_every_startup_stage_rolls_back_and_restarts(void)
         reset_fixture();
         fail_at = failures[i];
         rollback_failed_startup();
+        if (failures[i] == STEP_GUIDANCE_INIT)
+            assert(calls[STEP_DSHOT_START] == 0u);
 
         /* A fresh generation must be accepted only after all owners from the
          * failed generation have actually completed their release. */
@@ -847,6 +874,21 @@ static void test_every_startup_stage_rolls_back_and_restarts(void)
         assert(runtime_stop() == STATUS_OK);
         assert_all_released();
     }
+}
+
+static void test_invalid_configuration_rejected_before_starting_owners(void)
+{
+    reset_fixture();
+    estimator_profile_hash ^= 1u;
+    rollback_failed_startup();
+    assert(runtime_stats.last_error == STATUS_PROFILE_MISMATCH);
+    assert(calls[STEP_PARAMETERS] == 0u && calls[STEP_DSHOT_START] == 0u);
+
+    reset_fixture();
+    controller_mass_kg = INFINITY;
+    rollback_failed_startup();
+    assert(runtime_stats.last_error == STATUS_PROFILE_MISMATCH);
+    assert(calls[STEP_PARAMETERS] == 0u && calls[STEP_DSHOT_START] == 0u);
 }
 
 static void test_stop_request_at_resource_boundaries_rolls_back(void)
@@ -972,6 +1014,29 @@ static void test_dshot_inhibit_and_close_failures_are_retryable(void)
     assert_all_released();
 
     fail_at = STEP_NONE;
+    assert(runtime_start() == RT_EOK);
+    assert(runtime_stop() == STATUS_OK);
+}
+
+static void test_async_stop_is_completed_by_service(void)
+{
+    reset_fixture();
+    assert(runtime_start() == RT_EOK);
+    dshot_close_failures = 1u;
+
+    runtime_request_stop();
+    assert(!runtime_running() && runtime_shutdown_pending());
+    assert(dshot_open == 1u && imu_open == 1u && data_owned == 1u);
+    assert(runtime_prepare_start() == -RT_EBUSY);
+
+    assert(runtime_service() == STATUS_NOT_READY);
+    assert(runtime_shutdown_pending() && !runtime_running());
+    assert(dshot_open == 1u && dshot_inhibited == 1u && data_owned == 1u);
+    assert(runtime_prepare_start() == -RT_EBUSY);
+
+    assert(runtime_service() == STATUS_OK);
+    assert(!runtime_shutdown_pending() && task_manager_can_start());
+    assert_all_released();
     assert(runtime_start() == RT_EOK);
     assert(runtime_stop() == STATUS_OK);
 }
@@ -1177,6 +1242,60 @@ static void *call_runtime_service(void *argument)
     return RT_NULL;
 }
 
+typedef struct {
+    Status (*entry)(void);
+    Status result;
+} PausedShutdownCall;
+
+static void *call_paused_shutdown(void *argument)
+{
+    PausedShutdownCall *call = argument;
+    pause_after_shutdown_claim = true;
+    call->result = call->entry();
+    return RT_NULL;
+}
+
+static void test_shutdown_claim_blocks_delayed_stop_across_restart(void)
+{
+    for (unsigned service = 0; service < 2u; ++service) {
+        pthread_t delayed;
+        PausedShutdownCall call = {service ? runtime_service : runtime_stop, STATUS_NOT_READY};
+        reset_fixture();
+        assert(runtime_start() == RT_EOK);
+        if (service)
+            runtime_request_stop();
+        pause_arm(&shutdown_claim_pause);
+        assert(pthread_create(&delayed, RT_NULL, call_paused_shutdown, &call) == 0);
+        pause_wait_entered(&shutdown_claim_pause);
+
+        /* This pause is immediately after the first lifecycle critical section.
+         * The caller must already own teardown, even before it inhibits. */
+        assert(runtime_stop() == STATUS_NOT_READY);
+        assert(runtime_prepare_start() == -RT_EBUSY);
+        pause_release(&shutdown_claim_pause);
+        assert(pthread_join(delayed, RT_NULL) == 0 && call.result == STATUS_OK);
+        assert_all_released();
+        assert(runtime_start() == RT_EOK);
+        assert(runtime_service() == STATUS_OK && runtime_running());
+        assert(runtime_stop() == STATUS_OK);
+    }
+}
+
+static void test_external_ipc_user_defers_resource_destruction(void)
+{
+    reset_fixture();
+    assert(runtime_start() == RT_EOK);
+    data_user_active = true;
+    runtime_request_stop();
+    assert(runtime_service() == STATUS_NOT_READY);
+    assert(task_manager_can_start()); /* All managed owners have acknowledged. */
+    assert(imu_open && data_owned && dshot_open && dshot_inhibited && controller_active);
+    assert(runtime_prepare_start() == -RT_EBUSY);
+    data_user_active = false;
+    assert(runtime_service() == STATUS_OK);
+    assert_all_released();
+}
+
 static void test_concurrent_start_stop_service_during_initialization(void)
 {
     pthread_t start_thread, stop_thread, service_thread;
@@ -1295,6 +1414,7 @@ static void test_concurrent_stop_and_service_reentry_is_serialized(void)
 int main(void)
 {
     rt_kernel_mutex_init();
+    test_invalid_configuration_rejected_before_starting_owners();
     test_every_startup_stage_rolls_back_and_restarts();
     test_stop_request_at_resource_boundaries_rolls_back();
     test_partial_startup_cleanup_failure_blocks_restart_until_retry();
@@ -1302,6 +1422,8 @@ int main(void)
     test_algorithm_stop_failure_retains_output_and_ipc_owners();
     test_output_guard_stop_failure_retains_all_downstream_owners();
     test_dshot_inhibit_and_close_failures_are_retryable();
+    test_async_stop_is_completed_by_service();
+    test_external_ipc_user_defers_resource_destruction();
     test_radio_reclaim_failure_preserves_remaining_owners();
     test_chained_startup_rollback_failures_recover_in_owner_order();
     test_cleanup_semaphore_init_failure_rolls_back_modules();
@@ -1310,6 +1432,7 @@ int main(void)
     test_successful_initialization_has_one_complete_release();
     test_concurrent_start_stop_service_during_initialization();
     test_concurrent_second_start_is_rejected();
+    test_shutdown_claim_blocks_delayed_stop_across_restart();
     for (unsigned cycle = 0u; cycle < 16u; ++cycle)
     {
         test_concurrent_stop_and_service_reentry_is_serialized();

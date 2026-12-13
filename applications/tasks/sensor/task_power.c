@@ -1,78 +1,28 @@
 #include "task_config.h"
+#include "runtime_battery_config.h"
 
-#if defined(FLIGHT_INA228) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+#if defined(FLIGHT_INA228) && !defined(FLIGHT_SIM_LINK) && \
+    (!defined(FLIGHT_HOST_TEST) || defined(FLIGHT_POWER_TASK_TEST))
 #include "runtime_internal.h"
 #include "contract_checks/algorithm_checks.h"
 #include "fms_contract/fms_contract.h"
-#include "pmu/ina228.h"
-#include "pmu/pmu.h"
+#include "ports/power_monitor.h"
 #include "sample_acquisition/battery_voltage.h"
 
 enum { POWER_PERIOD_MS = 50u, POWER_LEASE_US = 180000u };
 
-#if FLIGHT_BATTERY_ARM_MV || FLIGHT_BATTERY_LOW_MV || FLIGHT_BATTERY_CRITICAL_MV
-#if !(FLIGHT_BATTERY_ARM_MV > FLIGHT_BATTERY_LOW_MV && \
-      FLIGHT_BATTERY_LOW_MV > FLIGHT_BATTERY_CRITICAL_MV && FLIGHT_BATTERY_CRITICAL_MV > 0)
-#error "Set all three pack thresholds in ascending order: critical, low, arm"
-#endif
-#endif
-
 typedef struct {
-    ClockInstant capture;
-    uint32_t voltage_mv;
-    int32_t current_ma;
+    PowerMonitorSample power;
     uint8_t energy_state;
-    bool current_valid;
 } PowerSample;
 
 static PowerSample latest;
 
-static bool read_bytes(rt_device_t device, uint8_t reg, uint8_t *bytes, uint16_t count)
+static void publish_power_sample(const PowerSample *sample)
 {
-    struct current_monitor_request req = {FLIGHT_INA228_ADDRESS, reg, count, bytes};
-    return rt_device_control(device, CURRENT_MONITOR_CTRL_READ_REGISTERS, &req) == RT_EOK;
-}
-
-static bool read_register(rt_device_t device, uint8_t reg, uint16_t *value)
-{
-    uint8_t bytes[2];
-    if (!read_bytes(device, reg, bytes, sizeof(bytes)))
-        return false;
-    *value = (uint16_t)(((uint16_t)bytes[0] << 8) | bytes[1]);
-    return true;
-}
-
-static bool write_register(rt_device_t device, uint8_t reg, uint16_t value)
-{
-    uint8_t bytes[] = {(uint8_t)(value >> 8), (uint8_t)value};
-    struct current_monitor_request req = {FLIGHT_INA228_ADDRESS, reg, sizeof(bytes), bytes};
-    return rt_device_control(device, CURRENT_MONITOR_CTRL_WRITE_REGISTER, &req) == RT_EOK;
-}
-
-static bool sample_power(rt_device_t device, PowerSample *sample, ClockInstant *start)
-{
-    uint16_t config, diagnostic;
-    uint8_t bus[3], shunt[3];
-    if (!read_register(device, INA228_CONFIG, &config) || config != INA228_CONFIG_WIDE ||
-        clock_read(start) != STATUS_OK || !write_register(device, INA228_ADC_CONFIG, INA228_SINGLE_SHOT))
-        return false;
-    rt_thread_mdelay(2u);
-    if (!read_register(device, INA228_DIAG, &diagnostic) || !ina228_ready(diagnostic) ||
-        !read_bytes(device, INA228_VBUS, bus, sizeof(bus)) ||
-        !read_bytes(device, INA228_VSHUNT, shunt, sizeof(shunt)) ||
-        clock_read(&sample->capture) != STATUS_OK || sample->capture.boot_id != start->boot_id ||
-        sample->capture.time_epoch != start->time_epoch || sample->capture.monotonic_us <= start->monotonic_us ||
-        sample->capture.monotonic_us - start->monotonic_us > 2u * POWER_BRACKET_MAX_UNCERTAINTY_US ||
-        !ina228_voltage_mv(bus, &sample->voltage_mv))
-        return false;
-    sample->current_valid = ina228_current_ma(shunt, FLIGHT_INA228_SHUNT_UOHM,
-#ifdef FLIGHT_INA228_REVERSE
-                                               true,
-#else
-                                               false,
-#endif
-                                               &sample->current_ma);
-    return true;
+    const rt_base_t level = rt_hw_interrupt_disable();
+    latest = *sample;
+    rt_hw_interrupt_enable(level);
 }
 
 void runtime_power_telemetry(uint16_t *voltage_mv, int16_t *current_ca, uint8_t *energy_state)
@@ -83,14 +33,14 @@ void runtime_power_telemetry(uint16_t *voltage_mv, int16_t *current_ca, uint8_t 
     rt_base_t level = rt_hw_interrupt_disable();
     const PowerSample sample = latest;
     rt_hw_interrupt_enable(level);
-    if (!sample.capture.boot_id || sample.capture.boot_id != now.boot_id ||
-        sample.capture.time_epoch != now.time_epoch || now.monotonic_us < sample.capture.monotonic_us ||
-        now.monotonic_us - sample.capture.monotonic_us >= POWER_LEASE_US)
+    if (!sample.power.capture.boot_id || sample.power.capture.boot_id != now.boot_id ||
+        sample.power.capture.time_epoch != now.time_epoch || now.monotonic_us < sample.power.capture.monotonic_us ||
+        now.monotonic_us - sample.power.capture.monotonic_us >= POWER_LEASE_US)
         return;
-    if (sample.voltage_mv < UINT16_MAX)
-        *voltage_mv = (uint16_t)sample.voltage_mv;
-    const int32_t ca = sample.current_ma / 10;
-    if (sample.current_valid && ca >= INT16_MIN && ca <= INT16_MAX && ca != -1)
+    if (sample.power.voltage_mv < UINT16_MAX)
+        *voltage_mv = (uint16_t)sample.power.voltage_mv;
+    const int32_t ca = sample.power.current_ma / 10;
+    if (sample.power.current_valid && ca >= INT16_MIN && ca <= INT16_MAX && ca != -1)
         *current_ca = (int16_t)ca;
     *energy_state = sample.energy_state;
 }
@@ -105,9 +55,9 @@ static bool armed_for_battery_policy(void)
         fms.arm_state == ARM_STATE_ARMED;
 }
 
-static void publish_energy(const PowerSample *sample, const ClockInstant *start,
-                           uint8_t energy, uint32_t sequence)
+static void publish_energy(const PowerMonitorSample *sample, uint8_t energy, uint32_t sequence)
 {
+    const ClockInstant *start = &sample->start;
     const uint64_t end = sample->capture.monotonic_us;
     const uint64_t uncertainty = (end - start->monotonic_us + 1u) / 2u;
     const ProductFmsInputExtension observation = {
@@ -132,55 +82,44 @@ static void publish_energy(const PowerSample *sample, const ClockInstant *start,
 static void task_power_entry(void *parameter)
 {
     (void)parameter;
-    rt_base_t level = rt_hw_interrupt_disable();
-    latest = (PowerSample){0};
-    rt_hw_interrupt_enable(level);
-    rt_device_t device = NULL;
+    publish_power_sample(&(PowerSample){0});
 #if FLIGHT_BATTERY_ARM_MV
     BatteryVoltageDebounce voltage_filter = {0};
     uint32_t sequence = 0;
 #endif
     while (runtime_running()) {
-        if (!device) {
-            rt_device_t found = rt_device_find(CURRENT_MONITOR_DEVICE_NAME);
-            if (found && rt_device_open(found, RT_DEVICE_OFLAG_RDWR) == RT_EOK) {
-                uint16_t vendor, id;
-                if (read_register(found, INA228_MANUFACTURER, &vendor) &&
-                    read_register(found, INA228_DEVICE, &id) && ina228_identified(vendor, id) &&
-                    write_register(found, INA228_CONFIG, INA228_CONFIG_WIDE))
-                    device = found;
-                else
-                    (void)rt_device_close(found);
-            }
-            if (!device) {
-                runtime_delay_while_running(1000u);
-                continue;
-            }
+        if (!power_monitor_open()) {
+            runtime_delay_while_running(1000u);
+            continue;
         }
         PowerSample sample = {0};
-        ClockInstant start;
-        if (sample_power(device, &sample, &start)) {
+        if (power_monitor_read(&sample.power)) {
 #if FLIGHT_BATTERY_ARM_MV
-            sample.energy_state = battery_voltage_update(&voltage_filter, sample.voltage_mv,
+            /* This task is the only writer. Samples on either side of a
+             * missed observation window must not finish the same dwell. */
+            const ClockInstant previous = latest.power.capture;
+            const ClockInstant capture = sample.power.capture;
+            if (previous.boot_id != capture.boot_id || previous.time_epoch != capture.time_epoch ||
+                capture.monotonic_us <= previous.monotonic_us ||
+                capture.monotonic_us - previous.monotonic_us >= POWER_LEASE_US)
+                battery_voltage_note_gap(&voltage_filter);
+            sample.energy_state = battery_voltage_update(&voltage_filter, sample.power.voltage_mv,
                 armed_for_battery_policy(), FLIGHT_BATTERY_ARM_MV, FLIGHT_BATTERY_LOW_MV,
                 FLIGHT_BATTERY_CRITICAL_MV);
             if (sample.energy_state != ENERGY_UNKNOWN)
-                publish_energy(&sample, &start, sample.energy_state, ++sequence);
+                publish_energy(&sample.power, sample.energy_state, ++sequence);
 #endif
-            level = rt_hw_interrupt_disable();
-            latest = sample;
-            rt_hw_interrupt_enable(level);
+            publish_power_sample(&sample);
         } else {
-            (void)rt_device_close(device);
-            device = NULL;
+            publish_power_sample(&(PowerSample){0});
+            power_monitor_close();
 #if FLIGHT_BATTERY_ARM_MV
-            voltage_filter = (BatteryVoltageDebounce){0};
+            battery_voltage_note_gap(&voltage_filter);
 #endif
         }
         runtime_delay_while_running(POWER_PERIOD_MS);
     }
-    if (device)
-        (void)rt_device_close(device);
+    power_monitor_close();
 }
 
 static uint8_t stack[1536] __attribute__((aligned(8)));

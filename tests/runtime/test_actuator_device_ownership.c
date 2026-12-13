@@ -35,8 +35,9 @@ rt_err_t rt_device_close(rt_device_t dev)
 {
     assert(dev == &device);
     ++close_calls;
-    if (close_failures) { --close_failures; return RT_EIO; }
+    if (!device_open) return RT_ERROR;
     device_open = 0u;
+    if (close_failures) { --close_failures; return RT_EIO; }
     return RT_EOK;
 }
 rt_err_t rt_device_control(rt_device_t dev, int command, void *argument)
@@ -100,7 +101,7 @@ static void test_start_stats_failure_retains_open_handle(void)
     assert(!device_open && close_calls == 2u);
 }
 
-static void test_stop_and_close_failures_are_retryable(void)
+static void test_stop_is_retryable_and_close_consumes_reference_once(void)
 {
     assert(actuator_device_start() == STATUS_OK);
     assert(device_open && open_calls == 3u);
@@ -116,11 +117,13 @@ static void test_stop_and_close_failures_are_retryable(void)
     assert(actuator_device_inhibit_checked() == STATUS_OK);
     close_failures = 1u;
     assert(actuator_device_close() == STATUS_NOT_READY);
-    assert(device_open && close_calls == 3u);
+    assert(!device_open && close_calls == 3u);
 
-    /* Failed Close leaves the adapter handle owned and usable for another
-     * checked inhibit and a later Close retry. */
+    /* Inhibit was confirmed before close. A retry must not touch the closed device. */
     assert(actuator_device_inhibit_checked() == STATUS_OK);
+    assert(actuator_device_close() == STATUS_OK);
+    assert(!device_open && close_calls == 3u);
+    assert(actuator_device_start() == STATUS_OK);
     assert(actuator_device_close() == STATUS_OK);
     assert(!device_open && close_calls == 4u);
     assert(actuator_device_close() == STATUS_OK && close_calls == 4u);
@@ -129,9 +132,12 @@ static void test_stop_and_close_failures_are_retryable(void)
 static void test_restart_after_cancelled_frame(void)
 {
     const uint16_t commands[4] = {100u, 101u, 102u, 103u};
+    const uint16_t invalid_codes[4] = {100u, 46u, 0u, 2048u};
     uint64_t applied;
 
     assert(actuator_device_start() == STATUS_OK);
+    assert(actuator_device_commit(invalid_codes, &applied) == STATUS_OUT_OF_RANGE);
+    assert(hardware.frames == 0u);
     assert(actuator_device_commit(commands, &applied) == STATUS_OK);
     assert(actuator_device_poll_apply(&applied) == STATUS_NOT_READY);
     assert(actuator_device_inhibit_checked() == STATUS_OK);
@@ -151,7 +157,7 @@ int main(void)
 {
     test_start_inhibit_failure_retains_open_handle();
     test_start_stats_failure_retains_open_handle();
-    test_stop_and_close_failures_are_retryable();
+    test_stop_is_retryable_and_close_consumes_reference_once();
     test_restart_after_cancelled_frame();
     puts("DShot adapter ownership tests: PASS");
     return 0;

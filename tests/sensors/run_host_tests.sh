@@ -25,6 +25,23 @@ if [ -n "${EXTRA_CFLAGS:-}" ]; then
     CXXFLAGS="$CXXFLAGS $EXTRA_CFLAGS"
 fi
 
+battery_config="$ROOT/applications/runtime/runtime_battery_config.h"
+$CC -E -x c -include "$battery_config" /dev/null > /dev/null
+if $CC -E -x c -include "$battery_config" -DFLIGHT_REQUIRE_BATTERY_POLICY \
+    -DFLIGHT_INA228 -DBSP_USING_HARD_I2C2 /dev/null > "$OUT/battery_config.log" 2>&1; then
+    echo "Battery qualification accepted missing thresholds" >&2
+    exit 1
+fi
+grep -q 'Battery qualification requires' "$OUT/battery_config.log"
+if $CC -E -x c -include "$battery_config" -DFLIGHT_REQUIRE_BATTERY_POLICY \
+    -DFLIGHT_INA228 -DBSP_USING_HARD_I2C2 -DFLIGHT_BATTERY_ARM_MV=10000 \
+    -DFLIGHT_BATTERY_LOW_MV=10500 -DFLIGHT_BATTERY_CRITICAL_MV=9000 \
+    /dev/null > "$OUT/battery_config.log" 2>&1; then
+    echo "Battery qualification accepted disordered thresholds" >&2
+    exit 1
+fi
+grep -q 'Voltage policy requires' "$OUT/battery_config.log"
+
 # ADIS16505-2 burst payload decoding: the driver header exposes a host-buildable
 # subset under FLIGHT_DRIVER_CODEC_TEST, so no RT-Thread headers are pulled in.
 # shellcheck disable=SC2086
@@ -36,9 +53,18 @@ $CC $CFLAGS -DFLIGHT_DRIVER_CODEC_TEST -I"$ROOT/sensor_device/imu" \
 $CC $CFLAGS -I"$ROOT/sensor_device" "$ROOT/sensor_device/pmu/ina228.c" \
     "$ROOT/tests/sensors/test_ina228.c" -o "$OUT/test_ina228"
 
+$CC $CFLAGS -I"$ROOT/middleware/contracts" -I"$ROOT/sensor_device/time_base" \
+    "$ROOT/sensor_device/time_base/systime.c" "$ROOT/tests/sensors/test_systime.c" \
+    -lm -o "$OUT/test_systime"
+
 $CC $CFLAGS -I"$ROOT/middleware/sensor" -I"$ROOT/middleware/contracts" \
     -I"$ROOT/middleware/model/fms" "$ROOT/middleware/sensor/sample_acquisition/battery_voltage.c" \
     "$ROOT/tests/sensors/test_battery_voltage.c" -o "$OUT/test_battery_voltage"
+
+$CC $CFLAGS -I"$ROOT/applications/runtime" -I"$ROOT/applications/tasks/sensor" \
+    -I"$ROOT/middleware/sensor" -I"$ROOT/middleware/contracts" \
+    "$ROOT/applications/tasks/sensor/task_sensor_metrics.c" "$ROOT/tests/sensors/test_sensor_metrics.c" \
+    -lm -o "$OUT/test_sensor_metrics"
 
 # Calibration service: FLIGHT_HOST_TEST selects the host spin lock and keeps the
 # RT-Thread device layer out of the build.
@@ -68,7 +94,9 @@ $CXX $CXXFLAGS -DFLIGHT_M3_FULL_RATE_AIDING \
 
 run_test test_adis16505_codec
 run_test test_ina228
+run_test test_systime
 run_test test_battery_voltage
+run_test test_sensor_metrics
 run_test test_calibration_service
 run_test test_bmp585_timing
 run_test test_replay_checkpoint_boundary

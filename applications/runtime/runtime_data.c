@@ -1,11 +1,7 @@
-#if defined(FLIGHT_RUNTIME_DATA_LIFECYCLE_TEST)
-#include "../../tests/runtime/runtime_data_lifecycle_test_stub.h"
-#else
 #include "runtime_internal.h"
 #include "contract_checks/algorithm_checks.h"
 #include "fms_contract/fms_contract.h"
 #include <math.h>
-#endif
 #include <string.h>
 
 RuntimeData runtime_data;
@@ -26,6 +22,8 @@ static uint8_t data_mpc_event_ready;
 static uint8_t event_queue_ready;
 static uint8_t request_queue_ready;
 static uint8_t measurement_queue_ready;
+static bool data_accepting;
+static unsigned data_users;
 enum { EVENT_CAPACITY = 32 };
 typedef struct {
     SensorMeasurement measurement;
@@ -166,6 +164,9 @@ int runtime_data_init(uint64_t start_us)
     critical_queue_ready = true;
 #endif
 
+    const rt_base_t level = rt_hw_interrupt_disable();
+    data_accepting = true;
+    rt_hw_interrupt_enable(level);
     return RT_EOK;
 
 init_failed:
@@ -175,6 +176,8 @@ init_failed:
 
 Status runtime_data_deinit(void)
 {
+    if (!runtime_data_quiesce())
+        return STATUS_NOT_READY;
 #ifdef FLIGHT_NOR_LOG_ENABLE
     if (critical_queue_ready)
     {
@@ -255,18 +258,46 @@ Status runtime_data_deinit(void)
     return runtime_data_has_resources() ? STATUS_NOT_READY : STATUS_OK;
 }
 
-#ifndef FLIGHT_RUNTIME_DATA_LIFECYCLE_TEST
+bool runtime_data_quiesce(void)
+{
+    const rt_base_t level = rt_hw_interrupt_disable();
+    data_accepting = false;
+    const bool drained = data_users == 0u;
+    rt_hw_interrupt_enable(level);
+    return drained;
+}
+
+static bool runtime_data_begin_access(void)
+{
+    const rt_base_t level = rt_hw_interrupt_disable();
+    const bool accepted = data_accepting;
+    if (accepted)
+        ++data_users;
+    rt_hw_interrupt_enable(level);
+    return accepted;
+}
+
+static void runtime_data_end_access(void)
+{
+    const rt_base_t level = rt_hw_interrupt_disable();
+    --data_users;
+    rt_hw_interrupt_enable(level);
+}
+
 int runtime_data_lock(rt_int32_t wait)
 {
-    return data_mutex_ready && rt_mutex_take(&runtime_data.mutex, wait) == RT_EOK;
+    if (!runtime_data_begin_access())
+        return 0;
+    if (rt_mutex_take(&runtime_data.mutex, wait) == RT_EOK)
+        return 1;
+    runtime_data_end_access();
+    return 0;
 }
 
 void runtime_data_unlock(void)
 {
-    if (data_mutex_ready)
-    {
-        (void)rt_mutex_release(&runtime_data.mutex);
-    }
+    (void)rt_mutex_release(&runtime_data.mutex);
+    runtime_data_end_access();
 }
 
 void runtime_data_set_event_epochs(const FmsStateSnapshot *snapshot)
@@ -300,8 +331,11 @@ void runtime_data_record_event(unsigned source, unsigned ns, unsigned reason,
                               unsigned severity, uint64_t now)
 {
     ClockInstant clock;
-    if (!event_queue_ready || clock_read(&clock))
+    if (!runtime_data_begin_access())
+        return;
+    if (clock_read(&clock))
     {
+        runtime_data_end_access();
         return;
     }
     RuntimeEvent event = {
@@ -333,6 +367,7 @@ void runtime_data_record_event(unsigned source, unsigned ns, unsigned reason,
         runtime_stats.critical_event_drops++;
 #endif
     rt_hw_interrupt_enable(level);
+    runtime_data_end_access();
 }
 
 #ifdef FLIGHT_NOR_LOG_ENABLE
@@ -365,11 +400,11 @@ Status runtime_take_event(RuntimeEvent *out)
     {
         return STATUS_INVALID_ARGUMENT;
     }
-    if (!runtime_running())
+    if (!runtime_running() || !runtime_data_begin_access())
         return STATUS_NOT_READY;
-    return event_queue_ready &&
-           rt_mq_recv(&event_queue, out, sizeof(*out), 0) == (rt_ssize_t)sizeof(*out)
-        ? STATUS_OK : STATUS_NOT_READY;
+    const rt_ssize_t received = rt_mq_recv(&event_queue, out, sizeof(*out), 0);
+    runtime_data_end_access();
+    return received == (rt_ssize_t)sizeof(*out) ? STATUS_OK : STATUS_NOT_READY;
 }
 
 void runtime_data_mark_heartbeat(RuntimeOwner owner, uint64_t now)
@@ -384,15 +419,17 @@ void runtime_data_mark_heartbeat(RuntimeOwner owner, uint64_t now)
     rt_hw_interrupt_enable(level);
 }
 
+static bool header_is_current(const ContractHeader *header, uint64_t now, const ClockInstant *clock)
+{
+    return clock->boot_id == header->boot_id && clock->time_epoch == header->time_epoch &&
+           header_valid(header, now);
+}
+
 int runtime_data_header_is_current(const ContractHeader *header, uint64_t now)
 {
     ClockInstant clock;
-    if (!header)
-    {
-        return 0;
-    }
-    return !clock_read(&clock) && header_valid(header, now) &&
-           clock.boot_id == header->boot_id && clock.time_epoch == header->time_epoch;
+    return header && header->valid_until_us > now && clock_read(&clock) == STATUS_OK &&
+           header_is_current(header, now, &clock);
 }
 
 static Status lock_input(const ContractHeader *header)
@@ -436,10 +473,10 @@ Status runtime_submit_fms_safety_observation(const ProductFmsInputExtension *obs
     const Status status = lock_input(header);
     if (status != STATUS_OK)
         return status;
-    const uint64_t now = runtime_now_us();
+    ClockInstant clock;
     ProductFmsInputExtension *slot = energy ? &runtime_data.fms_energy : &runtime_data.fms_contact;
     const ContractHeader *previous = &slot->header;
-    if (!runtime_data_header_is_current(header, now) ||
+    if (clock_read(&clock) != STATUS_OK || !header_is_current(header, clock.monotonic_us, &clock) ||
         (previous->boot_id == header->boot_id && previous->time_epoch == header->time_epoch &&
          previous->timestamp_sample_us >= header->timestamp_sample_us)) {
         runtime_data_unlock();
@@ -454,8 +491,12 @@ bool runtime_data_fms_safety_observation(ProductFmsInputExtension *out, uint64_t
 {
     const ProductFmsInputExtension *energy = &runtime_data.fms_energy;
     const ProductFmsInputExtension *contact = &runtime_data.fms_contact;
-    const bool have_energy = runtime_data_header_is_current(&energy->header, now);
-    const bool have_contact = runtime_data_header_is_current(&contact->header, now);
+    ClockInstant clock;
+    if ((energy->header.valid_until_us <= now && contact->header.valid_until_us <= now) ||
+        clock_read(&clock) != STATUS_OK)
+        return false;
+    const bool have_energy = header_is_current(&energy->header, now, &clock);
+    const bool have_contact = header_is_current(&contact->header, now, &clock);
     if (!have_energy && !have_contact)
         return false;
     memset(out, 0, sizeof(*out));
@@ -545,7 +586,8 @@ Status runtime_data_release_mission(void)
     return STATUS_OK;
 }
 
-#if defined(FLIGHT_M5_HOST_PLANNER) || defined(FLIGHT_GCS_SIGNING_ENABLED) || defined(FLIGHT_HOST_SIL)
+#if defined(FLIGHT_M5_HOST_PLANNER) || defined(FLIGHT_GCS_SIGNING_ENABLED) || \
+    defined(FLIGHT_HOST_SIL) || (defined(FLIGHT_HOST_TEST) && defined(FLIGHT_M5_SOFTWARE_TEST))
 Status runtime_submit_mission(const MissionUploadCandidate *candidate,
                               const OperationRequest *commit)
 {
@@ -643,11 +685,25 @@ Status runtime_submit_measurement(const SensorMeasurement *measurement)
         runtime_data_unlock();
         return STATUS_BUFFER_FULL;
     }
+    if (measurement->measurement_kind == PRODUCT_MEASUREMENT_MAG &&
+        measurement->header.source_id == SOURCE_MAG &&
+        measurement->header.message_type == MSG_MAG_SAMPLE &&
+        measurement->header.frame_id == FRAME_BODY_FRD) {
+        const MagSample *mag = &measurement->payload.mag;
+        const ContractHeader *latest = &runtime_data.latest_mag.header;
+        if (mag->header.boot_id != latest->boot_id ||
+            mag->header.time_epoch != latest->time_epoch ||
+            mag->header.timestamp_sample_us >= latest->timestamp_sample_us) {
+            runtime_data.latest_mag = *mag;
+        }
+    }
 #if defined(FLIGHT_M3_COST_PROBE)
     ++runtime_submit_probe[0];
 #endif
-    runtime_data_unlock();
+    /* Keep the IPC lease through the wake, with the data mutex already released. */
+    (void)rt_mutex_release(&runtime_data.mutex);
     (void)rt_sem_release(&runtime_data.imu_event);
+    runtime_data_end_access();
     return STATUS_OK;
 }
 
@@ -661,5 +717,3 @@ bool runtime_data_take_measurement(SensorMeasurement *out, uint64_t *admitted_at
     *admitted_at_us = entry.admitted_at_us;
     return true;
 }
-
-#endif /* !FLIGHT_RUNTIME_DATA_LIFECYCLE_TEST */

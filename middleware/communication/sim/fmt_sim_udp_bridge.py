@@ -2,9 +2,8 @@
 """Transparent serial <-> UDP bridge for simulation traffic.
 
 The Flight UART HIL task expects a peer that sends standard HIL_SENSOR and
-HIL_GPS. The installed FMT-SIM sends FMT_EXTERNAL_STATE in HIL mode, which
-uses the Host SIL connector. With --sim-root this bridge reads the SIH
-endpoint for an upstream that emits HIL_STATE poses.
+HIL_GPS. With --sim-root this bridge reads the FMT-SIM SIH endpoint
+for an upstream that emits HIL_STATE poses.
 
 Quick start
 

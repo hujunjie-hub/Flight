@@ -2,27 +2,27 @@
 #include "runtime_internal.h"
 #include "board_identity.h"
 #include "event_journal/event_journal.h"
-#include "mavlink/mavlink_frame.h"
+#include "base_types/byte_order.h"
 #include <string.h>
 
 static bool store_event(EventJournal *journal, const RuntimeEvent *event, bool boot)
 {
     uint8_t body[JOURNAL_DATA_BYTES] = {0};
     memcpy(body, "FEVT", 4);
-    wire_u16(body + 4, 1u);
+    store_le16(body + 4, 1u);
     body[6] = boot ? 1u : 2u;
     body[7] = event->severity;
-    wire_u64(body + 8, event->boot_id);
-    wire_u64(body + 16, event->time_us);
-    wire_u32(body + 24, event->time_epoch);
-    wire_u32(body + 28, event->event_id);
-    wire_u16(body + 32, event->source_id);
-    wire_u16(body + 34, event->reason_namespace);
-    wire_u32(body + 36, event->reason_code);
-    wire_u32(body + 40, event->authority_epoch);
-    wire_u32(body + 44, event->directive_epoch);
-    wire_u32(body + 48, event->permit_epoch);
-    wire_u32(body + 52, boot ? board_reset_flags() : 0u);
+    store_le64(body + 8, event->boot_id);
+    store_le64(body + 16, event->time_us);
+    store_le32(body + 24, event->time_epoch);
+    store_le32(body + 28, event->event_id);
+    store_le16(body + 32, event->source_id);
+    store_le16(body + 34, event->reason_namespace);
+    store_le32(body + 36, event->reason_code);
+    store_le32(body + 40, event->authority_epoch);
+    store_le32(body + 44, event->directive_epoch);
+    store_le32(body + 48, event->permit_epoch);
+    store_le32(body + 52, boot ? board_reset_flags() : 0u);
     return event_journal_append(journal, body);
 }
 
@@ -38,6 +38,8 @@ static void task_flash_entry(void *parameter)
         .time_epoch = clock.time_epoch, .source_id = SOURCE_PLATFORM, .severity = 1u
     };
     bool pending_boot = true;
+    bool pending_event = false;
+    RuntimeEvent event;
     while (runtime_running())
     {
 #ifdef FLIGHT_GCS_SIGNING_ENABLED
@@ -52,16 +54,16 @@ static void task_flash_entry(void *parameter)
         runtime_tuning_storage_step();
 #endif
         bool ready = event_journal_open(&journal);
-        if (ready && pending_boot)
+        if (ready && pending_boot && runtime_nor_writes_allowed())
         {
-            ready = store_event(&journal, &boot_event, true);
-            pending_boot = false;
-            if (!ready)
-            {
-                rt_base_t level = rt_hw_interrupt_disable();
-                runtime_stats.critical_event_drops++;
-                rt_hw_interrupt_enable(level);
-            }
+            RuntimeEvent shutdown;
+            if (runtime_read_shutdown_fault(&shutdown))
+                ready = store_event(&journal, &shutdown, false) && runtime_clear_shutdown_fault();
+            if (ready && runtime_nor_writes_allowed())
+                ready = store_event(&journal, &boot_event, true);
+            else
+                ready = false;
+            pending_boot = !ready;
         }
         runtime_stats.nor_recording = ready;
         while (ready && runtime_nor_writes_allowed())
@@ -73,15 +75,13 @@ static void task_flash_entry(void *parameter)
             runtime_calibration_storage_step();
             runtime_tuning_storage_step();
 #endif
-            RuntimeEvent event;
-            if (runtime_data_take_critical_event(&event) && !store_event(&journal, &event, false))
-            {
-                rt_base_t level = rt_hw_interrupt_disable();
-                runtime_stats.critical_event_drops++;
-                rt_hw_interrupt_enable(level);
-                ready = false;
+            if (!pending_event)
+                pending_event = runtime_data_take_critical_event(&event);
+            if (pending_event) {
+                ready = store_event(&journal, &event, false);
+                pending_event = !ready;
             }
-            else
+            if (ready)
                 rt_thread_mdelay(TASK_FLASH_PERIOD_MS);
         }
         runtime_stats.nor_recording = false;

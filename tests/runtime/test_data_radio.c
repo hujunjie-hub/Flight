@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "data_radio.h"
+#include "board_device.h"
 #include <rtdevice.h>
 
 static struct rt_device device;
@@ -19,6 +20,7 @@ static unsigned fail_register;
 static unsigned fail_unregister;
 static unsigned fail_get_config;
 static unsigned fail_set_config;
+static unsigned fail_abort, abort_calls;
 
 static void reset_mocks(void)
 {
@@ -37,6 +39,7 @@ static void reset_mocks(void)
     fail_unregister = 0u;
     fail_get_config = 0u;
     fail_set_config = 0u;
+    fail_abort = abort_calls = 0u;
 }
 
 rt_device_t rt_device_find(const char *name)
@@ -49,6 +52,15 @@ rt_device_t rt_device_find(const char *name)
 rt_err_t rt_device_control(rt_device_t target, int command, void *argument)
 {
     assert(target == &device);
+    if (command == FLIGHT_UART_CTRL_ABORT_TX) {
+        assert(!argument && target->ref_count && registered_callback);
+        ++abort_calls;
+        if (fail_abort) {
+            --fail_abort;
+            return RT_ERROR;
+        }
+        return RT_EOK;
+    }
     if (command == RT_SERIAL_CTRL_GET_CONFIG)
     {
         if (fail_get_config)
@@ -82,6 +94,7 @@ rt_err_t rt_device_open(rt_device_t target, int flags)
         --fail_open;
         return -1;
     }
+    ++target->ref_count;
     return RT_EOK;
 }
 
@@ -89,6 +102,9 @@ rt_err_t rt_device_close(rt_device_t target)
 {
     assert(target == &device);
     ++close_calls;
+    if (!target->ref_count)
+        return RT_ERROR;
+    --target->ref_count;
     if (fail_close)
     {
         --fail_close;
@@ -167,31 +183,33 @@ static void test_unregister_failure_retains_callback_and_handle(void)
     assert(registered_callback == RT_NULL);
 }
 
-static void test_close_failure_retains_handle_without_reunregister(void)
+static void test_close_error_consumes_reference_without_retry(void)
 {
     reset_mocks();
     assert(data_radio_open());
     fail_close = 1u;
     assert(!data_radio_close());
     assert(unregister_calls == 1u && close_calls == 1u);
-    assert(registered_callback == RT_NULL);
+    assert(registered_callback == RT_NULL && device.ref_count == 0u);
 
     assert(data_radio_close());
-    assert(unregister_calls == 1u && close_calls == 2u);
+    assert(unregister_calls == 1u && close_calls == 1u);
+    assert(data_radio_open() && open_calls == 2u && device.ref_count == 1u);
+    assert(data_radio_close());
 }
 
-static void test_failed_callback_setup_retains_partial_open(void)
+static void test_failed_callback_and_close_can_reopen(void)
 {
     reset_mocks();
     fail_register = 1u;
     fail_close = 1u;
     assert(!data_radio_open());
     assert(open_calls == 1u && register_calls == 1u && close_calls == 1u);
-    assert(registered_callback == RT_NULL);
+    assert(registered_callback == RT_NULL && device.ref_count == 0u);
 
-    /* The retry must reuse the retained handle, not open the UART again. */
+    /* The failed final close consumed the reference. Acquire a new one. */
     assert(data_radio_open());
-    assert(open_calls == 1u && register_calls == 2u);
+    assert(open_calls == 2u && register_calls == 2u && device.ref_count == 1u);
     assert(data_radio_close());
 }
 
@@ -242,15 +260,32 @@ static void test_open_failures_do_not_claim_device(void)
     assert(open_calls == 1u && close_calls == 0u);
 }
 
+static void test_stop_aborts_tx_and_retries_without_releasing_dma_early(void)
+{
+    const uint8_t frame[] = {1u, 2u};
+    reset_mocks();
+    assert(data_radio_open());
+    assert(data_radio_write(frame, sizeof(frame)) == sizeof(frame));
+    fail_abort = 1u;
+    assert(!data_radio_stop());
+    assert(abort_calls == 1u && unregister_calls == 0u && close_calls == 0u);
+    assert(data_radio_stop());
+    assert(abort_calls == 2u && unregister_calls == 1u && close_calls == 1u);
+    assert(data_radio_open());
+    assert(data_radio_stop());
+    assert(open_calls == 2u && abort_calls == 2u && close_calls == 2u);
+}
+
 int main(void)
 {
     test_normal_open_close_is_idempotent();
     test_unregister_failure_retains_callback_and_handle();
-    test_close_failure_retains_handle_without_reunregister();
-    test_failed_callback_setup_retains_partial_open();
+    test_close_error_consumes_reference_without_retry();
+    test_failed_callback_and_close_can_reopen();
     test_failed_callback_setup_and_successful_close_can_reopen();
     test_inflight_tx_blocks_close_until_callback();
     test_open_failures_do_not_claim_device();
+    test_stop_aborts_tx_and_retries_without_releasing_dma_early();
     puts("data radio ownership tests: PASS");
     return 0;
 }

@@ -9,15 +9,17 @@ M4 authorization, M6 thrust-demand semantics, or M7 output-protection rules.
 |---:|---|---|---|
 | 1 | M7 fast inhibit + guard revoke | Record a failed inhibit; revoke the guard and stop task owners, then retry the physical inhibit after all output tasks have exited | No peripheral/IPC release until post-join inhibit is confirmed |
 | 2 | Task Manager TCBs and cleanup semaphore | Keep per-thread initialized/started/detach/cleanup state; retry only unconfirmed detach/join work | No |
+| 2a | In-flight RuntimeData access | Keep resource ownership until IPC holders and waiters have drained | Wait for the drain to complete |
 | 3 | M7 guard module Stop | Keep its initialized bit until Stop succeeds after task join | No |
 | 4 | Post-join DShot inhibit | Retain the DShot handle and all downstream owners if inhibit is not confirmed | No |
 | 5 | HIL UART | Keep the serial handle when device Close fails; HIL link returns failure without clearing RX state | No |
-| 6 | Telemetry radio reclaim | Keep the release transaction and TX queue ownership when close or queue detach fails | No |
-| 7 | IMU acquisition | Detach injection queue, unregister RX callback, then close the device; stop at the first failure and retain the remaining owner state | No |
+| 6 | Telemetry session stop | Keep the release transaction and TX queue ownership when abort, close or queue detach fails | No |
+| 7 | IMU acquisition | Detach the injection queue, confirm capture and DMA stop, unregister the RX callback, and close the consumed device reference | Retry any unfinished step |
 | 8 | Guidance, FMS, controller, estimator | Clear each module bit only after its own Stop succeeds; stop the sequence at the first failure | No |
 | 9 | Final DShot inhibit | Do not call device Close if final inhibit is unconfirmed | No |
-| 10 | DShot device Close | Keep the adapter handle after Close failure so inhibit/Close can be retried | No |
+| 10 | DShot device Close | Report the error and clear the reference consumed by RT-Thread after a confirmed inhibit | The next service pass can continue IPC teardown |
 | 11 | RuntimeData IPCs | Detach in owner order and stop immediately at the first failed detach; clear only the matching Ready bit after success | No later IPC detach |
+| 12 | SD logger mount | Keep the mount owned by the shutdown coordinator after task exit | Retry only unmount once the core release is complete |
 
 RuntimeData IPC order is nor_event (when enabled), log_event (when enabled),
 fltmeas, fltreq, fltevent, mpc_event, plan_event, imu_event, then the runtime_data mutex.
@@ -36,7 +38,7 @@ Run sh tests/runtime/run_task_manager_tests.sh to execute:
 - Every RuntimeData IPC detach failure position, suffix retention, retry,
   repeated Deinit, and partial-initialization rollback.
 - Runtime shutdown ordering gates for task join, M7 Stop, DShot inhibit, HIL
-  Close, telemetry reclaim, IMU stop, each Guidance/FMS/Controller/Estimator
+  Close, telemetry stop, IMU stop, each Guidance/FMS/Controller/Estimator
   Stop gate, DShot Close, and RuntimeData Deinit.
 - Chained HIL, telemetry, IMU, Guidance, DShot, and RuntimeData failures across
   successive Shutdown service retries, plus reentrant Shutdown and Runtime

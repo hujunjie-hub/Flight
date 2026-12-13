@@ -231,17 +231,8 @@ static uint8_t fms_nav_attitude_invalid(const FmsInputs *in)
  * immediately and the window never applies once the control link is up. */
 static uint8_t fms_first_reference_pending(const FmsEngine *e, const FmsInputs *in)
 {
-  uint64_t window_us;
-
-  if (e->flight.arm_state != ARM_STATE_ARMED ||
-      e->flight.control_link_established != 0u) {
-    return 0u;
-  }
-  window_us = e->config.payload.first_reference_timeout_us;
-  if (window_us == 0u || window_us > 200000u) {
-    window_us = FMS_ARM_REFERENCE_WINDOW_US;
-  }
-  return (uint8_t)(in->now_us - e->flight.arming_start_us <= window_us);
+  return e->flight.arm_state == ARM_STATE_ARMED && e->flight.control_link_established == 0u &&
+      fms_first_reference_within_window(e, in->now_us);
 }
 
 #ifdef FLIGHT_M5_HOST_PLANNER
@@ -343,9 +334,12 @@ void fms_failsafe_update(FmsEngine *e, const FmsInputs *in)
     const uint8_t attitude_lost = e->land.state != LANDED_STATE_LANDED && fms_nav_attitude_invalid(in);
     const uint8_t actuator_failed = !in->act_ok || in->act_status->fault_mask ||
         (in->act_cap->available_mask & 0x0Fu) != 0x0Fu;
+    /* Missing DOFs before a ground reference are expected until timeout disarms. */
+    const uint8_t ground_first_reference = e->land.state == LANDED_STATE_LANDED &&
+        !e->flight.control_link_established;
     const uint8_t control_failed = in->control_ok ?
         (in->control->health_state >= MODULE_HEALTH_FAILED || (!first_reference_pending &&
-        (in->control->controllable_dof_mask & 0x0Fu) != 0x0Fu)) :
+        !ground_first_reference && (in->control->controllable_dof_mask & 0x0Fu) != 0x0Fu)) :
         (!first_reference_pending && !rejected_active_reference &&
          in->now_us >= e->permit.reference_rebind_until_us &&
          (e->flight.control_link_established || e->land.state != LANDED_STATE_LANDED));
@@ -364,6 +358,8 @@ void fms_failsafe_update(FmsEngine *e, const FmsInputs *in)
     if (guidance_rejected) evidence |= FMS_EVIDENCE_GUIDANCE;
     if (obstacle_rejected || obstacle_recovery_active) evidence |= FMS_EVIDENCE_OBSTACLE;
     if (critical_summary) evidence |= FMS_EVIDENCE_FAULT_SUMMARY;
+    if (!e->flight.control_link_established && !first_reference_pending)
+      evidence |= FMS_EVIDENCE_FIRST_REFERENCE_TIMEOUT;
 
     if (critical_summary || attitude_lost || actuator_failed || control_failed) {
       level = FAILSAFE_TERMINAL;

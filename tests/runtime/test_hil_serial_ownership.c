@@ -71,9 +71,10 @@ rt_err_t rt_device_close(rt_device_t dev)
 {
     assert(dev == &device);
     ++close_calls;
-    if (close_failures) { --close_failures; return RT_EIO; }
+    if (!dev->ref_count) return RT_ERROR;
+    --dev->ref_count;
     device_open = 0u;
-    dev->ref_count = 0u;
+    if (close_failures) { --close_failures; return RT_EIO; }
     return RT_EOK;
 }
 rt_err_t rt_device_set_rx_indicate(rt_device_t dev, rt_device_rx_indicate_t callback)
@@ -111,7 +112,9 @@ int main(void)
 
     close_failures = 1u;
     assert(!hil_serial_close());
-    assert(hil_serial_is_open() && device_open && close_calls == 1u);
+    assert(!hil_serial_is_open() && !device_open && close_calls == 1u);
+    assert(hil_serial_close() && close_calls == 1u);
+    assert(hil_serial_open() && open_calls == 2u && device.ref_count == 1u);
     assert(hil_serial_read(bytes, sizeof(bytes)) == sizeof(bytes));
     assert(hil_serial_write(bytes, sizeof(bytes)) == sizeof(bytes));
 #if defined(RT_USB_DEVICE_CDC)
@@ -124,7 +127,7 @@ int main(void)
     assert(hil_serial_close());
     assert(!hil_serial_is_open() && !device_open && close_calls == 2u);
     assert(hil_serial_close() && close_calls == 2u);
-    assert(hil_serial_open() && open_calls == 2u);
+    assert(hil_serial_open() && open_calls == 3u);
     assert(hil_serial_close() && !hil_serial_is_open());
     puts("HIL " EXPECTED_HIL_DEVICE " ownership tests: PASS");
     return 0;

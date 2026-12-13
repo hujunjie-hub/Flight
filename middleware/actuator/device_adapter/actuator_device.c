@@ -1,8 +1,22 @@
 #include "device_adapter/actuator_device.h"
 #include "dshot.h"
 #include "dshot_packet.h"
+#include "output_guard/actuator_guard.h"
 #include "ports/port_api.h"
 #include <rtdevice.h>
+#include <stdbool.h>
+
+static bool valid_output_commands(const uint16_t commands[4])
+{
+    for (unsigned channel = 0; channel < 4u; ++channel)
+    {
+        const uint16_t code = commands[channel];
+        if (code != ACTUATOR_DSHOT_STOP &&
+            (code < ACTUATOR_DSHOT_MIN_THROTTLE || code > ACTUATOR_DSHOT_MAX_THROTTLE))
+            return false;
+    }
+    return true;
+}
 
 #if defined(FLIGHT_BENCH_DSHOT_REAL_ADAPTER) && (!defined(FLIGHT_BENCH_CLOSED_LOOP) || !defined(SOC_STM32H723ZG) || defined(FLIGHT_SIM_LINK))
 #error DShot real-adapter bench requires the native H723 acceptance image
@@ -13,7 +27,6 @@
 #error DShot stop-waveform bench requires the native H723 dry-run image
 #endif
 #include "time_base/timer_capture.h"
-#include <stdbool.h>
 #endif
 
 #ifdef FLIGHT_BENCH_ACTUATOR_DRYRUN
@@ -21,7 +34,6 @@
  * M7 exercises its normal permit and receipt contract. The dry-run methods
  * below never forward a controller command to the physical device.
  */
-#define ACTUATOR_DRYRUN_MAX_THROTTLE 2047u
 
 /* Acceptance probe: proves the M7 guard reached the device commit path and how
  * many frames the dry-run adapter completed. [0] commits accepted, [1] apply
@@ -126,9 +138,14 @@ Status actuator_device_close(void)
     dryrun_apply_pending = 0u;
 #ifdef FLIGHT_BENCH_DSHOT_STOP_WAVEFORM
     if (waveform_device) {
-        if (actuator_device_inhibit_checked() != STATUS_OK || rt_device_close(waveform_device) != RT_EOK)
+        if (actuator_device_inhibit_checked() != STATUS_OK)
             return STATUS_NOT_READY;
+        rt_device_t device = waveform_device;
         waveform_device = NULL;
+        waveform_timebase = NULL;
+        const rt_err_t result = rt_device_close(device);
+        if (result != RT_EOK && result != -RT_ENOSYS)
+            return STATUS_NOT_READY;
     }
 #endif
     return STATUS_OK;
@@ -162,25 +179,22 @@ uint32_t actuator_device_faults(void)
 
 Status actuator_device_commit(const uint16_t commands[4], uint64_t *actual_apply_us)
 {
-    unsigned channel;
-
     if (commands == NULL || actual_apply_us == NULL || dryrun_apply_pending != 0u)
         return STATUS_NOT_READY;
-    for (channel = 0u; channel < 4u; ++channel)
-    {
-        /* The guard's thrust-to-code map only produces 48..2047; anything else
-         * is a programming error, never a silent zero-throttle frame. */
-        if (commands[channel] > ACTUATOR_DRYRUN_MAX_THROTTLE)
-        {
-            ++flight_bench_dryrun_probe[2];
-            return STATUS_OUT_OF_RANGE;
-        }
+    if (!valid_output_commands(commands)) {
+        ++flight_bench_dryrun_probe[2];
+        return STATUS_OUT_OF_RANGE;
     }
+    ClockInstant clock;
+    const Status status = clock_read_fast(&clock);
+    if (status != STATUS_OK)
+        return status;
     dryrun_apply_pending = 1u;
     ++flight_bench_dryrun_probe[0];
     flight_bench_dryrun_probe[3] = commands[0];
     /* Deterministic completion: the "frame" is already applied. */
-    return clock_now_us(actual_apply_us);
+    *actual_apply_us = clock.monotonic_us;
+    return STATUS_OK;
 }
 
 Status actuator_device_poll_apply(uint64_t *actual_apply_us)
@@ -216,7 +230,7 @@ Status actuator_device_start(void)
     if (actuator_device_inhibit_checked() != STATUS_OK ||
         actuator_device_faults() == UINT32_MAX)
     {
-        /* Keep ownership of the opened device so shutdown can retry STOP/CLOSE.
+        /* Keep ownership of the opened device so shutdown can retry STOP.
          * A missing stats snapshot must not be interpreted as zero driver faults. */
         return STATUS_NOT_READY;
     }
@@ -235,14 +249,13 @@ Status actuator_device_close(void)
     {
         return STATUS_NOT_READY;
     }
-    if (rt_device_close(dshot) != RT_EOK)
-    {
-        return STATUS_NOT_READY;
-    }
-
+    /* STOP has been confirmed. The final close consumes the reference even
+     * when the RT-Thread driver reports a close error. */
+    rt_device_t device = dshot;
     dshot = NULL;
     pending_apply = 0u;
-    return STATUS_OK;
+    const rt_err_t result = rt_device_close(device);
+    return result == RT_EOK || result == -RT_ENOSYS ? STATUS_OK : STATUS_NOT_READY;
 }
 
 Status actuator_device_inhibit_checked(void)
@@ -281,6 +294,8 @@ Status actuator_device_commit(const uint16_t commands[4], uint64_t *actual_apply
     struct dshot_stats before, submitted;
     if (!dshot || !commands || !actual_apply_us || pending_apply)
         return STATUS_NOT_READY;
+    if (!valid_output_commands(commands))
+        return STATUS_OUT_OF_RANGE;
 #ifdef FLIGHT_BENCH_DSHOT_REAL_ADAPTER
     if (!flight_bench_dshot_output_active())
         return STATUS_NOT_PERMITTED;
@@ -310,7 +325,8 @@ Status actuator_device_commit(const uint16_t commands[4], uint64_t *actual_apply
         if (commands[channel] > flight_bench_dshot_adapter[3])
             flight_bench_dshot_adapter[3] = commands[channel];
     }
-    (void)clock_now_us(&bench_submit_us);
+    ClockInstant clock;
+    bench_submit_us = clock_read_fast(&clock) == STATUS_OK ? clock.monotonic_us : 0u;
 #endif
     return STATUS_OK;
 }

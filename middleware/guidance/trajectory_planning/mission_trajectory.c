@@ -36,7 +36,7 @@ static uint8_t target(const GuidanceInput *in, GuidanceState *s, float p[3], flo
     const ProductDirectivePayload *d = &in->directive->payload;
     memcpy(p, s->ctx.target_ned, sizeof(s->ctx.target_ned)); *yaw = s->ctx.target_yaw_rad;
     uint8_t use_waypoint = in->directive->operation_code == PRODUCT_OP_MISSION;
-#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+#if defined(FLIGHT_HOST_TEST)
     if (in->directive->policy_id == 2u && (d->target_valid_mask & PRODUCT_DIRECTIVE_TARGET_POSITION))
         use_waypoint = 0u;
 #endif
@@ -468,7 +468,7 @@ Status guidance_build_trajectory(GuidanceState *s, const GuidanceInput *in, Guid
     const uint8_t has_landing_plane = guidance_has_landing_plane(in);
     uint8_t landing_approach = 0u;
     uint8_t reserve_route_jerk = 0u;
-#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+#if defined(FLIGHT_HOST_TEST)
     reserve_route_jerk = in->directive->policy_id == 2u && route_operation(in) && !has_landing_plane;
 #endif
     *reason = GUIDANCE_PLAN_REASON_NONE; *constraint = GUIDANCE_PLAN_CONSTRAINT_NONE; s->violation_offset_us = 0;
@@ -484,7 +484,7 @@ Status guidance_build_trajectory(GuidanceState *s, const GuidanceInput *in, Guid
         route_speed = in->authorized_mission->mission.waypoints[
             in->authorized_mission->current_item_index].speed_limit_mps;
     }
-#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+#if defined(FLIGHT_HOST_TEST)
     if (in->directive->policy_id == 2u && in->directive->operation_code == PRODUCT_OP_RETURN &&
         (in->directive->payload.target_valid_mask & PRODUCT_DIRECTIVE_TARGET_POSITION)) {
         if (!guidance_home_ok(in)) {

@@ -584,6 +584,8 @@ static rt_int32_t rthw_sd_detect(struct rt_mmcsd_host *host)
   */
 void rthw_sdio_irq_process(struct rt_mmcsd_host *host)
 {
+    if (host == RT_NULL)
+        return;
     struct rthw_sdio *sdio = host->private_data;
     rt_uint32_t intstatus = sdio->sdio_des.hw_sdio.Instance->STA;
 
@@ -637,20 +639,14 @@ struct rt_mmcsd_host *sdio_host_create(struct stm32_sdio_des *sdio_des)
 
     rt_memcpy(&sdio->sdio_des, sdio_des, sizeof(struct stm32_sdio_des));
     sdio->sdio_des.clk_get = (sdio_des->clk_get == RT_NULL ? stm32_sdio_clk_get : sdio_des->clk_get);
-#ifdef BSP_USING_SDIO1
-    if(sdio_des->hw_sdio.Instance == SDMMC1)
+    const char *name = sdio_des->hw_sdio.Instance == SDMMC1 ? "sdio1" : "sdio2";
+    if (rt_event_init(&sdio->event, name, RT_IPC_FLAG_FIFO) != RT_EOK)
+        goto free_host;
+    if (rt_mutex_init(&sdio->mutex, name, RT_IPC_FLAG_PRIO) != RT_EOK)
     {
-        rt_event_init(&sdio->event, "sdio1", RT_IPC_FLAG_FIFO);
-        rt_mutex_init(&sdio->mutex, "sdio1", RT_IPC_FLAG_PRIO);
+        (void)rt_event_detach(&sdio->event);
+        goto free_host;
     }
-#endif /* BSP_USING_SDIO1 */
-#ifdef BSP_USING_SDIO2
-    if(sdio_des->hw_sdio.Instance == SDMMC2)
-    {
-        rt_event_init(&sdio->event, "sdio2", RT_IPC_FLAG_FIFO);
-        rt_mutex_init(&sdio->mutex, "sdio2", RT_IPC_FLAG_PRIO);
-    }
-#endif /* BSP_USING_SDIO2 */
 
     /* set host default attributes */
     host->ops = &ops;
@@ -672,12 +668,12 @@ struct rt_mmcsd_host *sdio_host_create(struct stm32_sdio_des *sdio_des)
     sdio->host = host;
     host->private_data = sdio;
 
-    rthw_sdio_irq_update(host, RT_TRUE);
-
-    /* ready to change */
-    mmcsd_change(host);
-
     return host;
+
+free_host:
+    mmcsd_free_host(host);
+    rt_free(sdio);
+    return RT_NULL;
 }
 
 /**
@@ -714,21 +710,38 @@ void SDMMC2_IRQHandler(void)
     rt_interrupt_leave();
 }
 
+static int sdio_register_host(struct rt_mmcsd_host **published, SDMMC_TypeDef *instance,
+                              IRQn_Type irq, uint32_t priority)
+{
+    if (*published)
+        return RT_EOK;
+    struct stm32_sdio_des descriptor = {0};
+    descriptor.hw_sdio.Instance = instance;
+    descriptor.clk_get = stm32_sdio_clock_get;
+
+    HAL_NVIC_DisableIRQ(irq);
+    HAL_SD_MspInit(&descriptor.hw_sdio);
+    struct rt_mmcsd_host *host = sdio_host_create(&descriptor);
+    if (!host)
+    {
+        HAL_SD_MspDeInit(&descriptor.hw_sdio);
+        HAL_NVIC_ClearPendingIRQ(irq);
+        return -RT_ERROR;
+    }
+
+    *published = host;
+    rthw_sdio_irq_update(host, RT_TRUE);
+    HAL_NVIC_SetPriority(irq, priority, 0);
+    HAL_NVIC_ClearPendingIRQ(irq);
+    HAL_NVIC_EnableIRQ(irq);
+    mmcsd_change(host);
+    return RT_EOK;
+}
+
 int rt_hw_sdio_init(void)
 {
 #ifdef BSP_USING_SDIO1
-    struct stm32_sdio_des sdio_des1 = {0};
-    sdio_des1.hw_sdio.Instance = SDMMC1;
-
-    HAL_SD_MspInit(&sdio_des1.hw_sdio);
-    HAL_NVIC_SetPriority(SDMMC1_IRQn, 12, 0);
-    HAL_NVIC_EnableIRQ(SDMMC1_IRQn);
-
-    sdio_des1.clk_get  = stm32_sdio_clock_get;
-
-    host1 = sdio_host_create(&sdio_des1);
-
-    if (host1 == RT_NULL)
+    if (sdio_register_host(&host1, SDMMC1, SDMMC1_IRQn, 12u) != RT_EOK)
     {
         LOG_E("host1 create fail");
         return -RT_ERROR;
@@ -736,18 +749,7 @@ int rt_hw_sdio_init(void)
 #endif /* BSP_USING_SDIO1 */
 
 #ifdef BSP_USING_SDIO2
-    struct stm32_sdio_des sdio_des2 = {0};
-    sdio_des2.hw_sdio.Instance = SDMMC2;
-
-    HAL_SD_MspInit(&sdio_des2.hw_sdio);
-    HAL_NVIC_SetPriority(SDMMC2_IRQn, 2, 0);
-    HAL_NVIC_EnableIRQ(SDMMC2_IRQn);
-
-    sdio_des2.clk_get  = stm32_sdio_clock_get;
-
-    host2 = sdio_host_create(&sdio_des2);
-
-    if (host2 == RT_NULL)
+    if (sdio_register_host(&host2, SDMMC2, SDMMC2_IRQn, 2u) != RT_EOK)
     {
         LOG_E("host2 create fail");
         return -RT_ERROR;
@@ -760,10 +762,12 @@ INIT_DEVICE_EXPORT(rt_hw_sdio_init);
 void stm32_mmcsd_change(void)
 {
 #ifdef BSP_USING_SDIO1
-    mmcsd_change(host1);
-#endif /* BSP_USING_SDIO2 */
+    if (host1)
+        mmcsd_change(host1);
+#endif /* BSP_USING_SDIO1 */
 #ifdef BSP_USING_SDIO2
-    mmcsd_change(host2);
+    if (host2)
+        mmcsd_change(host2);
 #endif /* BSP_USING_SDIO2 */
 }
 

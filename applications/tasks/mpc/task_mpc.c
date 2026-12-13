@@ -4,11 +4,10 @@
 #include "task_config.h"
 #include "runtime_internal.h"
 #include "control_interface.h"
-#include "outer_loop/quad_x4/mpc_solver/nmpc.h"
 
 static volatile uint64_t replay_resume_us;
 /* Includes the input checks and publication around the 2 ms solver budget. */
-#define MPC_REPLAY_RESERVATION_US (NMPC_DEADLINE_US + 500u)
+#define MPC_REPLAY_RESERVATION_US (CONTROL_OUTER_DEADLINE_US + 500u)
 
 void runtime_set_mpc_replay_window(uint64_t end_us)
 {

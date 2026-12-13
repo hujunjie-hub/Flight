@@ -94,7 +94,7 @@ void WWDG_IRQHandler(void)
     runtime_request_stop();
     g_isr_running_after = runtime_running();
     g_isr_stop_status = runtime_stop();
-    g_isr_shutdown_status = runtime_shutdown();
+    g_isr_shutdown_status = runtime_rollback_start();
     g_isr_task_stop_status = task_manager_stop();
     g_isr_service_status = runtime_service();
     g_isr_test_done = 1u;
@@ -133,7 +133,7 @@ static int run_isr_boundary_test(void)
         g_isr_stop_status != STATUS_NOT_PERMITTED ||
         g_isr_shutdown_status != STATUS_NOT_PERMITTED ||
         g_isr_task_stop_status != STATUS_NOT_PERMITTED ||
-        g_isr_service_status != STATUS_OK)
+        g_isr_service_status != STATUS_NOT_PERMITTED)
     {
         rt_kprintf("[flight-test] ISR boundary FAIL: done=%u running=%d->%d stop=%d shutdown=%d task_stop=%d service=%d\n",
                    (unsigned)g_isr_test_done,

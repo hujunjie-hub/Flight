@@ -26,7 +26,8 @@ ADIS16505、UM982、BMP585 和 BMM350 经 M2 进入 KF-GINS 导航。FMS 管理�
 
 在 Linux 或 WSL 的干净提交中准备 GNU Arm、MinGW-w64 C++、SCons 和 pymavlink 2.4.49。
 软件候选打包会从 Git 导出源码，锁定依赖，从两个独立目录构建并比对烧录镜像，
-通过 Host、ABI 和线协议生成检查后生成固件、源码、校验值、测试日志和组件清单。
+通过 Host、ABI 和生成配置一致性检查后生成固件、源码、校验值、测试日志和组件清单。
+发布清单记录实际使用的 `rtconfig.h`、机型与整定参考配置的摘要，并将每项软件验收绑定到对应日志的 SHA-256。
 
 ```sh
 uv run --no-project --with scons==4.11.1 --with pymavlink==2.4.49 \
@@ -38,10 +39,24 @@ uv run --no-project --with scons==4.11.1 --with pymavlink==2.4.49 \
 构建前仍会按提交中的包锁检查。候选包记录 `BENCH_INHIBIT` 并附分发通知和链接器输入。
 用 `--profile gcs-signing` 构建包含出厂签名接口的候选镜像。`--toolchain-notices` 可指定带工具链版权材料的目录。[出厂签名配置](doc/release/GCS_PROVISIONING.md)
 
+发布前会复验候选包中的所有文件、源码版本、实际构建配置和验收日志。交付后可用同一入口复验。
+通过可信渠道取得整包 SHA-256 时，可附 `--sha256` 对照整包摘要。
+
+```sh
+python tools/build_software_candidate.py --verify work/flight-software-candidate.zip
+```
+
+启用 NOR 日志的固件在执行紧急停机后，会在 H723 的 RTC 备份寄存器保留首条未归档的监督故障。
+下一次运行允许写 NOR 时，Flash 任务会先验证并归档该记录，再记录本次启动。记录包含原始启动 ID 和故障原因。
+时钟不可用时，时间和时间纪元均记为零。跨实板看门狗复位的留存，以及断电时备份域的持续供电，仍需板级验收。
+
+原生硬件放行配置启用 `FLIGHT_REQUIRE_BATTERY_POLICY` 后，构建必须包含 I²C2 上的 INA228，并提供经批准的解锁、低电和临界电压阈值。阈值按整包毫伏填写，要求临界电压 < 低电电压 < 解锁电压。普通软件候选使用 `BENCH_INHIBIT`，可在阈值待确认时验证电压和电流采集。
+
 ## M5 避障软件联调
 
 `bash tests/control/run_host_tests.sh` 使用模拟导航和障碍观测，经过 Runtime 邮箱、Mission 任务、
 M4 的任务授权和参考许可、M5 规划、M6 NMPC 和 M7 的软件执行回执，并验证观测过期后停用旧参考。
+同一入口还用原生制导和仓库内的 X4 仿真对象，回归直接降落、返航、双航点后返航及低电叠加 RC 失联，直到 M7 确认零输出。仿真包含电机响应与 ESC 保持模型，适用于软件验收。
 H723 上的避障由 `FLIGHT_M5_ADVANCED_PLANNER` 控制。
 `FLIGHT_M5_ONBOARD_OBSERVATIONS` 是可选的 Kconfig 来源选择，依赖高级规划选项。
 启用高级规划后，普通自主航线、飞行中的定点辅助和返航航段自动检查障碍物。飞控优先跟踪通过检查的原轨迹，必要时尝试绕行。

@@ -13,7 +13,7 @@ semantics, or M7 output-protection rules.
 | 2 | Parameter catalog initialization | Abort; next generation may reinitialize the static catalog | No dynamic resource release |
 | 3 | Calibration bridge initialization | Abort; static callbacks/config references remain valid for the next generation | No dynamic resource release |
 | 4 | RuntimeData IPC initialization | Simulate partial acquisition and fail | RuntimeData Deinit; retain failed IPC suffix |
-| 5 | Telemetry radio release (SIM/HIL build) | Simulate UART/radio released before a later setup failure | HIL Close, then telemetry radio reclaim |
+| 5 | Telemetry radio release (SIM/HIL build) | Simulate UART/radio released before a later setup failure | HIL Close, then telemetry session stop |
 | 6 | DShot device Start | Simulate device OPEN followed by failed initial STOP/health check | Checked inhibit, then device Close |
 | 7 | IMU acquisition Start | Simulate device/queue ownership before callback setup failure | Queue detach, callback unregister, device Close |
 | 8 | M7 driver binding | Reject binding before the driver is installed | Idempotent Guard Stop |
@@ -37,12 +37,12 @@ that module's Stop and clear the bit only after Stop succeeds.
   cancellation boundary and performs rollback; Runtime Service must not tear
   down an INITIALIZING generation concurrently.
 - Fail M7 guard Stop both before and after task join; fail DShot inhibit
-  before/post join and DShot Close; fail HIL radio reclaim. Verify the
+  before/post join and DShot Close; fail HIL telemetry stop. Verify the
   corresponding output, peripheral, and IPC owners remain retained.
 - Fail IMU Stop, each algorithm Stop, or RuntimeData Deinit during startup
   rollback. The lifecycle remains STOPPING, Start remains rejected, and
   Runtime Service retries the same retained owner state.
-- Chain guard/inhibit, radio reclaim, IMU, algorithm, DShot Close, and
+- Chain guard/inhibit, telemetry stop, IMU, algorithm, DShot Close, and
   RuntimeData Deinit failures in one startup rollback. Verify retries advance
   in owner order without releasing a later owner early, then restart cleanly.
 - Verify successful initialization reaches RUNNING only after the explicit

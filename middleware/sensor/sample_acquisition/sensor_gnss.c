@@ -237,6 +237,32 @@ bool sensor_gnss_latest(uint64_t now, GnssSample *sample, double *altitude_msl_m
     return current;
 }
 
+Status sensor_gnss_stop(void)
+{
+    rt_device_t device = gnss;
+    gnss = RT_NULL;
+    memset(&gnss_parser, 0, sizeof(gnss_parser));
+    log_request_offset = 0u;
+    next_log_request = 0u;
+    gnss_pps_configuration_valid = false;
+    mapping_reference_time = 0u;
+    last_bestnav_arrival = last_rectime_arrival = 0u;
+    const rt_base_t level = rt_hw_interrupt_disable();
+    latest_fix.header.sequence = 0u;
+#ifdef FLIGHT_LOGGER_ENABLE
+    memset(&log_status, 0, sizeof(log_status));
+#endif
+#if defined(BSP_USING_FLIGHT_DRIVERS) && !defined(FLIGHT_SIM_LINK)
+    rtcm_offset = rtcm_length = 0u;
+    rtcm_copying = false;
+#endif
+    rt_hw_interrupt_enable(level);
+    if (!device)
+        return STATUS_OK;
+    const rt_err_t result = rt_device_close(device);
+    return result == RT_EOK || result == -RT_ENOSYS ? STATUS_OK : STATUS_NOT_READY;
+}
+
 static void process_gnss_log(const UnicoreAsciiMessage *m, uint64_t now, SensorMeasurementSink submit_measurement) {
   if(m->kind==UNICORE_ASCII_PPS_CONFIGURATION) {
     gnss_pps_configuration_valid=m->pps_configuration_valid;

@@ -153,11 +153,11 @@ static void receive_byte(uint8_t byte, TelemetryReceive receive)
   deliver(rx_frame, v2, receive, verified_session);
 }
 
-static Status close_radio(void)
+static Status close_radio(bool abort_tx)
 {
   /* The adapter may own the UART even after a partial open. Keep the queue
    * registration on failure so release or reclaim can retry the same close. */
-  if (!data_radio_close())
+  if (!(abort_tx ? data_radio_stop() : data_radio_close()))
   {
     return STATUS_NOT_READY;
   }
@@ -183,7 +183,20 @@ static Status close_radio(void)
 Status telemetry_link_release_radio(void)
 {
   radio_released = 1u;
-  return close_radio();
+  return close_radio(false);
+}
+
+void telemetry_link_start(bool use_radio)
+{
+  radio_released = !use_radio;
+}
+
+Status telemetry_link_stop(void)
+{
+  radio_released = 1u;
+  const Status radio_status = close_radio(true);
+  const bool rc_closed = elrs_close();
+  return rc_closed ? radio_status : STATUS_NOT_READY;
 }
 
 Status telemetry_link_reclaim_radio(void)
@@ -194,7 +207,7 @@ Status telemetry_link_reclaim_radio(void)
   }
 
   /* Complete a previous partial release before allocating a new TX queue. */
-  if (close_radio() != STATUS_OK)
+  if (close_radio(false) != STATUS_OK)
   {
     return STATUS_NOT_READY;
   }

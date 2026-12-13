@@ -7,7 +7,7 @@
 #include "telemetry_link/telemetry_link.h"
 
 #if defined(BSP_USING_FLIGHT_DRIVERS) && defined(BSP_USING_GPIO) && defined(RT_USING_PIN) && \
-    !defined(FLIGHT_HOST_TEST) && !defined(FLIGHT_HOST_SIL)
+    !defined(FLIGHT_HOST_TEST)
 #include <rtdevice.h>
 #include "fms_contract/fms_contract.h"
 #include "led/pg7_led.h"

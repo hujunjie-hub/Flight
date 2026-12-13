@@ -9,6 +9,7 @@
 #define MAG_CTRL_READ_COMPENSATED (RT_DEVICE_CTRL_BASE(Sensor) + 0x10)
 #define MAG_CTRL_GET_STATS        (RT_DEVICE_CTRL_BASE(Sensor) + 0x11)
 #define MAG_CTRL_READ_TIMED       (RT_DEVICE_CTRL_BASE(Sensor) + 0x12)
+#define MAG_CTRL_STOP_CAPTURE     (RT_DEVICE_CTRL_BASE(Sensor) + 0x13)
 
 /* Wait for a latched conversion edge, with a finite status-poll fallback. */
 void bmm350_wait_data_ready(rt_int32_t timeout);

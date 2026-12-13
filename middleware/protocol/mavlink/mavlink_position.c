@@ -3,6 +3,38 @@
 
 static const double radians_per_degree = 0.017453292519943295;
 
+static bool attitude_valid(const NavigationSnapshot *nav)
+{
+    const float *q = nav->core.q_nb_wxyz;
+    const float norm = q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3];
+    return (nav->core.valid_mask & NAV_VALID_ATTITUDE) &&
+        isfinite(norm) && fabsf(norm - 1.0f) <= 0.01f;
+}
+
+static float attitude_yaw(const float *q)
+{
+    return atan2f(2.0f*(q[0]*q[3] + q[1]*q[2]), 1.0f - 2.0f*(q[2]*q[2] + q[3]*q[3]));
+}
+
+bool mavlink_attitude(uint8_t *payload, const NavigationSnapshot *nav)
+{
+    if (!attitude_valid(nav))
+        return false;
+    const float *q = nav->core.q_nb_wxyz;
+    const float pitch_sine = 2.0f*(q[0]*q[2] - q[3]*q[1]);
+    wire_u32(payload, (uint32_t)(nav->header.timestamp_sample_us / 1000u));
+    wire_float(payload + 4, atan2f(2.0f*(q[0]*q[1] + q[2]*q[3]),
+                                  1.0f - 2.0f*(q[1]*q[1] + q[2]*q[2])));
+    wire_float(payload + 8, asinf(fmaxf(-1.0f, fminf(1.0f, pitch_sine))));
+    wire_float(payload + 12, attitude_yaw(q));
+    for (unsigned axis = 0u; axis < 3u; ++axis) {
+        const float rate = nav->core.body_rate_frd_radps[axis];
+        wire_float(payload + 16u + 4u*axis,
+                   (nav->core.valid_mask & NAV_VALID_BODY_RATE) && isfinite(rate) ? rate : NAN);
+    }
+    return true;
+}
+
 bool mavlink_local_scale(const NavigationOriginSnapshot *origin, double *north, double *east)
 {
     if (!isfinite(origin->latitude_deg) || fabs(origin->latitude_deg) >= 90.0 ||
@@ -50,14 +82,9 @@ static bool wire_coordinates(uint8_t *payload, const NavigationOriginSnapshot *o
 
 static uint16_t heading_cdeg(const NavigationSnapshot *nav)
 {
-    const uint32_t required = NAV_VALID_HEADING | NAV_VALID_ATTITUDE;
-    if ((nav->core.valid_mask & required) != required)
+    if (!(nav->core.valid_mask & NAV_VALID_HEADING) || !attitude_valid(nav))
         return UINT16_MAX;
-    const float *q = nav->core.q_nb_wxyz;
-    const float norm = q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3];
-    if (!isfinite(norm) || fabsf(norm - 1.0f) > 0.01f)
-        return UINT16_MAX;
-    const float yaw = atan2f(2.0f*(q[0]*q[3] + q[1]*q[2]), 1.0f - 2.0f*(q[2]*q[2] + q[3]*q[3]));
+    const float yaw = attitude_yaw(nav->core.q_nb_wxyz);
     const long cdeg = lroundf(yaw * (float)(100.0 / radians_per_degree));
     return (uint16_t)((cdeg + 36000L) % 36000L);
 }

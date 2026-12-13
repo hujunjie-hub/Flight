@@ -7,9 +7,9 @@
 #include "control_interface.h"
 #include "fms_contract/fms_contract.h"
 #include "parameter_store.h"
-#include <drivers/mtd_nor.h>
+#include "ports/nor_storage.h"
 
-static struct rt_mtd_nor_device *calibration_nor;
+static NorRegion calibration_regions[CAL_JOURNAL_SLOT_COUNT];
 static CalibrationJournal journal __attribute__((section(".flash_work")));
 static CalibrationPayload pending __attribute__((section(".flash_work")));
 static CalibrationPayload writing __attribute__((section(".flash_work")));
@@ -17,12 +17,13 @@ static bool scanned_at_start;
 static bool retry_wait;
 static rt_tick_t last_attempt;
 static uint32_t queued_version, saved_version, active_lease;
+enum { CALIBRATION_READ_ATTEMPTS = 3u, CALIBRATION_READ_RETRY_MS = 20u };
 /* Open result, restored generation, committed generation, write result. */
 static volatile uint32_t calibration_storage_probe[4];
 
 /* Each journal owns both erase units. Replay ends at 0x108000. */
-static const uint32_t calibration_sectors[] = {CAL_JOURNAL_SLOT_A, CAL_JOURNAL_SLOT_B};
-static const uint32_t tuning_sectors[] = {0x108000, 0x109000};
+static const NorRegionId calibration_sectors[] = {NOR_CALIBRATION_A, NOR_CALIBRATION_B};
+static const NorRegionId tuning_sectors[] = {NOR_TUNING_A, NOR_TUNING_B};
 /* Boot and task_flash use the same journal scratch, one store at a time. */
 static CalibrationPayload tuning_pending;
 static uint32_t tuning_hash, tuning_queued, tuning_saved, tuning_lease;
@@ -32,26 +33,26 @@ static CalibrationJournalResult tuning_load_result;
 
 static bool storage_read(void *context, unsigned slot, size_t offset, uint8_t *bytes, size_t size)
 {
-    const uint32_t *sectors = context;
+    (void)context;
     return slot < CAL_JOURNAL_SLOT_COUNT && offset <= CAL_JOURNAL_SECTOR_BYTES &&
            size <= CAL_JOURNAL_SECTOR_BYTES - offset &&
-           rt_mtd_nor_read(calibration_nor, sectors[slot] + offset, bytes, size) == (rt_ssize_t)size;
+           nor_region_read(&calibration_regions[slot], (uint32_t)offset, bytes, size);
 }
 
 static bool storage_program(void *context, unsigned slot, size_t offset,
                             const uint8_t *bytes, size_t size)
 {
-    const uint32_t *sectors = context;
+    (void)context;
     return slot < CAL_JOURNAL_SLOT_COUNT && offset <= CAL_JOURNAL_SECTOR_BYTES &&
            size <= CAL_JOURNAL_SECTOR_BYTES - offset &&
-           rt_mtd_nor_write(calibration_nor, sectors[slot] + offset, bytes, size) == (rt_ssize_t)size;
+           nor_region_program(&calibration_regions[slot], (uint32_t)offset, bytes, size);
 }
 
 static bool storage_erase(void *context, unsigned slot)
 {
-    const uint32_t *sectors = context;
+    (void)context;
     return slot < CAL_JOURNAL_SLOT_COUNT &&
-           rt_mtd_nor_erase_block(calibration_nor, sectors[slot], CAL_JOURNAL_SECTOR_BYTES) == RT_EOK;
+           nor_region_erase(&calibration_regions[slot], 0u);
 }
 
 static bool tuning_disarmed(void)
@@ -70,21 +71,15 @@ static bool storage_lease_valid(void *context, uint32_t epoch)
     return epoch == active_lease && runtime_bench_inhibit_active();
 }
 
-static CalibrationJournalResult open_journal(const uint32_t sectors[2])
+static CalibrationJournalResult open_journal(const NorRegionId sectors[CAL_JOURNAL_SLOT_COUNT])
 {
     static const CalibrationJournalOps ops = {
         storage_read, storage_erase, storage_program, storage_lease_valid,
     };
-    if (!calibration_nor) {
-        rt_device_t dev = rt_device_find("nor0");
-        if (!dev || dev->type != RT_Device_Class_MTD)
+    for (unsigned i = 0; i < CAL_JOURNAL_SLOT_COUNT; ++i) {
+        if (!nor_region_open(&calibration_regions[i], sectors[i]))
             return CAL_JOURNAL_IO_ERROR;
-        calibration_nor = RT_MTD_NOR_DEVICE(dev);
     }
-    if (calibration_nor->block_size != CAL_JOURNAL_SECTOR_BYTES ||
-        calibration_nor->block_start > sectors[0] / CAL_JOURNAL_SECTOR_BYTES ||
-        calibration_nor->block_end <= sectors[1] / CAL_JOURNAL_SECTOR_BYTES)
-        return CAL_JOURNAL_IO_ERROR;
     return calibration_journal_open(&journal, &ops, (void *)sectors, PRODUCT_PROFILE_ID);
 }
 
@@ -92,9 +87,20 @@ void runtime_calibration_storage_load(void)
 {
     if (scanned_at_start)
         return; /* The current powered session owns its live calibration. */
-    scanned_at_start = true;
-    const CalibrationJournalResult result = open_journal(calibration_sectors);
+    CalibrationJournalResult result = CAL_JOURNAL_IO_ERROR;
+    for (unsigned attempt = 0; attempt < CALIBRATION_READ_ATTEMPTS && !runtime_start_cancelled(); ++attempt) {
+        if (attempt)
+            rt_thread_mdelay(CALIBRATION_READ_RETRY_MS);
+        if (runtime_start_cancelled())
+            break;
+        result = open_journal(calibration_sectors);
+        if (result != CAL_JOURNAL_IO_ERROR)
+            break;
+    }
     calibration_storage_probe[0] = result;
+    if (result == CAL_JOURNAL_IO_ERROR)
+        return; /* A later Runtime start can recover a temporary NOR outage. */
+    scanned_at_start = true;
     if (result == CAL_JOURNAL_OK) {
         uint32_t uid[3];
         board_hardware_uid(uid);
@@ -117,6 +123,8 @@ void runtime_calibration_storage_queue(void)
         return;
 
     rt_enter_critical();
+    /* A locally accepted calibration supersedes older data still on NOR. */
+    scanned_at_start = true;
     pending = snapshot;
     if (++queued_version == 0u)
         ++queued_version;

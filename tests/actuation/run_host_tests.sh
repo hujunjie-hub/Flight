@@ -8,7 +8,7 @@ mkdir -p "$OUT"
 
 CFLAGS="-std=c11 -Wall -Wextra -Werror -DFLIGHT_HOST_TEST=1"
 CFLAGS="$CFLAGS -I$ROOT/middleware/actuator -I$ROOT/middleware/contracts"
-CFLAGS="$CFLAGS -include $ROOT/tests/actuation/stubs/clock_read.h"
+CFLAGS="$CFLAGS -I$ROOT/sensor_device/time_base"
 if [ -n "${EXTRA_CFLAGS:-}" ]; then
     CFLAGS="$CFLAGS $EXTRA_CFLAGS"
 fi
@@ -17,6 +17,7 @@ fi
 # shellcheck disable=SC2086
 $CC $CFLAGS \
     "$ROOT/middleware/actuator/output_guard/actuator_guard.c" \
+    "$ROOT/sensor_device/time_base/systime.c" \
     "$ROOT/tests/actuation/test_actuator_guard.c" \
     -lm -o "$OUT/test_actuator_guard"
 

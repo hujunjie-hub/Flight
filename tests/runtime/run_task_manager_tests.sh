@@ -5,6 +5,11 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 BUILD_DIR=$(mktemp -d)
 trap 'rm -rf "$BUILD_DIR"' EXIT INT TERM
 
+cc() {
+    # shellcheck disable=SC2086
+    command "${CC:-cc}" "$@" ${EXTRA_CFLAGS:-}
+}
+
 build_and_run() {
     name=$1
     shift
@@ -13,7 +18,6 @@ build_and_run() {
         -I"$ROOT/applications/tasks" \
         "$@" \
         "$ROOT/applications/tasks/task_manager.c" \
-        "$ROOT/applications/runtime/runtime_service.c" \
         "$ROOT/tests/runtime/test_task_manager.c" \
         -o "$BUILD_DIR/$name"
     "$BUILD_DIR/$name"
@@ -22,6 +26,32 @@ build_and_run() {
 build_and_run production
 build_and_run simulation -DFLIGHT_SIM_LINK
 build_and_run storage -DFLIGHT_LOGGER_ENABLE -DFLIGHT_NOR_LOG_ENABLE
+
+cc -std=c99 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+    -DFLIGHT_HOST_TEST -DFLIGHT_NOR_LOG_ENABLE -DRT_TICK_PER_SECOND=1000 \
+    -I"$ROOT/applications/runtime" -I"$ROOT/middleware/protocol" \
+    -I"$ROOT/tests/runtime/stubs" -include rtdevice.h \
+    -I"$ROOT/applications/tasks" -I"$ROOT/board" -I"$ROOT/middleware/contracts" \
+    -I"$ROOT/middleware/sensor" -I"$ROOT/sensor_device" -I"$ROOT/middleware/storage" \
+    -I"$ROOT/middleware/model/fms" \
+    -I"$ROOT/rt-thread/components/drivers/include" \
+    "$ROOT/tests/runtime/test_event_journal.c" "$ROOT/applications/tasks/flash/task_flash.c" \
+    "$ROOT/applications/runtime/runtime_shutdown_fault.c" \
+    "$ROOT/middleware/storage/event_journal/event_journal.c" \
+    "$ROOT/sensor_device/storage/W25Q64/nor_storage.c" -Wl,--gc-sections -o "$BUILD_DIR/event_journal"
+"$BUILD_DIR/event_journal"
+
+cc -std=c99 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+    -DFLIGHT_NOR_LOG_ENABLE -I"$ROOT/applications/runtime" -I"$ROOT/tests/runtime/stubs" \
+    -include rtdevice.h -I"$ROOT/board" -I"$ROOT/middleware/contracts" \
+    -I"$ROOT/middleware/sensor" -I"$ROOT/sensor_device" -I"$ROOT/middleware/storage" \
+    -I"$ROOT/middleware/model/fms" -I"$ROOT/middleware/model/control" -I"$ROOT/middleware/param" \
+    -I"$ROOT/rt-thread/components/drivers/include" \
+    "$ROOT/tests/runtime/test_calibration_storage_recovery.c" \
+    "$ROOT/applications/runtime/runtime_calibration_storage.c" \
+    "$ROOT/sensor_device/storage/W25Q64/nor_storage.c" \
+    -Wl,--gc-sections -o "$BUILD_DIR/calibration_storage_recovery"
+"$BUILD_DIR/calibration_storage_recovery"
 
 build_and_run_data_radio() {
     cc -std=c99 -Wall -Wextra -Werror \
@@ -54,6 +84,7 @@ build_and_run_task_owner_fail_closed() {
     cc -std=c99 -Wall -Wextra -Werror \
         -I"$ROOT/tests/runtime/task_safety_stubs" \
         -I"$ROOT/tests/runtime/stubs" \
+        -I"$ROOT/middleware/contracts" \
         -I"$ROOT/applications/tasks" \
         "$ROOT/applications/tasks/actuator/task_actuator.c" \
         "$ROOT/applications/tasks/supervisor/task_supervisor.c" \
@@ -64,9 +95,17 @@ build_and_run_task_owner_fail_closed() {
 
 build_and_run_task_owner_fail_closed
 
+cc -std=c99 -Wall -Wextra -Werror -DFLIGHT_HOST_TEST \
+    -I"$ROOT/middleware/contracts" -I"$ROOT/tests/runtime/stubs" \
+    -I"$ROOT/rt-thread/components/drivers/include" -include rtdevice.h \
+    "$ROOT/libraries/HAL_Drivers/drivers/drv_wdt.c" \
+    "$ROOT/tests/runtime/test_watchdog_device.c" -o "$BUILD_DIR/watchdog_device"
+"$BUILD_DIR/watchdog_device"
+
 build_and_run_runtime_service() {
     cc -std=c99 -Wall -Wextra -Werror \
         -I"$ROOT/tests/runtime/stubs" \
+        -I"$ROOT/applications/runtime" \
         -I"$ROOT/applications/runtime" \
         "$ROOT/applications/runtime/runtime_service.c" \
         "$ROOT/tests/runtime/test_runtime_service.c" \
@@ -118,20 +157,30 @@ build_and_run_actuator_device_ownership() {
 build_and_run_actuator_device_ownership
 
 build_and_run_runtime_data_lifecycle() {
-    cc -std=c99 -Wall -Wextra -Werror \
-        -DFLIGHT_RUNTIME_DATA_LIFECYCLE_TEST -DFLIGHT_LOGGER_ENABLE -DFLIGHT_NOR_LOG_ENABLE \
-        -I"$ROOT/tests/runtime/stubs" \
-        -I"$ROOT/tests/runtime" \
+    cc -std=c99 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+        -DFLIGHT_LOGGER_ENABLE -DFLIGHT_NOR_LOG_ENABLE \
+        -I"$ROOT/applications/runtime" -I"$ROOT/middleware/contracts" \
+        -I"$ROOT/middleware/sensor" -I"$ROOT/middleware/model/fms" \
+        -I"$ROOT/sensor_device" -I"$ROOT/tests/runtime/stubs" \
         "$ROOT/applications/runtime/runtime_data.c" \
         "$ROOT/tests/runtime/test_runtime_data_lifecycle.c" \
-        -o "$BUILD_DIR/runtime_data_lifecycle"
+        -Wl,--gc-sections -o "$BUILD_DIR/runtime_data_lifecycle"
     "$BUILD_DIR/runtime_data_lifecycle"
 }
 build_and_run_runtime_data_lifecycle
 
+cc -std=c99 -Wall -Wextra -Werror -D_DEFAULT_SOURCE -DFLIGHT_LOGGER_ENABLE \
+    -I"$ROOT/applications/runtime" -I"$ROOT/applications/tasks" \
+    -I"$ROOT/middleware/contracts" -I"$ROOT/middleware/protocol" -I"$ROOT/middleware/sensor" \
+    -I"$ROOT/middleware/model/fms" -I"$ROOT/sensor_device" -I"$ROOT/tests/runtime/stubs" \
+    "$ROOT/applications/tasks/logger/task_log_storage.c" \
+    "$ROOT/applications/tasks/logger/task_logger.c" \
+    "$ROOT/tests/runtime/test_log_storage_ownership.c" -o "$BUILD_DIR/log_storage_ownership"
+"$BUILD_DIR/log_storage_ownership"
+
 build_and_run_runtime_shutdown_fault_matrix() {
     cc -std=c99 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
-        -DFLIGHT_SIM_LINK -DFLIGHT_RUNTIME_SHUTDOWN_TEST \
+        -DFLIGHT_SIM_LINK -DFLIGHT_RUNTIME_SHUTDOWN_TEST -DFLIGHT_LOGGER_ENABLE \
         -I"$ROOT/applications/runtime" \
         -I"$ROOT/applications/tasks" \
         -I"$ROOT/middleware/communication" \
@@ -146,6 +195,8 @@ build_and_run_runtime_shutdown_fault_matrix() {
         -I"$ROOT/sensor_device" \
         -I"$ROOT/tests/runtime/stubs" \
         "$ROOT/applications/runtime/runtime.c" \
+        "$ROOT/applications/runtime/runtime_profile.c" \
+        "$ROOT/applications/runtime/runtime_resources.c" \
         "$ROOT/applications/runtime/runtime_service.c" \
         "$ROOT/tests/runtime/test_runtime_shutdown.c" \
         -Wl,--gc-sections -o "$BUILD_DIR/runtime_shutdown_fault_matrix"
@@ -170,6 +221,8 @@ build_and_run_runtime_startup_fault_matrix() {
         -I"$ROOT/sensor_device" \
         -I"$ROOT/tests/runtime/stubs" \
         "$ROOT/applications/runtime/runtime.c" \
+        "$ROOT/applications/runtime/runtime_profile.c" \
+        "$ROOT/applications/runtime/runtime_resources.c" \
         "$ROOT/applications/runtime/runtime_service.c" \
         "$ROOT/applications/tasks/task_manager.c" \
         "$ROOT/tests/runtime/test_runtime_startup.c" \

@@ -8,6 +8,13 @@ static uint8_t dwell(uint8_t previous, bool evidence)
     return evidence ? (previous < CONFIRM_SAMPLES ? previous + 1u : previous) : 0u;
 }
 
+void battery_voltage_note_gap(BatteryVoltageDebounce *filter)
+{
+    filter->critical = 0u;
+    filter->low = 0u;
+    filter->normal = 0u;
+}
+
 uint8_t battery_voltage_update(BatteryVoltageDebounce *filter, uint32_t mv, bool armed,
                                uint32_t arm_mv, uint32_t low_mv, uint32_t critical_mv)
 {
@@ -28,5 +35,9 @@ uint8_t battery_voltage_update(BatteryVoltageDebounce *filter, uint32_t mv, bool
     } else if (filter->normal == CONFIRM_SAMPLES) {
         filter->state = ENERGY_NORMAL;
     }
+    /* An unsafe sample awaiting confirmation must not extend the previous
+     * NORMAL lease. The consumer can keep that evidence only until expiry. */
+    if (low && filter->state == ENERGY_NORMAL)
+        return ENERGY_UNKNOWN;
     return filter->state;
 }

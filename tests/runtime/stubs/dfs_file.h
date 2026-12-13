@@ -27,5 +27,7 @@ int dfs_file_getdents(struct dfs_file *fd, struct dirent *entry, size_t bytes);
 int dfs_file_stat(const char *path, struct stat *info);
 off_t dfs_file_lseek(struct dfs_file *fd, off_t offset);
 ssize_t dfs_file_read(struct dfs_file *fd, void *buffer, size_t count);
+ssize_t dfs_file_write(struct dfs_file *fd, const void *buffer, size_t count);
+int dfs_file_flush(struct dfs_file *fd);
 
 #endif

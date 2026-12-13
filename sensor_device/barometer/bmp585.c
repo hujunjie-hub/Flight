@@ -1849,7 +1849,7 @@ static uint8_t g_baro_ready; /* part configured, bus and timebase held */
 static volatile uint32_t g_baro_drdy_raw; /* TIM2 counter latched on the DRDY edge */
 static volatile uint32_t g_baro_drdy_seq; /* DRDY edges observed by EXTI1 */
 static struct rt_event g_baro_data_ready;
-static bool g_baro_edge_enabled;
+static bool g_baro_edge_attached, g_baro_edge_enabled;
 static uint32_t g_baro_drdy_consumed;     /* DRDY edges already claimed by a read */
 #if defined(FLIGHT_M3_COST_PROBE)
 volatile uint32_t bmp585_read_probe[3]; /* bus failure, clock failure, retry retained */
@@ -2014,15 +2014,9 @@ static rt_err_t baro_init(rt_device_t dev)
     if (g_baro_tick_hz != 0u &&
         rt_event_init(&g_baro_data_ready, "baro_dr", RT_IPC_FLAG_PRIO) == RT_EOK)
     {
-        if (rt_pin_attach_irq(BAROMETER_DATA_READY_PIN, PIN_IRQ_MODE_RISING,
-                              baro_drdy_isr, RT_NULL) == RT_EOK)
-        {
-            g_baro_edge_enabled =
-                rt_pin_irq_enable(BAROMETER_DATA_READY_PIN, PIN_IRQ_ENABLE) == RT_EOK;
-            if (!g_baro_edge_enabled)
-                (void)rt_pin_detach_irq(BAROMETER_DATA_READY_PIN);
-        }
-        if (!g_baro_edge_enabled)
+        g_baro_edge_attached =
+            rt_pin_attach_irq(BAROMETER_DATA_READY_PIN, PIN_IRQ_MODE_RISING, baro_drdy_isr, RT_NULL) == RT_EOK;
+        if (!g_baro_edge_attached)
             (void)rt_event_detach(&g_baro_data_ready);
     }
     g_baro_ready = 1u;
@@ -2040,13 +2034,27 @@ static rt_err_t baro_open(rt_device_t dev, rt_uint16_t oflag)
 {
     (void)dev;
     (void)oflag;
-
-    return g_baro_ready ? RT_EOK : -RT_EIO;
+    if (!g_baro_ready)
+        return -RT_EIO;
+    if (g_baro_edge_attached)
+    {
+        g_baro_drdy_consumed = g_baro_drdy_seq;
+        (void)rt_event_control(&g_baro_data_ready, RT_IPC_CMD_RESET, RT_NULL);
+        g_baro_edge_enabled = rt_pin_irq_enable(BAROMETER_DATA_READY_PIN, PIN_IRQ_ENABLE) == RT_EOK;
+    }
+    return RT_EOK;
 }
 
 static rt_err_t baro_close(rt_device_t dev)
 {
     (void)dev;
+    if (g_baro_edge_enabled)
+    {
+        const rt_err_t result = rt_pin_irq_enable(BAROMETER_DATA_READY_PIN, PIN_IRQ_DISABLE);
+        if (result != RT_EOK)
+            return result;
+        g_baro_edge_enabled = false;
+    }
     return RT_EOK;
 }
 
@@ -2323,9 +2331,10 @@ static rt_ssize_t baro_read(rt_device_t dev, rt_off_t pos, void *buffer,
 
 static rt_err_t baro_control(rt_device_t dev, int cmd, void *args)
 {
-    (void)dev;
     switch (cmd)
     {
+    case BAROMETER_CTRL_STOP_CAPTURE:
+        return baro_close(dev);
     case BAROMETER_CTRL_GET_STATS:
         if (!args)
         {
@@ -2352,7 +2361,7 @@ static int baro_register(void)
     g_baro_dev.type = RT_Device_Class_Sensor;
     g_baro_dev.ops = &baro_ops;
     return rt_device_register(&g_baro_dev, BAROMETER_DEVICE_NAME,
-                              RT_DEVICE_FLAG_RDONLY);
+                              RT_DEVICE_FLAG_RDONLY | RT_DEVICE_FLAG_STANDALONE);
 }
 INIT_DEVICE_EXPORT(baro_register);
 

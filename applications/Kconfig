@@ -104,6 +104,15 @@ config FLIGHT_INA228
     default y
     depends on FLIGHT_RUNTIME_ENABLE && BSP_USING_HARD_I2C2 && !FLIGHT_SIM_LINK
 
+config FLIGHT_REQUIRE_BATTERY_POLICY
+    bool "Require verified voltage thresholds for native hardware qualification"
+    default n
+    depends on FLIGHT_RUNTIME_ENABLE && !FLIGHT_SIM_LINK
+    help
+      Rejects builds without the INA228 I2C transport or all three ordered
+      thresholds. Set thresholds from the approved pack specification and
+      loaded bench measurements before enabling this qualification check.
+
 if FLIGHT_INA228
 config FLIGHT_INA228_ADDRESS
     hex "INA228 7-bit I2C address"

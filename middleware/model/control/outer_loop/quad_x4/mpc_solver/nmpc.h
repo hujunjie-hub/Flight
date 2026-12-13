@@ -2,8 +2,9 @@
 #define FLIGHT_NMPC_H
 
 #include "control_backend.h"
+#include "control_interface.h"
 
-enum { NMPC_PERIOD_US = 20000u, NMPC_DEADLINE_US = 2000u };
+enum { NMPC_PERIOD_US = 20000u, NMPC_DEADLINE_US = CONTROL_OUTER_DEADLINE_US };
 
 /* Wall-time histogram: 32 buckets x 64 us cover 0..2048 us; the last bucket
  * also collects every longer (deadline-missing) solve. */

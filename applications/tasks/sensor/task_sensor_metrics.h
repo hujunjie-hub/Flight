@@ -2,7 +2,6 @@
 #define TASK_SENSOR_METRICS_H
 
 #include "runtime.h"
-#include "sample_normalization/sensor_sample.h"
 
 void task_sensor_metrics_reset(void);
 void task_sensor_metrics_imu(const ImuSample *sample);

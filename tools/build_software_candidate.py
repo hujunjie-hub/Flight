@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and package a Flight software candidate from a clean Git revision."""
+"""Build or verify a Flight software candidate."""
 
 import argparse
 import hashlib
@@ -31,6 +31,13 @@ BUILD_TESTS = (
     ("sensors", ("bash", "tests/sensors/run_host_tests.sh")),
     ("actuation", ("bash", "tests/actuation/run_host_tests.sh")),
 )
+EVIDENCE_CHECKS = tuple(name for name, _ in BUILD_TESTS) + ("arm-abi",)
+CONFIG_INPUTS = {
+    "kconfig_seed_sha256": ".config",
+    "dependency_lock_sha256": "build_support/rtt_package_lock.json",
+    "controller_tuning_reference_sha256": "config/controller_tuning.yaml",
+}
+VEHICLE_MODEL = "config/vehicle_model.yaml"
 
 
 def run(args, cwd, environment=None, log=None):
@@ -43,12 +50,16 @@ def run(args, cwd, environment=None, log=None):
         raise RuntimeError(f"{log.stem} failed ({result.returncode})\n{tail}")
 
 
-def sha256(path):
+def stream_sha256(stream):
     digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
+    for block in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(block)
     return digest.hexdigest()
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return stream_sha256(stream)
 
 
 def write_json(path, data):
@@ -149,12 +160,13 @@ def collect_notices(source, output, toolchain_notices):
             bundle.writestr(name, contents + "\n")
 
 
-def verify_native_config(source):
-    config = (source / "rtconfig.h").read_text(encoding="utf-8")
+def verify_native_config_text(config):
     flags = set(re.findall(r"^\s*#\s*define[ \t]+([A-Z0-9_]+)", config, re.MULTILINE))
     required = {"SOC_STM32H723ZG", "BSP_USING_FLIGHT_DRIVERS", "FLIGHT_RUNTIME_ENABLE"}
     prohibited = {
-        "FLIGHT_SIM_LINK", "FLIGHT_HOST_SIL", "FLIGHT_BENCH_CLOSED_LOOP",
+        "FLIGHT_SIM_LINK", "FLIGHT_BENCH_CLOSED_LOOP",
+        "FLIGHT_BENCH_DSHOT_REAL_ADAPTER", "FLIGHT_BENCH_DSHOT_STOP_WAVEFORM",
+        "FLIGHT_BENCH_ACTUATOR_DRYRUN", "FLIGHT_MAG_AIDING_UNCALIBRATED", "FLIGHT_M3_BENCH_ALL_AIDING",
         "FLIGHT_GCS_SIGNING", "FLIGHT_GCS_SIGNING_ENABLED",
         "FLIGHT_M5_ADVANCED_PLANNER", "FLIGHT_M5_ONBOARD_OBSERVATIONS",
         "FLIGHT_M5_HOST_PLANNER", "FLIGHT_M5_ONBOARD_SOURCE",
@@ -163,6 +175,124 @@ def verify_native_config(source):
     conflicting = required - flags | prohibited & flags
     if conflicting:
         raise RuntimeError("Candidate configuration mismatch: " + ", ".join(sorted(conflicting)))
+
+
+def verify_native_config(source):
+    verify_native_config_text((source / "rtconfig.h").read_text(encoding="utf-8"))
+
+
+def candidate_configuration(source, profile):
+    model = source / VEHICLE_MODEL
+    model_reference = json.loads(model.read_text(encoding="utf-8"))
+    return {
+        "effective_rtconfig": {"file": "rtconfig.effective.h", "sha256": sha256(source / "rtconfig.h")},
+        **{key: sha256(source / filename) for key, filename in CONFIG_INPUTS.items()},
+        "profile_defines": list(PROFILE_FLAGS[profile]),
+        "vehicle_model_reference": {
+            "source_path": VEHICLE_MODEL,
+            "sha256": sha256(model),
+            "profile": model_reference["profile"],
+            "status": model_reference["status"],
+        },
+    }
+
+
+def candidate_members():
+    logs = {f"{check}.log" for check in EVIDENCE_CHECKS}
+    logs.update(f"{step}-{index}.log" for step in ("bootstrap", "dependencies", "arm-build") for index in (1, 2))
+    return {*PRODUCT_FILES, *logs, "release.json", "source.zip", "sbom.cdx.json",
+            "third-party-notices.zip", "rtconfig.effective.h"}
+
+
+def read_metadata(archive, name):
+    if archive.getinfo(name).file_size > 1024 * 1024:
+        raise RuntimeError(f"Candidate metadata exceeds 1 MiB: {name}")
+    return archive.read(name)
+
+
+def verify_candidate_source(archive, manifest, revision, profile):
+    with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024) as source_copy:
+        with archive.open("source.zip") as source_stream:
+            shutil.copyfileobj(source_stream, source_copy)
+        source_copy.seek(0)
+        with zipfile.ZipFile(source_copy) as source:
+            names = source.namelist()
+            if len(set(names)) != len(names) or source.comment != revision.encode("ascii"):
+                raise RuntimeError("Source archive revision or member list mismatch")
+            native_config = read_metadata(source, "rtconfig.h")
+            verify_native_config_text(native_config.decode("utf-8"))
+            overlay = "".join(f"\n#define {flag}\n" for flag in PROFILE_FLAGS[profile]).encode("ascii")
+            model = read_metadata(source, VEHICLE_MODEL)
+            model_reference = json.loads(model)
+            config = {
+                "effective_rtconfig": {"file": "rtconfig.effective.h", "sha256": manifest["rtconfig.effective.h"]},
+                **{key: hashlib.sha256(read_metadata(source, name)).hexdigest()
+                   for key, name in CONFIG_INPUTS.items()},
+                "profile_defines": list(PROFILE_FLAGS[profile]),
+                "vehicle_model_reference": {
+                    "source_path": VEHICLE_MODEL, "sha256": hashlib.sha256(model).hexdigest(),
+                    "profile": model_reference["profile"], "status": model_reference["status"],
+                },
+            }
+            if hashlib.sha256(native_config + overlay).hexdigest() != manifest["rtconfig.effective.h"]:
+                raise RuntimeError("Effective rtconfig does not match the archived source and profile")
+            return config
+
+
+def verify_candidate(path, expected_sha256=None):
+    """Validate file contents and cross-references without extracting the package."""
+    if expected_sha256 is not None:
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha256):
+            raise RuntimeError("Expected package SHA-256 must contain exactly 64 hex digits")
+        if sha256(path) != expected_sha256.lower():
+            raise RuntimeError("Candidate package SHA-256 mismatch")
+
+    try:
+        with zipfile.ZipFile(path) as archive:
+            members = candidate_members()
+            names = archive.namelist()
+            if len(names) != len(set(names)) or set(names) != members | {"SHA256SUMS"}:
+                raise RuntimeError("Candidate contains missing, extra or duplicate members")
+            if any(entry.file_size == 0 or entry.file_size > 256 * 1024 * 1024 for entry in archive.infolist()):
+                raise RuntimeError("Candidate member is empty or exceeds 256 MiB")
+            manifest = {}
+            for line in read_metadata(archive, "SHA256SUMS").decode("ascii").splitlines():
+                match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9_.-]+)", line)
+                if not match or match[2] in manifest:
+                    raise RuntimeError("Malformed or duplicate SHA256SUMS entry")
+                manifest[match[2]] = match[1]
+            if set(manifest) != members:
+                raise RuntimeError("SHA256SUMS must cover every candidate member")
+            for name, digest in manifest.items():
+                with archive.open(name) as stream:
+                    if stream_sha256(stream) != digest:
+                        raise RuntimeError(f"Candidate member SHA-256 mismatch: {name}")
+
+            release = json.loads(read_metadata(archive, "release.json"))
+            revision = release["revision"]
+            if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", revision):
+                raise RuntimeError("Malformed candidate revision")
+            profile = release["profile"].removeprefix("H723-")
+            if profile not in PROFILE_FLAGS or release["profile"] != f"H723-{profile}":
+                raise RuntimeError("Unknown candidate profile")
+            checks = {name: {"file": f"{name}.log", "sha256": manifest[f"{name}.log"]}
+                      for name in EVIDENCE_CHECKS}
+            if (release["scope"] != "software-candidate" or release["output_policy"] != "BENCH_INHIBIT" or
+                    release["independent_builds"] != 2 or release["firmware_sha256"] != manifest["Flight.bin"] or
+                    release["software_checks"] != list(EVIDENCE_CHECKS) or release["software_evidence"] != checks or
+                    release["third_party_notices"] != "third-party-notices.zip"):
+                raise RuntimeError("Candidate firmware, software evidence or output policy mismatch")
+            config = verify_candidate_source(archive, manifest, revision, profile)
+            if (release["configuration_sha256"] != manifest["rtconfig.effective.h"] or
+                    release["configuration"] != config):
+                raise RuntimeError("Candidate configuration references do not match archived inputs")
+            inventory = json.loads(read_metadata(archive, "sbom.cdx.json"))
+            if (inventory["bomFormat"] != "CycloneDX" or
+                    inventory["metadata"]["component"]["version"] != revision):
+                raise RuntimeError("Candidate component inventory revision mismatch")
+            return release
+    except (KeyError, TypeError, AttributeError, ValueError, zipfile.BadZipFile) as error:
+        raise RuntimeError(f"Invalid candidate archive or metadata: {error}") from error
 
 
 def build_candidate(output, cache, gcc_version, scons_version, jobs, profile, toolchain_notices):
@@ -196,6 +326,7 @@ def build_candidate(output, cache, gcc_version, scons_version, jobs, profile, to
         source_archive = staging / "source.zip"
         run(["git", "archive", "--format=zip", "-o", str(source_archive), revision], ROOT)
         package_lock = None
+        configuration = None
         firmware_hashes = []
         for iteration in (1, 2):
             print(f"Building H723-{profile} firmware ({iteration}/2)", flush=True)
@@ -213,6 +344,12 @@ def build_candidate(output, cache, gcc_version, scons_version, jobs, profile, to
             prepare_dependencies(source, cache, package_lock, environment, staging / f"bootstrap-{iteration}.log")
             run([sys.executable, "tools/check_rtt_package_tree.py", "--root", "."], source, environment,
                 staging / f"dependencies-{iteration}.log")
+            current_configuration = candidate_configuration(source, profile)
+            if iteration == 1:
+                configuration = current_configuration
+                shutil.copy2(source / "rtconfig.h", staging / "rtconfig.effective.h")
+            elif configuration != current_configuration:
+                raise RuntimeError("Independent builds used different configuration inputs.")
             run(scons, source, environment, staging / f"arm-build-{iteration}.log")
             firmware_hashes.append(sha256(source / "Flight.bin"))
             if iteration == 1:
@@ -235,9 +372,14 @@ def build_candidate(output, cache, gcc_version, scons_version, jobs, profile, to
             "source_date_epoch": int(epoch), "output_policy": "BENCH_INHIBIT",
             "compiler": run([gcc, "--version"], ROOT).splitlines()[0],
             "scons": scons_version, "python": sys.version.split()[0],
-            "configuration_sha256": sha256(source / "rtconfig.h"),
+            "configuration_sha256": configuration["effective_rtconfig"]["sha256"],
+            "configuration": configuration,
             "firmware_sha256": firmware_hashes[0], "independent_builds": 2,
-            "software_checks": [name for name, _ in BUILD_TESTS] + ["arm-abi"],
+            "software_checks": EVIDENCE_CHECKS,
+            "software_evidence": {
+                name: {"file": f"{name}.log", "sha256": sha256(staging / f"{name}.log")}
+                for name in EVIDENCE_CHECKS
+            },
             "third_party_notices": "third-party-notices.zip",
             "factory_provisioning": (
                 "required" if "FLIGHT_GCS_SIGNING" in PROFILE_FLAGS[profile] else "not-applicable"),
@@ -250,24 +392,37 @@ def build_candidate(output, cache, gcc_version, scons_version, jobs, profile, to
         with zipfile.ZipFile(temporary_zip, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             for path in (*members, staging / "SHA256SUMS"):
                 archive.write(path, path.name)
+        verify_candidate(temporary_zip)
         os.link(temporary_zip, output)
     print(f"{output}: verified {revision[:12]}, firmware SHA-256 {firmware_hashes[0]}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", required=True, type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--output", type=Path)
+    mode.add_argument("--verify", type=Path, metavar="ZIP", help="Verify an existing software candidate")
+    parser.add_argument("--sha256", help="Expected SHA-256 of the candidate ZIP when verifying")
     parser.add_argument("--dependency-cache", type=Path, help="Read locked Git objects from local package checkouts")
-    parser.add_argument("--gcc-version", required=True)
-    parser.add_argument("--scons-version", required=True)
+    parser.add_argument("--gcc-version")
+    parser.add_argument("--scons-version")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--profile", choices=PROFILE_FLAGS, default="native")
     parser.add_argument("--toolchain-notices", type=Path, default=Path("/usr/share"),
                         help="Root with doc/ and common-licenses/ entries for the ARM toolchain")
     args = parser.parse_args()
-    if args.jobs < 1:
-        parser.error("--jobs must be positive")
     try:
+        if args.verify:
+            release = verify_candidate(args.verify, args.sha256)
+            print(f"{args.verify}: verified {release['revision']}, {release['profile']}, "
+                  f"firmware SHA-256 {release['firmware_sha256']}")
+            return
+        if args.sha256 is not None:
+            parser.error("--sha256 requires --verify")
+        if not args.gcc_version or not args.scons_version:
+            parser.error("--output requires --gcc-version and --scons-version")
+        if args.jobs < 1:
+            parser.error("--jobs must be positive")
         build_candidate(args.output.resolve(),
                         args.dependency_cache.resolve() if args.dependency_cache else None,
                         args.gcc_version, args.scons_version, args.jobs, args.profile,

@@ -163,7 +163,8 @@ static volatile uint32_t g_sample_head;
 static volatile uint32_t g_sample_tail;
 static volatile uint8_t g_inflight;
 static uint8_t g_ready;
-static uint8_t g_opened;
+static volatile uint8_t g_opened;
+static bool g_capture_registered;
 static struct imu_stats g_stats;
 static volatile uint32_t g_capture_errors;
 
@@ -250,6 +251,8 @@ static void imu_capture(const struct timebase_capture *capture)
     uint64_t now;
     uint32_t slot;
 
+    if (!g_opened)
+        return;
     if (!g_ready || g_inflight || (uint32_t)(g_head - g_tail) >= IMU_SLOTS)
     {
         g_stats.dropped++;
@@ -280,18 +283,25 @@ static void imu_capture(const struct timebase_capture *capture)
 static rt_err_t imu_set_capture(void (*callback)(const struct timebase_capture *))
 {
     struct timebase_imu_capture_config config = {callback};
-    return rt_device_control(g_timebase, TIMEBASE_CTRL_SET_IMU_CAPTURE, &config);
+    const rt_err_t result = rt_device_control(g_timebase, TIMEBASE_CTRL_SET_IMU_CAPTURE, &config);
+    if (result == RT_EOK)
+        g_capture_registered = callback != NULL;
+    return result;
 }
 
-static void imu_abort_transfer(void)
+static rt_err_t imu_abort_transfer(void)
 {
-    if (g_inflight)
-    {
-        (void)stm32_spi1_fast_recover();
-        IMU_CHIP_SELECT_PORT->BSRR = IMU_CHIP_SELECT_MASK;
-        g_inflight = 0u;
-        g_stats.errors++;
-    }
+    if (!g_inflight)
+        return RT_EOK;
+
+    const rt_err_t result = stm32_spi1_fast_recover();
+    ++g_stats.errors;
+    if (result != RT_EOK)
+        return result;
+
+    IMU_CHIP_SELECT_PORT->BSRR = IMU_CHIP_SELECT_MASK;
+    g_inflight = 0u;
+    return RT_EOK;
 }
 
 static void imu_ingest(void *parameter)
@@ -364,18 +374,19 @@ static void imu_ingest(void *parameter)
             const uint32_t expected_head = g_head;
             const uint64_t start = g_meta[expected_head & (IMU_SLOTS - 1u)].start;
             if (start != 0u && !timebase_now(&now) &&
-                now - start > (uint64_t)g_tick_hz / 1000u)
+                now - start > (uint64_t)g_tick_hz / 1000u &&
+                (!g_capture_registered || imu_set_capture(NULL) == RT_EOK))
             {
-                (void)imu_set_capture(NULL);
                 /* A completion may have preempted the timeout check. Do not
                  * abort the following frame or count a completed frame twice. */
                 if (g_head == expected_head)
                 {
-                    imu_abort_transfer();
+                    (void)imu_abort_transfer();
                 }
-                (void)imu_set_capture(imu_capture);
             }
         }
+        if (g_opened && !g_capture_registered && !g_inflight)
+            (void)imu_set_capture(imu_capture);
         notify = g_imu_dev.rx_indicate;
         rt_mutex_release(&g_imu_lock);
         if (pushed && notify)
@@ -383,6 +394,16 @@ static void imu_ingest(void *parameter)
             (void)notify(&g_imu_dev, sizeof(struct imu_raw_sample));
         }
     }
+}
+
+/* SPI1 remains reserved for ADIS across Runtime sessions. */
+static bool imu_spi_configured;
+static volatile bool imu_worker_reaping;
+
+static void imu_worker_cleanup(struct rt_thread *thread)
+{
+    (void)thread;
+    imu_worker_reaping = false;
 }
 
 static int imu_configure(void)
@@ -460,6 +481,10 @@ static rt_err_t imu_init(rt_device_t dev)
     {
         return RT_EOK;
     }
+    if (imu_worker_reaping)
+    {
+        return -RT_EBUSY;
+    }
 
     g_timebase = rt_device_find(TIMEBASE_DEVICE_NAME);
     if (!g_timebase || rt_device_open(g_timebase, RT_DEVICE_OFLAG_RDONLY) != RT_EOK)
@@ -485,13 +510,21 @@ static rt_err_t imu_init(rt_device_t dev)
     memset(&g_stats, 0, sizeof(g_stats));
     g_imu_raw_highwater = 0u;
 
+    if (!imu_spi_configured)
+    {
+        if (imu_configure() != RT_EOK)
+            goto detach_sem;
+        imu_spi_configured = true;
+    }
     if (rt_thread_init(&g_imu_thread, "imu_ingest", imu_ingest, 0, g_imu_stack,
                        sizeof(g_imu_stack), 2u, 1u) != RT_EOK)
     {
         goto detach_sem;
     }
-    if (rt_thread_startup(&g_imu_thread) != RT_EOK || imu_configure() != RT_EOK)
+    g_imu_thread.cleanup = imu_worker_cleanup;
+    if (rt_thread_startup(&g_imu_thread) != RT_EOK)
     {
+        imu_worker_reaping = true;
         (void)rt_thread_detach(&g_imu_thread);
         goto detach_sem;
     }
@@ -523,18 +556,29 @@ static rt_err_t imu_open(rt_device_t dev, rt_uint16_t oflag)
     return result;
 }
 
+static rt_err_t imu_stop_capture(void)
+{
+    const rt_err_t locked = rt_mutex_take(&g_imu_lock, rt_tick_from_millisecond(20));
+    if (locked != RT_EOK)
+        return locked;
+    /* Gate new DRDY bursts before removing the hardware capture callback. */
+    g_opened = 0u;
+    g_capture_pending = false;
+    rt_err_t stopped = g_capture_registered ? imu_set_capture(NULL) : RT_EOK;
+    if (stopped == RT_EOK)
+        stopped = imu_abort_transfer();
+    if (stopped == RT_EOK) {
+        g_tail = g_head;
+        g_sample_tail = g_sample_head;
+    }
+    rt_mutex_release(&g_imu_lock);
+    return stopped;
+}
+
 static rt_err_t imu_close(rt_device_t dev)
 {
     (void)dev;
-    rt_mutex_take(&g_imu_lock, RT_WAITING_FOREVER);
-    (void)imu_set_capture(NULL);
-    g_opened = 0u;
-    g_capture_pending = false;
-    imu_abort_transfer();
-    g_tail = g_head;
-    g_sample_tail = g_sample_head;
-    rt_mutex_release(&g_imu_lock);
-    return RT_EOK;
+    return imu_stop_capture();
 }
 
 static rt_ssize_t imu_read(rt_device_t dev, rt_off_t pos, void *buffer,
@@ -577,6 +621,8 @@ static rt_err_t imu_control(rt_device_t dev, int cmd, void *args)
     (void)dev;
     switch (cmd)
     {
+    case IMU_CTRL_STOP_CAPTURE:
+        return imu_stop_capture();
     case IMU_CTRL_GET_STATS:
     {
         if (!args)

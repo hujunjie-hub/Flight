@@ -36,6 +36,17 @@ int main(void)
     assert(u32(payload + 12) == 130000u && u32(payload + 16) == 12000u);
     assert(payload[20] == 125u && (int16_t)(payload[22] | payload[23] << 8) == -200);
     assert((payload[26] | payload[27] << 8) == 27000);
+    assert(mavlink_attitude(payload, &nav));
+    assert(u32(payload) == 1200u && wire_read_float(payload + 4) == 0.0f);
+    assert(wire_read_float(payload + 8) == 0.0f &&
+           fabsf(wire_read_float(payload + 12) + 1.57079633f) < 1e-5f);
+    assert(isnan(wire_read_float(payload + 16)));
+    nav.core.valid_mask |= NAV_VALID_BODY_RATE;
+    nav.core.body_rate_frd_radps[0] = 0.2f;
+    assert(mavlink_attitude(payload, &nav) && wire_read_float(payload + 16) == 0.2f);
+    nav.core.q_nb_wxyz[0] = NAN;
+    assert(!mavlink_attitude(payload, &nav));
+    nav.core.q_nb_wxyz[0] = 0.70710678f;
     nav.core.valid_mask &= ~NAV_VALID_HEADING;
     assert(mavlink_global_position(payload, &nav, &origin, &home, 1200000u, 30));
     assert(payload[26] == 255u && payload[27] == 255u);

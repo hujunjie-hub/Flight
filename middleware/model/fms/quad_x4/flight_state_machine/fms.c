@@ -1163,7 +1163,7 @@ uint8_t fms_capable_for_mode(const FmsEngine *e, const FmsInputs *in, uint8_t mo
 /* publication                                                        */
 /* ------------------------------------------------------------------ */
 
-#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+#if defined(FLIGHT_HOST_TEST)
 static void fms_route_rebind(FmsEngine *e)
 {
   if (++e->flight.directive_epoch == 0u) e->flight.directive_epoch = 1u;
@@ -1345,7 +1345,7 @@ static void fms_publish(FmsEngine *e, const FmsInputs *in, FmsOutputView *out)
   dir->payload.min_height_above_home_m = e->policy->default_min_height_above_home_m;
   dir->payload.max_height_above_home_m = e->policy->default_max_height_above_home_m;
   dir->payload.home = e->home.snap;
-#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+#if defined(FLIGHT_HOST_TEST)
   if (e->route.active) {
     dir->payload.target_valid_mask = PRODUCT_DIRECTIVE_TARGET_POSITION;
     memcpy(dir->payload.target_position_ned_m, e->route.position_ned_m,
@@ -1558,18 +1558,15 @@ void fms_engine_stop(FmsEngine *e)
   memset(e, 0, sizeof(*e));
 }
 
-Status fms_engine_set_geofence(FmsEngine *e, const ProductGeofenceSnapshot *fence)
+static Status fms_reject_active_clock(FmsEngine *e, FmsOutputView *out)
 {
-  if (e == NULL || fence == NULL) {
-    return STATUS_INVALID_ARGUMENT;
+  if (e->clock.bound && e->flight.arm_state != ARM_STATE_DISARMED) {
+    fms_permit_revoke(e, 14u);
+    fms_permit_fill(e, &out->actuation_permit);
   }
-  if (e->initialized == 0u) {
-    return STATUS_NOT_READY;
-  }
-  if (e->flight.arm_state != ARM_STATE_DISARMED) {
-    return STATUS_NOT_PERMITTED; /* CR-V191-C02: configuration is init-time only */
-  }
-  return fms_geofence_configure(e, fence);
+  e->health.last_error_code = (uint32_t)STATUS_STALE_DATA;
+  e->health.consecutive_error_count++;
+  return STATUS_STALE_DATA;
 }
 
 Status fms_engine_update(FmsEngine *e, const FmsInputView *iv, FmsOutputView *out)
@@ -1603,9 +1600,7 @@ Status fms_engine_update(FmsEngine *e, const FmsInputView *iv, FmsOutputView *ou
   if (iv->evaluation_time_us < e->clock.now_us &&
       (fms_probe_header(iv) == NULL || (fms_probe_header(iv)->boot_id == e->clock.boot_id &&
        fms_probe_header(iv)->time_epoch == e->clock.time_epoch))) {
-    e->health.last_error_code = (uint32_t)STATUS_STALE_DATA;
-    e->health.consecutive_error_count++;
-    return STATUS_STALE_DATA;
+    return fms_reject_active_clock(e, out);
   }
 
   e->clock.now_us = iv->evaluation_time_us;
@@ -1620,10 +1615,7 @@ Status fms_engine_update(FmsEngine *e, const FmsInputView *iv, FmsOutputView *ou
     const ContractHeader *probe = fms_probe_header(iv);
     if (probe != NULL && probe->boot_id != 0u && probe->boot_id != e->clock.boot_id) {
       if (e->flight.arm_state != ARM_STATE_DISARMED) {
-        fms_permit_revoke(e, 14u);
-        e->health.last_error_code = (uint32_t)STATUS_STALE_DATA;
-        e->health.consecutive_error_count++;
-        return STATUS_STALE_DATA; /* cross-boot data never resumes a live flight */
+        return fms_reject_active_clock(e, out);
       }
       {
         ProductFmsConfig cfg = e->config;
@@ -1633,10 +1625,7 @@ Status fms_engine_update(FmsEngine *e, const FmsInputView *iv, FmsOutputView *ou
       }
     } else if (probe != NULL && probe->time_epoch != e->clock.time_epoch) {
       if (e->flight.arm_state != ARM_STATE_DISARMED) {
-        fms_permit_revoke(e, 14u);
-        e->health.last_error_code = (uint32_t)STATUS_STALE_DATA;
-        e->health.consecutive_error_count++;
-        return STATUS_STALE_DATA;
+        return fms_reject_active_clock(e, out);
       }
       /* Ground clock discontinuity: nothing old may survive the mapping change. */
       e->clock.time_epoch = probe->time_epoch;
@@ -1675,19 +1664,6 @@ Status fms_engine_update(FmsEngine *e, const FmsInputView *iv, FmsOutputView *ou
 
   fms_motion_tick(e, &in);
   fms_land_tick(e, &in);
-#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
-  if (in.ground_contact != GROUND_CONTACT_CONTACT || e->flight.arm_state != ARM_STATE_DISARMED) {
-    e->host_contact_since_us = 0u;
-    e->host_contact_sample_us = 0u;
-  } else {
-    const uint64_t sample = in.ext->header.timestamp_sample_us;
-    if (!e->host_contact_since_us || sample < e->host_contact_sample_us ||
-        sample - e->host_contact_sample_us > e->policy->status_ttl_us) {
-      e->host_contact_since_us = sample;
-    }
-    e->host_contact_sample_us = sample;
-  }
-#endif
   fms_home_tick(e, &in);
   fms_mode_capability_tick(e, &in);
   const uint8_t platform_energy = (uint8_t)(in.ext_ok && in.ext->header.source_id == SOURCE_PLATFORM &&
@@ -1704,13 +1680,13 @@ Status fms_engine_update(FmsEngine *e, const FmsInputView *iv, FmsOutputView *ou
   fms_failsafe_update(e, &in);
   fms_mission_tick(e, &in);
   fms_tracking_limits_update(e, &in, iv);
-#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+#if defined(FLIGHT_HOST_TEST)
   fms_route_segment_tick(e, &in);
   const uint8_t prepared_mode = e->flight.flight_mode;
 #endif
   fms_permit_tick(e, &in);
   fms_tracker_tick(e, &in, out);
-#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+#if defined(FLIGHT_HOST_TEST)
   if (prepared_mode != e->flight.flight_mode) fms_route_segment_tick(e, &in);
 #endif
   /* PreArm is evaluated after this cycle's state changes and published with a

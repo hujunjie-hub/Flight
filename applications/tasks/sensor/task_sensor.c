@@ -126,7 +126,7 @@ static void refresh_policies(uint64_t now) {
 static void publish_sensor_health(uint64_t now) {
   static const unsigned logical_source[RUNTIME_SENSOR_COUNT]={SOURCE_IMU,SOURCE_MAG,SOURCE_BARO,SOURCE_GNSS};
   RuntimeSensorHealth snapshot[RUNTIME_SENSOR_COUNT];
-  unsigned changed=0u;
+  unsigned changed_status=0u, changed_fields=0u;
   for(unsigned i=0;i<RUNTIME_SENSOR_COUNT;++i) {
     const si_source_t *s=&integrity.sources[i]; RuntimeSensorHealth h={0};
     h.sensor_instance_id=i+1;h.policy_epoch=policies[i].policy_epoch;
@@ -140,18 +140,23 @@ static void publish_sensor_health(uint64_t now) {
       h.health_state=4;h.reason_code=19;h.use_state=SENSOR_USE_REJECT;
     }
     snapshot[i]=h;
-  }
-  if(!runtime_data_lock(0)) return;
-  for(unsigned i=0;i<RUNTIME_SENSOR_COUNT;++i) {
+    /* This task is the only writer. Readers still copy under the mutex. */
     const RuntimeSensorHealth *old=&runtime_data.sensors[i];
-    if(old->health_state!=snapshot[i].health_state || old->use_state!=snapshot[i].use_state)
-      changed|=1u<<i;
-    runtime_data.sensors[i]=snapshot[i];
+    const unsigned bit=1u<<i;
+    if(old->health_state!=h.health_state || old->use_state!=h.use_state)
+      changed_status|=bit;
+    if((changed_status&bit) || old->sensor_instance_id!=h.sensor_instance_id ||
+       old->policy_epoch!=h.policy_epoch || old->reason_code!=h.reason_code ||
+       old->reject_count!=h.reject_count || old->gap_count!=h.gap_count)
+      changed_fields|=bit;
   }
+  if(!changed_fields || !runtime_data_lock(0)) return;
+  for(unsigned i=0;i<RUNTIME_SENSOR_COUNT;++i)
+    if(changed_fields&(1u<<i)) runtime_data.sensors[i]=snapshot[i];
   runtime_data_unlock();
   for(unsigned i=0;i<RUNTIME_SENSOR_COUNT;++i) {
     const RuntimeSensorHealth *h=&snapshot[i];
-    if(changed&(1u<<i))
+    if(changed_status&(1u<<i))
       runtime_data_record_event(logical_source[i],0,h->reason_code,h->health_state>=5 ? 2 : h->reason_code ? 1 : 0,now);
   }
 }
@@ -415,7 +420,7 @@ static void process_imu_batch(uint64_t *now)
       } else
 #endif
       {
-#if defined(FLIGHT_SIM_LINK) || defined(FLIGHT_HOST_SIL)
+#if defined(FLIGHT_SIM_LINK)
         r=estimator_push_imu(&sample);
 #else
         r=ins_push_imu_for_update(&sample);

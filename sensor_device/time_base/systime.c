@@ -15,8 +15,65 @@
 #define TIME_UTC_PPS_FRESH_US 1500000ull
 
 static TimeService time;
-static TimeService *time_active;
 static uint8_t time_initialized;
+static TimeFastLock fast_lock;
+static TimeFastUnlock fast_unlock;
+/* Fast readers use only the current segment. Board hooks serialize the
+ * publish and sample without entering the RTOS mutex. */
+static struct {
+  TimeSegment segment;
+  TickSource ticks;
+  uint64_t boot_id;
+  uint64_t limit_ticks;
+  uint32_t epoch;
+} fast_clock;
+
+void systime_set_fast_access_hooks(TimeFastLock lock, TimeFastUnlock unlock)
+{
+  if ((lock == NULL) != (unlock == NULL)) return;
+  fast_lock = lock;
+  fast_unlock = unlock;
+}
+
+static void time_publish_fast(const TimeService *service, const TimeSegment *segment)
+{
+  const uint64_t limit = segment ? TIME_MAX_EXTRAPOLATE_US * service->config.tick_hz / 1000000ull : 0u;
+  const uintptr_t state = fast_lock ? fast_lock() : 0u;
+  if (segment) {
+    fast_clock.segment = *segment;
+    fast_clock.boot_id = service->config.boot_id;
+    fast_clock.epoch = service->config.time_epoch;
+    fast_clock.limit_ticks = limit;
+    fast_clock.ticks = service->tick_source;
+  } else {
+    fast_clock.ticks = NULL;
+  }
+  if (fast_unlock) fast_unlock(state);
+}
+
+Status clock_read_fast(ClockInstant *out)
+{
+  if (!out) return STATUS_INVALID_ARGUMENT;
+  memset(out, 0, sizeof(*out));
+  const uintptr_t state = fast_lock ? fast_lock() : 0u;
+  const TimeSegment segment = fast_clock.segment;
+  const uint64_t boot_id = fast_clock.boot_id;
+  const uint64_t limit = fast_clock.limit_ticks;
+  const uint32_t expected_epoch = fast_clock.epoch;
+  uint64_t ticks = 0u;
+  uint32_t epoch = 0u;
+  const Status result = fast_clock.ticks ? fast_clock.ticks(&ticks, &epoch) : STATUS_NOT_READY;
+  if (fast_unlock) fast_unlock(state);
+  if (result != STATUS_OK) return result;
+  if (epoch != expected_epoch || ticks < segment.anchor_tick64 ||
+      ticks - segment.anchor_tick64 > limit)
+    return STATUS_STALE_DATA;
+  out->boot_id = boot_id;
+  out->time_epoch = epoch;
+  out->monotonic_us = segment.anchor_mono_us +
+      (((ticks - segment.anchor_tick64) * segment.scale_q32) >> 32);
+  return STATUS_OK;
+}
 
 static uint64_t time_scale_q32(uint32_t tick_hz, int32_t correction_ppb)
 {
@@ -41,18 +98,24 @@ static int32_t time_clamp_i32(int64_t value, int32_t limit)
 
 static const TimeSegment *time_find_segment(const TimeService *service, uint64_t tick64)
 {
-  uint32_t i;
-  const TimeSegment *best = NULL;
+  const uint32_t first = service->segment_first;
+  uint32_t upper = service->segment_count - 1u;
+  const TimeSegment *newest = &service->segments[(first + upper) % TIME_SEGMENT_COUNT];
+  if (newest->anchor_tick64 <= tick64)
+    return newest;
+  if (service->segments[first].anchor_tick64 > tick64)
+    return NULL;
 
-  for (i = 0u; i < service->segment_count; i++) {
-    uint32_t index = (service->segment_first + i) % TIME_SEGMENT_COUNT;
-    if (service->segments[index].anchor_tick64 <= tick64) {
-      best = &service->segments[index];
-    } else {
-      break;
-    }
+  /* Find the newest anchor at or before a delayed capture in logical order. */
+  uint32_t lower = 0u;
+  while (upper - lower > 1u) {
+    const uint32_t mid = lower + (upper - lower) / 2u;
+    if (service->segments[(first + mid) % TIME_SEGMENT_COUNT].anchor_tick64 <= tick64)
+      lower = mid;
+    else
+      upper = mid;
   }
-  return best;
+  return &service->segments[(first + lower) % TIME_SEGMENT_COUNT];
 }
 
 static Status time_map_internal(const TimeService *service, uint64_t tick64, uint64_t *mono_us)
@@ -77,25 +140,6 @@ static Status time_map_internal(const TimeService *service, uint64_t tick64, uin
   return STATUS_OK;
 }
 
-uint64_t time_map_tick(const TimeService *service, uint64_t tick64)
-{
-  uint64_t mono = 0u;
-  if (time_map_internal(service, tick64, &mono) != STATUS_OK) {
-    return 0u;
-  }
-  return mono;
-}
-
-uint32_t time_segment_count(const TimeService *service)
-{
-  return service != NULL ? service->segment_count : 0u;
-}
-
-int32_t time_applied_correction_ppb(const TimeService *service)
-{
-  return service != NULL ? service->correction_ppb : 0;
-}
-
 static void time_append_segment(TimeService *service, uint64_t tick64, uint64_t mono_us)
 {
   uint32_t index;
@@ -111,6 +155,7 @@ static void time_append_segment(TimeService *service, uint64_t tick64, uint64_t 
                                                          service->correction_ppb);
   service->segments[index].discipline_epoch = service->discipline_epoch;
   service->segment_count++;
+  time_publish_fast(service, &service->segments[index]);
 }
 
 static void time_apply_slew(TimeService *service, uint64_t mono_us)
@@ -213,10 +258,12 @@ static Status impl_time_service_init(const TimeConfig *config, TickSource tick_s
 {
   uint64_t tick64 = 0u;
 
-  if (config == NULL || tick_source == NULL || config->tick_hz == 0u ||
+  if (config == NULL || tick_source == NULL || config->tick_hz < TIME_MIN_TICK_HZ ||
       config->time_epoch == 0u) {
     return STATUS_INVALID_ARGUMENT;
   }
+  time_publish_fast(NULL, NULL);
+  time_initialized = 0u;
   memset(&time, 0, sizeof(time));
   time.config = *config;
   if (time.config.pps_timeout_us == 0u) {
@@ -253,15 +300,14 @@ static Status impl_time_service_init(const TimeConfig *config, TickSource tick_s
   time.last_mono_us = 0u;
   time.last_reanchor_mono_us = 0u;
   time.last_slew_mono_us = 0u;
-  time_active = &time;
   time_initialized = 1u;
   return STATUS_OK;
 }
 
 static Status impl_time_service_stop(void)
 {
+  time_publish_fast(NULL, NULL);
   memset(&time, 0, sizeof(time));
-  time_active = NULL;
   time_initialized = 0u;
   return STATUS_OK;
 }
@@ -286,23 +332,6 @@ static Status impl_clock_read(ClockInstant *out)
   out->monotonic_us = mono;
   out->time_epoch = time.config.time_epoch;
   out->reserved = 0u;
-  return STATUS_OK;
-}
-
-static Status impl_clock_now_us(uint64_t *mono_us)
-{
-  ClockInstant instant;
-  Status status;
-
-  if (mono_us == NULL) {
-    return STATUS_INVALID_ARGUMENT;
-  }
-  *mono_us = 0u;
-  status = clock_read(&instant);
-  if (status != STATUS_OK) {
-    return status;
-  }
-  *mono_us = instant.monotonic_us;
   return STATUS_OK;
 }
 
@@ -860,10 +889,12 @@ Status clock_read(ClockInstant *out)
 }
 Status clock_now_us(uint64_t *mono_us)
 {
-  Status result;
-  if (access_lock) access_lock(access_context);
-  result = impl_clock_now_us(mono_us);
-  if (access_unlock) access_unlock(access_context);
+  if (!mono_us) return STATUS_INVALID_ARGUMENT;
+  /* An independently maintained board clock can serve deadline probes from
+   * its published anchor. Standalone platforms still advance on each read. */
+  ClockInstant instant;
+  const Status result = fast_lock ? clock_read_fast(&instant) : clock_read(&instant);
+  *mono_us = instant.monotonic_us;
   return result;
 }
 Status clock_ticks_to_mono_us(uint64_t tick64, uint32_t time_epoch, uint64_t *mono_us)

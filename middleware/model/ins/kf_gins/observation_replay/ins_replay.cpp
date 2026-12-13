@@ -10,11 +10,7 @@
 
 #include <cmath>
 #include <cstring>
-#ifdef FLIGHT_HOST_SIL
-#include <cinttypes>
-#include <cstdio>
-#endif
-#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_M3_COST_PROBE)
+#if defined(FLIGHT_M3_COST_PROBE)
 #include "kfgins/quad_models.hpp"
 #endif
 
@@ -135,26 +131,6 @@ bool observationLess(const ObservationRecord &a, const ObservationRecord &b) {
     return static_cast<std::uint16_t>(a.id.kind) < static_cast<std::uint16_t>(b.id.kind);
 }
 
-#ifdef FLIGHT_HOST_SIL
-void traceGnss(const ObservationRecord &record, const char *path,
-               std::uint64_t imu_time_us, const kfg::Vec3 &observed,
-               const kfg::Vec3 &predicted, kfg::Status status, double nis) {
-    const auto innovation = predicted - observed;
-    std::printf("[gnss-fusion] sample_us=%" PRIu64 " imu_us=%" PRIu64
-                " sequence=%" PRIu32 " journal=%" PRIu32 " path=%s kind=%s"
-                " observed=%.6f,%.6f,%.6f predicted=%.6f,%.6f,%.6f"
-                " innovation=%.6f,%.6f,%.6f result=%d nis=%.6f\n",
-                record.sample_time_us, imu_time_us, record.id.source_sequence,
-                record.journal_sequence, path,
-                record.id.kind == ObservationKind::kGnssPosition ? "position" : "velocity",
-                observed(0, 0), observed(1, 0), observed(2, 0),
-                predicted(0, 0), predicted(1, 0), predicted(2, 0),
-                innovation(0, 0), innovation(1, 0), innovation(2, 0),
-                static_cast<int>(status),
-                status == kfg::kOk || status == kfg::kErrNisRejected ? nis : NAN);
-}
-#endif
-
 kfg::Status applyObservation(kfg::QuadCore &core, const ObservationRecord &record) {
     switch (record.id.kind) {
     case ObservationKind::kGnssPosition: {
@@ -189,32 +165,6 @@ kfg::Status applyObservation(kfg::QuadCore &core, const ObservationRecord &recor
     }
     return kfg::kErrArgument;
 }
-
-#ifdef FLIGHT_HOST_SIL
-kfg::Status applyObservationWithTrace(kfg::QuadCore &core, const ObservationRecord &record,
-                                      const char *path, std::uint64_t imu_time_us) {
-    const bool position = record.id.kind == ObservationKind::kGnssPosition;
-    if (!position && record.id.kind != ObservationKind::kGnssVelocity)
-        return applyObservation(core, record);
-
-    const auto &nominal = core.nominal();
-    auto observed = kfg::vec3(record.a[0], record.a[1], record.a[2]);
-    kfg::Vec3 predicted;
-    if (position) {
-        /* Position in the NED tangent frame at the pre-update INS position. */
-        const auto dr = kfg::earthDR(nominal.pos);
-        observed = kfg::matvec(dr, observed - nominal.pos);
-        predicted = kfg::matvec(dr, kfg::gnssPositionPrediction(nominal, core.config()) - nominal.pos);
-    } else {
-        const auto omega = kfg::vec3(record.omega[0], record.omega[1], record.omega[2]);
-        predicted = kfg::gnssVelocityPrediction(nominal, core.config(), omega);
-    }
-    const auto status = applyObservation(core, record);
-    traceGnss(record, path, imu_time_us, observed, predicted, status,
-              core.diagnostics().last_nis);
-    return status;
-}
-#endif
 
 } // namespace
 
@@ -685,11 +635,7 @@ kfg::Status ReplayEngine::replay(const InsHistory &history, std::uint32_t checkp
                     record.omega[axis]=increment.dtheta(axis,0)/increment.dt;
             }
             M3_AP_BEGIN();
-#ifdef FLIGHT_HOST_SIL
-            const auto observation_status = applyObservationWithTrace(shadow, record, "full", sample_time_us);
-#else
             const auto observation_status = applyObservation(shadow, record);
-#endif
             M3_AP_END(0, record.id.kind);
             if(observation_status!=kfg::kOk && observation_status!=kfg::kErrNisRejected)
                 return observation_status;
@@ -874,11 +820,7 @@ kfg::Status ReplayCursor::step(const InsHistory &h,std::uint64_t target,
             for(unsigned axis=0;axis<3;++axis)
                 observation.omega[axis]=increment_.dtheta(axis,0)/increment_.dt;
         M3_AP_BEGIN();
-#ifdef FLIGHT_HOST_SIL
-        auto result=applyObservationWithTrace(shadow,observation,probe_count_ ? "probe" : "cursor",time_);
-#else
         auto result=applyObservation(shadow,observation);
-#endif
         M3_AP_END(probe_count_ ? 2 : 0, observation.id.kind);
         if(result!=kfg::kOk && result!=kfg::kErrNisRejected) return result;
         const auto kind=static_cast<unsigned>(observation.id.kind);

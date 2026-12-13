@@ -1,11 +1,11 @@
 # Flight 与 FMT-SIM 联机仿真
 
-发布版 ABI 锁默认开启。需要用当前源码契约联机调试时，Host SIL 启动命令可加 `-SkipAbiLock`。板载串口 HIL 可在 `menuconfig` 的 Flight application tasks 中开启 `FLIGHT_SKIP_ABI_LOCK` 后重编。手动关闭后跳过发布版 ABI 锁校验和 `FCU_BUILD_INFO` 的 ABI 指纹上报。其他遥测、线协议和模块间契约校验照常运行。真机构建禁用 HIL 时会启用发布版 ABI 锁。
+发布版 ABI 锁默认开启。板载串口 HIL 可在 `menuconfig` 的 Flight application tasks 中开启 `FLIGHT_SKIP_ABI_LOCK` 后重编。手动关闭后跳过发布版 ABI 锁校验和 `FCU_BUILD_INFO` 的 ABI 指纹上报。其他遥测、线协议和模块间契约校验照常运行。真机构建禁用 HIL 时会启用发布版 ABI 锁。
 
 | 路径 | 数据流 | 本轮证据 |
 |---|---|---|
 | FMT-SIM SIH | 上游发送 MAVLink `HIL_STATE`，FMT-SIM 更新机体位姿 | 原安装的回环端口 14553 已验证画面跟随。本地位置为毫米，垂直分量为高度向上 |
-| FMT-SIM 原生 HIL | FMT-SIM 发送 `FMT_EXTERNAL_STATE`，Host SIL 回传守卫已提交的 `HIL_ACTUATOR_CONTROLS` | 隔离的 Ground 场景 14653 已双向联通，记录了真实机体离地和保护动作 |
+| FMT-SIM 原生 HIL（历史） | FMT-SIM 发送 `FMT_EXTERNAL_STATE`，Host SIL 回传守卫已提交的 `HIL_ACTUATOR_CONTROLS` | 隔离的 Ground 场景 14653 已双向联通，记录了真实机体离地和保护动作 |
 | Flight 标准串口 HIL | UDP 字节流经串口桥交给 `task_sim`，输入为 `HIL_SENSOR` 和 `HIL_GPS` | 飞控本体 USB CDC 通过 150 s 单轴闭环及输入失联保护，39,027 帧全部解析。DAPLink 接 USART1 时仍有坏帧，完整场景待验 |
 
 ## 1. 标准串口 HIL 数据流

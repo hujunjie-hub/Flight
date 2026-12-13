@@ -86,8 +86,8 @@ Status sensor_imu_start(void (*notify)(void))
         return STATUS_NOT_READY;
     }
 
-    /* Record ownership immediately after OPEN. Every later failure is cleaned
-     * through sensor_imu_stop(), which retains the handle if CLOSE fails. */
+    /* Record ownership immediately after OPEN. Later failures unwind through
+     * sensor_imu_stop(), including retryable capture and callback shutdown. */
     imu = device;
 #endif
     if (rt_mq_init(&inject_queue, "hilimu", inject_pool, sizeof(InjectedImu),
@@ -132,18 +132,19 @@ Status sensor_imu_stop(void)
 
     if (imu)
     {
-        /* Do not close a device while it may still own our RX callback.
-         * The callback target is static, but retaining the handle makes the
-         * unregister/close sequence retryable and keeps ownership explicit. */
+        if (rt_device_control(imu, IMU_CTRL_STOP_CAPTURE, RT_NULL) != RT_EOK)
+            return STATUS_NOT_READY;
         if (rt_device_set_rx_indicate(imu, RT_NULL) != RT_EOK)
         {
             return STATUS_NOT_READY;
         }
-        if (rt_device_close(imu) != RT_EOK)
-        {
-            return STATUS_NOT_READY;
-        }
+        /* RT-Thread consumes the open reference even if the final close
+         * reports an error. Capture and callbacks have already been stopped. */
+        rt_device_t device = imu;
         imu = RT_NULL;
+        const rt_err_t result = rt_device_close(device);
+        if (result != RT_EOK && result != -RT_ENOSYS)
+            return STATUS_NOT_READY;
     }
 
     return STATUS_OK;

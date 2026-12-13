@@ -11,7 +11,13 @@ inner=$control/inner_loop/quad_x4
 outer=$control/outer_loop/quad_x4
 fms=middleware/model/fms/quad_x4
 
-"${CC:-cc}" -std=c99 -O2 -Wall -Wextra -Werror -ffp-contract=off -DFLIGHT_HOST_TEST \
+host_cc() {
+    # Intentionally split the extra flags so CI can instrument the test binaries.
+    # shellcheck disable=SC2086
+    "${CC:-cc}" "$@" ${EXTRA_CFLAGS:-}
+}
+
+host_cc -std=c99 -O2 -Wall -Wextra -Werror -ffp-contract=off -DFLIGHT_HOST_TEST \
     -ffunction-sections -fdata-sections \
     -I middleware/contracts -I "$control" -I "$inner" \
     -I middleware/model/fms -I "$fms" \
@@ -42,7 +48,7 @@ for variant in default advanced; do
             "$plan/m5_path_smoother.c" "$plan/minimum_jerk_optimizer.c" \
             "$plan/m5_trajectory_safety.c"
     fi
-    "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -ffp-contract=off \
+    host_cc -std=c11 -O2 -Wall -Wextra -Werror -ffp-contract=off \
         -frounding-math -fexcess-precision=standard \
         -I middleware/contracts -I "$guidance" -I middleware/model/fms \
         tests/control/test_m5_optional.c \
@@ -53,9 +59,10 @@ for variant in default advanced; do
     "$binary"
 done
 
-"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -ffp-contract=off \
+build_pipeline() {
+host_cc -std=c11 -O2 -Wall -Wextra -Werror -ffp-contract=off \
     -frounding-math -fexcess-precision=standard -ffunction-sections -fdata-sections \
-    -DFLIGHT_M5_HOST_PLANNER -DFLIGHT_M5_SOFTWARE_TEST -DFLIGHT_HOST_TEST -DRT_TICK_PER_SECOND=1000 \
+    -DFLIGHT_M5_SOFTWARE_TEST -DFLIGHT_HOST_TEST -DRT_TICK_PER_SECOND=1000 "$@" \
     -I applications/runtime -I applications/tasks -I tests/runtime/stubs \
     -I middleware/contracts -I middleware/sensor -I sensor_device -I "$guidance" \
     -I "$control" -I "$inner" -I middleware/model/fms -I "$fms" \
@@ -64,6 +71,7 @@ done
     applications/runtime/runtime_data.c applications/runtime/runtime_data_snapshot.c \
     applications/runtime/runtime_fault_summary.c \
     applications/tasks/mission/task_mission.c applications/tasks/mpc/task_mpc.c \
+    applications/tasks/actuator/task_actuator.c \
     "$guidance/guidance_update/guidance.c" "$guidance/guidance_update/guidance_config.c" \
     "$guidance/guidance_update/guidance_input_checks.c" "$guidance/pilot_and_landing/pilot_and_landing.c" \
     "$plan/mission_trajectory.c" "$plan/trajectory_math.c" "$plan/trajectory_validation.c" \
@@ -80,6 +88,14 @@ done
     "$inner/attitude_rate_control/attitude_math.c" "$inner/attitude_rate_control/rate_adrc.c" \
     "$inner/control_allocation/control_allocation.c" "$inner/simulation_config/quad_x4_controller_sim_config.c" \
     -Wl,--gc-sections -lm -o "$binary"
+}
+# Synthetic pack thresholds exercise the native hardware qualification path.
+build_pipeline -DFLIGHT_M5_HOST_PLANNER -DFLIGHT_POWER_TASK_TEST -DFLIGHT_INA228 \
+    -DBSP_USING_HARD_I2C2 -DFLIGHT_REQUIRE_BATTERY_POLICY \
+    -DFLIGHT_INA228_ADDRESS=0x40 -DFLIGHT_INA228_SHUNT_UOHM=500 \
+    -DFLIGHT_BATTERY_ARM_MV=11000 -DFLIGHT_BATTERY_LOW_MV=10500 -DFLIGHT_BATTERY_CRITICAL_MV=10000 \
+    applications/tasks/sensor/task_power.c sensor_device/pmu/ina228.c sensor_device/pmu/ina228_device.c \
+    middleware/sensor/sample_acquisition/battery_voltage.c
 "$binary"
 "$binary" --onboard
 "$binary" --position-hold-loss
@@ -87,18 +103,24 @@ done
 "$binary" --position-hold-actuator-fault
 "$binary" --position-hold-fence-loss
 "$binary" --native-safety-inputs
-for scenario in actuator stale-power low-power expired-home navigation control-return; do
+"$binary" --ina228-power-policy
+"$binary" --revocation-retry
+for scenario in actuator staged-actuator stale-power low-power expired-home navigation control-return; do
     "$binary" "--combined-$scenario"
 done
+build_pipeline
+for scenario in land return mission fault; do
+    "$binary" "--sil-$scenario"
+done
 
-"${CC:-cc}" -std=c99 -O2 -Wall -Wextra -Werror -Wno-unused-function \
+host_cc -std=c99 -O2 -Wall -Wextra -Werror -Wno-unused-function \
     -I middleware/contracts -I middleware/param -I middleware/protocol \
     tests/control/test_parameter_restart.c middleware/param/parameter_store.c \
     -lm -o "$binary"
 "$binary"
 
 calibration_journal=middleware/storage/calibration_journal
-"${CC:-cc}" -std=c99 -O2 -Wall -Wextra -Werror -I "$calibration_journal" \
+host_cc -std=c99 -O2 -Wall -Wextra -Werror -I "$calibration_journal" \
     tests/control/test_calibration_journal.c "$calibration_journal/calibration_journal.c" \
     -o "$binary"
 "$binary"

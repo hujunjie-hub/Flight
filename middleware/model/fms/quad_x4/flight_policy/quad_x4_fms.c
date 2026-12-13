@@ -12,7 +12,7 @@
 #include "contract_checks/algorithm_checks.h"
 #include "flight_state_machine/fms_internal.h"
 #include "fms_contract/fms_model.h"
-#ifdef FLIGHT_HOST_SIL
+#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_GCS_SIGNING_ENABLED)
 #include "geofence_geometry/geofence_geometry.h"
 #endif
 
@@ -70,8 +70,7 @@ uint32_t fms_product_mode_required_nav(uint8_t flight_mode)
 static uint8_t g_geo_configured;
 
 #ifdef FLIGHT_HOST_SIL
-/* Called between ticks by the single-threaded SIL scheduler. The board build
- * still installs its product fence table before FMS initialization. */
+/* Called between ticks by the single-threaded SIL scheduler. */
 Status fms_sil_replace_geofences(const ProductGeofenceSnapshot *fences, uint16_t count)
 {
   if (!g_initialized || g_fms.config.payload.output_policy_id != 2u ||
@@ -79,22 +78,68 @@ Status fms_sil_replace_geofences(const ProductGeofenceSnapshot *fences, uint16_t
     return STATUS_NOT_PERMITTED;
   if (count > FMS_MAX_GEOFENCES || (count && !fences))
     return STATUS_INVALID_ARGUMENT;
-  for (uint16_t index = 0; index < count; ++index)
-    if (!fence_geometry_valid(&fences[index]))
+  for (uint16_t i = 0; i < count; ++i)
+    if (!fence_geometry_valid(&fences[i]))
       return STATUS_INVALID_ARGUMENT;
   FmsGeofence next = {.fence_count = count, .revision = g_fms.geofence.revision + 1u};
-  for (uint16_t index = 0; index < count; ++index) {
-    next.fences[index] = fences[index];
-    next.fences[index].fence_revision = next.revision;
+  for (uint16_t i = 0; i < count; ++i) {
+    next.fences[i] = fences[i];
+    next.fences[i].fence_revision = next.revision;
   }
   if (count) {
     const float home_down = g_fms.home.valid ? g_fms.home.snap.position_ned_m[2] : 0.0f;
-    for (uint16_t index = 0; index < g_fms.mission.wp_count; ++index)
-      if (!fms_geofence_contains(&next, g_fms.mission.active.waypoints[index].position_ned_m, home_down))
+    for (uint16_t i = 0; i < g_fms.mission.wp_count; ++i)
+      if (!fms_geofence_contains(&next, g_fms.mission.active.waypoints[i].position_ned_m, home_down))
         return STATUS_NOT_PERMITTED;
   }
   g_fms.geofence = next;
   g_fms.config.payload.geofence_required = count != 0;
+  return STATUS_OK;
+}
+#endif
+
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+static uint16_t g_product_fence_count;
+
+/* Called by the mission owner. Product fences always remain at the front of
+ * the table. All entries are intersected by FMS and guidance. */
+Status fms_model_replace_operational_fences(const ProductGeofenceSnapshot *fences, uint16_t count,
+                                            const NavigationSnapshot *nav)
+{
+  if (!g_initialized || g_fms.flight.arm_state != ARM_STATE_DISARMED ||
+      g_fms.mission.state == MISSION_STATE_RUNNING || g_fms.mission.state == MISSION_STATE_PAUSED)
+    return STATUS_NOT_PERMITTED;
+  if (count > FMS_MAX_GEOFENCES - g_product_fence_count)
+    return STATUS_BUFFER_FULL;
+  if (count && (!fences || !nav || !nav->origin_id ||
+      (nav->core.valid_mask & (NAV_VALID_HORIZONTAL_POSITION | NAV_VALID_VERTICAL_POSITION)) !=
+        (NAV_VALID_HORIZONTAL_POSITION | NAV_VALID_VERTICAL_POSITION)))
+    return STATUS_NOT_READY;
+
+  for (uint16_t i = 0; i < count; ++i) {
+    const ProductGeofenceSnapshot *fence = &fences[i];
+    if (fence->origin_id != nav->origin_id || fence->state_epoch != nav->state_epoch ||
+        !fence_geometry_valid(fence))
+      return STATUS_INVALID_ARGUMENT;
+    const float home_down = g_fms.home.valid ? g_fms.home.snap.position_ned_m[2] :
+                            nav->core.position_ned_m[2];
+    if (!fence_point_valid(fence, nav->core.position_ned_m, home_down) ||
+        (g_fms.home.valid && !fence_point_valid(fence, g_fms.home.snap.position_ned_m, home_down)))
+      return STATUS_NOT_PERMITTED;
+    for (uint16_t wp = 0; wp < g_fms.mission.wp_count; ++wp) {
+      if (!fence_point_valid(fence, g_fms.mission.active.waypoints[wp].position_ned_m, home_down))
+        return STATUS_NOT_PERMITTED;
+    }
+  }
+
+  if (++g_fms.geofence.revision == 0u)
+    ++g_fms.geofence.revision;
+  for (uint16_t i = 0; i < count; ++i) {
+    ProductGeofenceSnapshot *out = &g_fms.geofence.fences[g_product_fence_count + i];
+    *out = fences[i];
+    out->fence_revision = g_fms.geofence.revision;
+  }
+  g_fms.geofence.fence_count = g_product_fence_count + count;
   return STATUS_OK;
 }
 #endif
@@ -197,6 +242,9 @@ Status fms_model_init(const ProductFmsConfig *config)
     fms_engine_stop(&g_fms);
     return STATUS_PROFILE_MISMATCH; /* fail closed: a required fence is missing */
   }
+#ifdef FLIGHT_GCS_SIGNING_ENABLED
+  g_product_fence_count = g_fms.geofence.fence_count;
+#endif
   g_initialized = 1u;
   return STATUS_OK;
 }
@@ -225,6 +273,12 @@ Status fms_model_get_health(FmsHealth *output)
   fms_fill_header(&g_fms, &output->header, MSG_MODULE_HEALTH, FRAME_LOCAL_NED,
                  g_fms.clock.now_us, fms_quad_x4_policy.status_ttl_us);
   return STATUS_OK;
+}
+
+void fms_model_confirm_revocation(const ActuationPermit *accepted)
+{
+  if (g_initialized)
+    fms_permit_confirm_revocation(&g_fms, accepted);
 }
 Status fms_model_authorize_origin_reset(const ContractHeader *candidate,
     uint32_t next_origin,EstimatorResetRequest *out)
@@ -262,73 +316,6 @@ Status fms_model_authorize_origin_reset(const ContractHeader *candidate,
   fms_record_decision(&g_fms,DECISION_ACCEPT,13u,0u);
   return STATUS_OK;
 }
-
-#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
-Status fms_model_authorize_host_ground_recovery(const NavigationSnapshot *current,
-    const HostGroundRecoveryEvidence *evidence, EstimatorResetRequest *out)
-{
-  if (!out) return STATUS_INVALID_ARGUMENT;
-  memset(out, 0, sizeof(*out));
-  if (!current || !evidence) return STATUS_INVALID_ARGUMENT;
-  if (!g_initialized || !g_fms.clock.bound) return STATUS_NOT_READY;
-  const uint64_t now = g_fms.clock.now_us;
-  const uint64_t sample = current->header.timestamp_sample_us;
-  const NavigationSnapshot *reference = &evidence->reference;
-  const uint32_t position_velocity = NAV_VALID_HORIZONTAL_POSITION | NAV_VALID_VERTICAL_POSITION |
-      NAV_VALID_HORIZONTAL_VELOCITY | NAV_VALID_VERTICAL_VELOCITY;
-  const uint32_t needed = position_velocity | NAV_VALID_ATTITUDE | NAV_VALID_BODY_RATE;
-  const uint64_t dwell_us = g_fms.config.payload.landed_dwell_us;
-  if (g_fms.config.payload.output_policy_id != 2u || g_fms.flight.arm_state != ARM_STATE_DISARMED ||
-      g_fms.permit.active || !g_fms.host_contact_since_us ||
-      now - g_fms.host_contact_sample_us > g_fms.policy->status_ttl_us ||
-      now - g_fms.host_contact_since_us < dwell_us ||
-      !current->origin_id || current->origin_id != g_fms.flight.origin_id ||
-      !current->state_epoch || current->state_epoch == UINT32_MAX ||
-      current->state_epoch != g_fms.flight.state_epoch ||
-      reference->origin_id != current->origin_id || reference->state_epoch != current->state_epoch ||
-      current->header.source_id != SOURCE_M3 || current->header.message_type != MSG_NAVIGATION_SNAPSHOT ||
-      reference->header.source_id != SOURCE_PLATFORM || reference->header.message_type != MSG_EXTERNAL_ODOMETRY ||
-      current->header.frame_id != FRAME_LOCAL_NED || reference->header.frame_id != FRAME_LOCAL_NED ||
-      (current->core.valid_mask & position_velocity) == position_velocity) {
-    return STATUS_NOT_PERMITTED;
-  }
-  if (!header_valid(&current->header, now) || !header_valid(&reference->header, now) ||
-      current->header.boot_id != g_fms.clock.boot_id || current->header.time_epoch != g_fms.clock.time_epoch ||
-      !same_clock(&current->header, &reference->header) ||
-      reference->header.timestamp_sample_us != sample || now - sample > 5000u ||
-      !evidence->stationary_since_us || evidence->stationary_since_us > sample ||
-      sample - evidence->stationary_since_us < dwell_us) {
-    return STATUS_STALE_DATA;
-  }
-  const NavStateCore *state = &reference->core;
-  float norm = 0.0f;
-  for (unsigned axis = 0u; axis < 4u; ++axis) norm += state->q_nb_wxyz[axis] * state->q_nb_wxyz[axis];
-  if ((state->valid_mask & needed) != needed || !fms_finite(norm) || fabsf(norm - 1.0f) > 1e-3f ||
-      !fms_finite3(state->position_ned_m) || !fms_finite3(state->velocity_ned_mps) ||
-      !fms_finite3(state->body_rate_frd_radps) ||
-      hypotf(state->velocity_ned_mps[0], state->velocity_ned_mps[1]) > 0.20f ||
-      fabsf(state->velocity_ned_mps[2]) > 0.15f ||
-      hypotf(hypotf(state->body_rate_frd_radps[0], state->body_rate_frd_radps[1]),
-             state->body_rate_frd_radps[2]) > 0.05f) {
-    return STATUS_INVALID_ARGUMENT;
-  }
-  fms_fill_header(&g_fms, &out->header, MSG_ESTIMATOR_RESET_REQUEST, FRAME_LOCAL_NED, sample, 5000u);
-  if (out->header.valid_until_us > current->header.valid_until_us)
-    out->header.valid_until_us = current->header.valid_until_us;
-  if (out->header.valid_until_us > reference->header.valid_until_us)
-    out->header.valid_until_us = reference->header.valid_until_us;
-  out->reset_type = RESET_TYPE_INITIALIZE;
-  out->initial_source = RESET_SOURCE_PROVIDED_STATE;
-  out->valid_initial_state_mask = needed;
-  out->initial_state.valid_mask = needed;
-  memcpy(out->initial_state.position_ned_m, state->position_ned_m, sizeof(state->position_ned_m));
-  memcpy(out->initial_state.velocity_ned_mps, state->velocity_ned_mps, sizeof(state->velocity_ned_mps));
-  memcpy(out->initial_state.q_nb_wxyz, state->q_nb_wxyz, sizeof(state->q_nb_wxyz));
-  memcpy(out->initial_state.body_rate_frd_radps, state->body_rate_frd_radps, sizeof(state->body_rate_frd_radps));
-  fms_record_decision(&g_fms, DECISION_ACCEPT, 13u, 0u);
-  return STATUS_OK;
-}
-#endif
 
 Status fms_model_stop(void)
 {

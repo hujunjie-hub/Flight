@@ -11,6 +11,16 @@
 #include <string.h>
 #include "flight_state_machine/fms_internal.h"
 
+uint8_t fms_first_reference_within_window(const FmsEngine *e, uint64_t now_us)
+{
+  uint64_t window_us = e->config.payload.first_reference_timeout_us;
+  if (window_us == 0u || window_us > 200000u) {
+    window_us = FMS_ARM_REFERENCE_WINDOW_US;
+  }
+  return (uint8_t)(now_us >= e->flight.arming_start_us &&
+                   now_us - e->flight.arming_start_us <= window_us);
+}
+
 void fms_permit_init(FmsEngine *e)
 {
   memset(&e->permit, 0, sizeof(e->permit));
@@ -158,7 +168,7 @@ static void fms_permit_sign(FmsEngine *e, const FmsInputs *in, uint8_t scope,
     return; /* no navigation state that a permit could be bound to */
   }
   if (e->permit.revoked_pending != 0u) {
-    return; /* a revocation must be observable for one cycle before any new permit */
+    return; /* M7 must confirm the high watermark before any new permit */
   }
 
   if (reference_expires_us != 0u && reference_expires_us < expires) {
@@ -261,24 +271,19 @@ void fms_permit_tick(FmsEngine *e, const FmsInputs *in)
     return;
   }
 
-  if (e->flight.control_link_established == 0u) {
-    uint64_t window_us = e->config.payload.first_reference_timeout_us;
-    if (window_us == 0u || window_us > 200000u) {
-      window_us = FMS_ARM_REFERENCE_WINDOW_US;
-    }
-    if (now - e->flight.arming_start_us > window_us) {
-      /* Absolute first-reference window elapsed: no motion, controlled ground stop. */
-      if (e->land.state == LANDED_STATE_LANDED) {
-        fms_permit_ground_disarm(e);
-      } else {
-        fms_permit_revoke(e, 21u);
-        if (e->flight.failsafe_level < FAILSAFE_ACTION_REQUIRED) {
-          e->flight.failsafe_level = FAILSAFE_ACTION_REQUIRED;
-          fms_record_decision(e, DECISION_FORCE_SAFE_ACTION, 21u, 0u);
-        }
+  if (e->flight.control_link_established == 0u &&
+      !fms_first_reference_within_window(e, now)) {
+    e->flight.failsafe_evidence |= FMS_EVIDENCE_FIRST_REFERENCE_TIMEOUT;
+    if (e->land.state == LANDED_STATE_LANDED) {
+      fms_permit_ground_disarm(e);
+    } else {
+      fms_permit_revoke(e, 21u);
+      if (e->flight.failsafe_level < FAILSAFE_ACTION_REQUIRED) {
+        e->flight.failsafe_level = FAILSAFE_ACTION_REQUIRED;
+        fms_record_decision(e, DECISION_FORCE_SAFE_ACTION, 21u, 0u);
       }
-      return;
     }
+    return;
   }
 
   control_ready = (uint8_t)(e->flight.flight_mode != FLIGHT_MODE_NONE &&
@@ -324,7 +329,6 @@ void fms_permit_fill(FmsEngine *e, ActuationPermit *out)
     out->permit_expires_at_us = e->clock.now_us;
     out->reason_code = e->permit.reason_code;
     out->output_policy_id = e->permit.output_policy_id;
-    e->permit.revoked_pending = 0u; /* published once, then invalid */
     return;
   }
   if (e->permit.active == 0u) {
@@ -341,4 +345,17 @@ void fms_permit_fill(FmsEngine *e, ActuationPermit *out)
   out->permit_expires_at_us = e->permit.expires_at_us;
   out->reason_code = 0u;
   out->output_policy_id = e->permit.output_policy_id;
+}
+
+void fms_permit_confirm_revocation(FmsEngine *e, const ActuationPermit *accepted)
+{
+  if (e->permit.revoked_pending && accepted &&
+      accepted->header.message_type == MSG_ACTUATION_PERMIT &&
+      accepted->header.source_id == SOURCE_M4 &&
+      accepted->header.boot_id == e->clock.boot_id &&
+      accepted->header.time_epoch == e->clock.time_epoch &&
+      accepted->permit_flags == PERMIT_FLAG_REVOKED &&
+      accepted->permit_epoch == e->permit.epoch) {
+    e->permit.revoked_pending = 0u;
+  }
 }

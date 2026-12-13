@@ -106,7 +106,7 @@ $$
 t_{\mathrm{permit,exp}}=\min(t_{\mathrm{now}}+25\,\mathrm{ms},\,t_{\mathrm{ref,exp}}).
 $$
 
-READY 参考取得匹配的有效许可即可消费，M5 随后确认 ACTIVE。撤销先交 M7，旧快照即使还能读到也无法恢复旧许可。[签发与撤销](../middleware/model/fms/quad_x4/flight_safety/actuation_permit.c)
+READY 参考取得匹配的有效许可即可消费，M5 随后确认 ACTIVE。M4 保留撤销直至 M7 确认该代次，期间暂停签发替代许可。送达失败时 M7 先抑制旧需求，M4 在后续周期重试。确认后，M7 保留撤销高水位以拒绝旧许可。[签发与撤销](../middleware/model/fms/quad_x4/flight_safety/actuation_permit.c)
 
 ### 5.2 接地确认与地面停止
 

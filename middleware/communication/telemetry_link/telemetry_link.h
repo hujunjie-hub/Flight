@@ -48,5 +48,8 @@ void telemetry_link_print_diagnostics(void);
  * ELRS reception stays on its own UART. */
 Status telemetry_link_release_radio(void);
 Status telemetry_link_reclaim_radio(void);
+/* Runtime owns both serial links. Reopen lazily in the next session. */
+void telemetry_link_start(bool use_radio);
+Status telemetry_link_stop(void);
 
 #endif

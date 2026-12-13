@@ -51,6 +51,8 @@ bool data_radio_close(void)
     return true;
 }
 
+bool data_radio_stop(void) { return data_radio_close(); }
+
 size_t data_radio_read(uint8_t *buffer, size_t capacity)
 {
 #ifdef FLIGHT_GCS_SIGNING_ENABLED
@@ -74,6 +76,7 @@ size_t data_radio_write(const uint8_t *data, size_t length)
 }
 
 bool elrs_open(void) { return true; }
+bool elrs_close(void) { return true; }
 size_t elrs_read(uint8_t *buffer, size_t capacity)
 {
     (void)buffer;

@@ -1,19 +1,17 @@
 #include "runtime_internal.h"
 
 #ifdef FLIGHT_GCS_SIGNING_ENABLED
-#include "board.h"
 #include "board_identity.h"
 #include "mavlink/gcs_provision.h"
 #include "telemetry_link/telemetry_link.h"
-#include <drivers/mtd_nor.h>
+#include "ports/nor_storage.h"
 
-enum { REPLAY_BASE = 0x100000u, KEY_SECTOR = 7u };
+static NorRegion replay_region;
 #define MAVLINK_EPOCH_NS UINT64_C(1420070400000000000)
 #define NS_PER_SIGNING_TICK UINT64_C(10000)
 #define REPLAY_RESERVATION_TICKS UINT64_C(500000)
 #define MAX_SIGNING_TIMESTAMP UINT64_C(0xffffffffffff)
 
-extern const uint8_t __gcs_credential_start[GCS_CREDENTIAL_BYTES];
 static MavlinkSigningCredential credential;
 static GcsReplayJournal journal;
 /* Shared between the radio and the low-priority NOR owner. 64-bit loads and
@@ -24,17 +22,17 @@ static bool retry_wait;
 
 static bool nor_read(void *device, uint32_t offset, uint8_t *bytes, size_t size)
 {
-    return rt_mtd_nor_read(device, REPLAY_BASE + offset, bytes, size) == (rt_ssize_t)size;
+    return nor_region_read(device, offset, bytes, size);
 }
 
 static bool nor_program(void *device, uint32_t offset, const uint8_t *bytes, size_t size)
 {
-    return rt_mtd_nor_write(device, REPLAY_BASE + offset, bytes, size) == (rt_ssize_t)size;
+    return nor_region_program(device, offset, bytes, size);
 }
 
 static bool nor_erase(void *device, uint32_t offset)
 {
-    return rt_mtd_nor_erase_block(device, REPLAY_BASE + offset, GCS_REPLAY_SECTOR_BYTES) == RT_EOK;
+    return nor_region_erase(device, offset);
 }
 
 static uint64_t signing_clock(void *context)
@@ -64,24 +62,16 @@ static bool reserve_floor(void *context, uint32_t epoch, uint64_t timestamp)
 bool runtime_gcs_provision_load(void)
 {
     static const GcsReplayOps ops = {nor_read, nor_program, nor_erase};
-    /* Hardware protection is configured by the factory, before firmware boot.
-     * The field image does not erase flash or write option bytes. */
-    const uint32_t rdp = FLASH->OPTSR_CUR & FLASH_OPTSR_RDP;
-    if ((rdp != OB_RDP_LEVEL_1 && rdp != OB_RDP_LEVEL_2) ||
-        (FLASH->WPSN_CUR1 & (UINT32_C(1) << KEY_SECTOR)))
+    const uint8_t *record = board_factory_credential_record();
+    if (!record)
         return false;
     uint32_t uid[3];
     board_hardware_uid(uid);
-    if (!gcs_credential_decode(__gcs_credential_start, uid, &credential))
+    if (!gcs_credential_decode(record, uid, &credential))
         return false;
-    const rt_device_t device = rt_device_find("nor0");
-    if (!device || device->type != RT_Device_Class_MTD)
-        return false;
-    struct rt_mtd_nor_device *nor = RT_MTD_NOR_DEVICE(device);
-    if (nor->block_size != GCS_REPLAY_SECTOR_BYTES ||
-        nor->block_start > REPLAY_BASE / GCS_REPLAY_SECTOR_BYTES ||
-        nor->block_end < REPLAY_BASE / GCS_REPLAY_SECTOR_BYTES + GCS_REPLAY_SECTORS ||
-        !gcs_replay_open(&journal, &ops, nor, &credential))
+    if (nor_region_size(NOR_SIGNING_REPLAY) != GCS_REPLAY_SECTOR_BYTES * GCS_REPLAY_SECTORS ||
+        !nor_region_open(&replay_region, NOR_SIGNING_REPLAY) ||
+        !gcs_replay_open(&journal, &ops, &replay_region, &credential))
         return false;
     requested_until = reserved_until = journal.floor;
     return telemetry_link_configure_signing(&credential, journal.floor, reserve_floor, signing_clock, NULL);

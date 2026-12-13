@@ -25,6 +25,7 @@ static uint16_t channels[16];
 static uint64_t last_frame_us;
 static uint8_t link_quality;
 static bool received_frame;
+static bool standard_rc_was_fresh;
 
 #ifdef FLIGHT_NATIVE_RC_INPUT
 enum { RC_INPUT_TTL_US = 60000, RC_SWITCH_STABLE_US = 150000 };
@@ -159,6 +160,7 @@ void comm_rc_reset(void)
     last_frame_us = 0u;
     link_quality = 0u;
     received_frame = false;
+    standard_rc_was_fresh = false;
 #ifdef FLIGHT_NATIVE_RC_INPUT
     static const char *const names[4][4] = {
         {"RC_MIN_1", "RC_MAX_1", "RC_TRIM_1", "RC_REV_1"},
@@ -310,7 +312,6 @@ void comm_rc_publish_status(uint8_t *payload)
     telemetry_link_send(FCU_RC_INPUT_STATUS_ID, FCU_RC_INPUT_STATUS_CRC,
                         payload, FCU_RC_INPUT_STATUS_LEN);
 
-    static bool standard_rc_was_fresh;
     if (!fresh && !standard_rc_was_fresh)
         return;
     standard_rc_was_fresh = fresh;

@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 bool elrs_open(void);
+bool elrs_close(void);
 size_t elrs_read(uint8_t *buffer, size_t capacity);
 uint32_t elrs_poll_channels(uint16_t out_channels[16], uint8_t *out_link_quality);
 #define ELRS_RSSI_UNKNOWN ((int16_t)-32768)

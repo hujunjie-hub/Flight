@@ -1,13 +1,14 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "runtime_data_lifecycle_test_stub.h"
+#include "runtime_internal.h"
 
 typedef struct { const char *name; unsigned active; } ResourceRecord;
 static const char *fail_init_name;
 static const char *fail_wakeup_limit_name;
 static const char *fail_detach_name;
 static unsigned detach_calls;
+static bool quiesce_on_mutex_take;
 static const char *const resource_names[] = {
     "nor_event", "log_event", "fltmeas", "fltreq",
     "fltevent", "mpc_event", "plan_event", "imu_event", "runtime_data"
@@ -50,9 +51,30 @@ rt_err_t rt_mutex_init(struct rt_mutex *mutex, const char *name, unsigned flag)
 }
 rt_err_t rt_mutex_detach(struct rt_mutex *mutex)
 {
+    assert(mutex->count == 0u);
     rt_err_t result = mark_detach(mutex->name);
     if (result == RT_EOK) mutex->initialized = 0;
     return result;
+}
+rt_base_t rt_hw_interrupt_disable(void) { return 0; }
+void rt_hw_interrupt_enable(rt_base_t level) { assert(level == 0); }
+rt_err_t rt_mutex_take(struct rt_mutex *mutex, rt_int32_t wait)
+{
+    (void)wait;
+    assert(mutex->initialized && mutex->count == 0u);
+    if (quiesce_on_mutex_take) {
+        assert(!runtime_data_quiesce());
+        assert(runtime_data_deinit() == STATUS_NOT_READY);
+        return RT_ERROR;
+    }
+    ++mutex->count;
+    return RT_EOK;
+}
+rt_err_t rt_mutex_release(struct rt_mutex *mutex)
+{
+    assert(mutex->initialized && mutex->count == 1u);
+    --mutex->count;
+    return RT_EOK;
 }
 rt_err_t rt_sem_init(struct rt_semaphore *sem, const char *name, unsigned value, unsigned flag)
 {
@@ -167,11 +189,33 @@ static void test_partial_init_cleanup_failure_remains_owned(void)
     assert(!resource_active("imu_event"));
     assert(!resource_active("runtime_data"));
 }
+
+static void test_quiesce_drains_holders_and_waiters(void)
+{
+    assert(runtime_data_init(1000u) == RT_EOK);
+    assert(runtime_data_lock(0));
+    assert(!runtime_data_quiesce());
+    assert(!runtime_data_lock(0));
+    const unsigned before = detach_calls;
+    assert(runtime_data_deinit() == STATUS_NOT_READY && detach_calls == before);
+    runtime_data_unlock();
+    assert(runtime_data_quiesce());
+    assert(runtime_data_deinit() == STATUS_OK);
+
+    assert(runtime_data_init(2000u) == RT_EOK);
+    quiesce_on_mutex_take = true;
+    assert(!runtime_data_lock(1));
+    quiesce_on_mutex_take = false;
+    assert(!runtime_data_lock(0));
+    assert(runtime_data_deinit() == STATUS_OK);
+    assert_active_suffix(RESOURCE_COUNT);
+}
 int main(void)
 {
     test_each_ipc_init_failure_unwinds_acquired_resources();
     test_each_ipc_detach_failure_stops_the_suffix();
     test_partial_init_cleanup_failure_remains_owned();
+    test_quiesce_drains_holders_and_waiters();
     puts("RuntimeData IPC lifecycle tests: PASS");
     return 0;
 }

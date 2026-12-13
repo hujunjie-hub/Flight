@@ -1,10 +1,11 @@
-/* Low-priority flight recorder. This task alone calls the SD filesystem. */
+/* Low-priority flight recorder. Runtime can retry unmount after this task joins. */
 #define DBG_TAG "flight.log"
 #define DBG_LVL DBG_INFO
 
 #include "task_config.h"
 #include "runtime_internal.h"
 #include "task_log_export.h"
+#include "task_log_storage.h"
 #include "sample_acquisition/sensor_input.h"
 #include <dfs_file.h>
 #include <dfs_fs.h>
@@ -12,7 +13,6 @@
 #include <rtdbg.h>
 #include <sys/statfs.h>
 
-#define LOG_SD_DEVICE "sd"
 #define LOG_ROOT "/LOG"
 #define LOG_TIME_FORMAT "%u.%06u"
 #define LOG_TIME_ARGS(us) (unsigned)((us) / 1000000u), (unsigned)((us) % 1000000u)
@@ -49,9 +49,10 @@ typedef struct {
     uint32_t next_directory;
     uint32_t active_directory;
     uint32_t bytes;
-    bool mounted;
+    RuntimeEvent pending_event;
     bool state_open;
     bool events_open;
+    bool event_pending;
 } LogSession;
 
 /* Free space of the mounted SD card, refreshed on every flush. UINT32_MAX
@@ -86,24 +87,23 @@ static bool log_write(LogSession *session, struct dfs_file *file, const char *da
     return true;
 }
 
-static void log_close(LogSession *session)
+static Status log_close(LogSession *session)
 {
 #ifdef FLIGHT_GCS_SIGNING_ENABLED
     log_export_worker_close();
 #endif
     if (session->events_open)
     {
-        (void)dfs_file_close(&session->events);
+        task_log_storage_close(&session->events);
         session->events_open = false;
     }
     if (session->state_open)
     {
-        (void)dfs_file_close(&session->state);
+        task_log_storage_close(&session->state);
         session->state_open = false;
     }
-    if (session->mounted && dfs_unmount("/") == 0)
-        session->mounted = false;
     sd_free_kib = UINT32_MAX;
+    return task_log_storage_release();
 }
 
 static int log_create_directory(const char *path)
@@ -121,9 +121,8 @@ static bool log_open(LogSession *session)
     char directory[sizeof(LOG_ROOT "/F1234567")];
     char path[sizeof(LOG_ROOT "/F1234567/EVENTS.CSV")];
 
-    if (session->mounted || dfs_mount(LOG_SD_DEVICE, "/", "elm", 0, RT_NULL) != 0)
+    if (!task_log_storage_mount())
         return false;
-    session->mounted = true;
     session->bytes = 0;
     const int root_result = log_create_directory(LOG_ROOT);
     if (root_result != 0 && root_result != -EEXIST)
@@ -223,14 +222,10 @@ static bool log_state(LogSession *session, const ClockInstant *clock)
     const float *requested = demand.demand.motor_thrust_n;
     const float *committed = receipt.committed_demand.motor_thrust_n;
     char row[768];
-    const int length = rt_snprintf(row, sizeof(row),
+    /* Keep each variadic argument frame small. The row is still written once. */
+    const int prefix = rt_snprintf(row, sizeof(row),
         LOG_BOOT_FORMAT "," LOG_TIME_FORMAT "," LOG_TIME_FORMAT ",%u,%u,%d,%d,%d,%d,%d,%d,"
-        LOG_TIME_FORMAT ",%u,%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,"
-        LOG_TIME_FORMAT ",%u,%u,%u,%u,%u,%u,"
-        LOG_TIME_FORMAT ",%u,%u,%d,%d,%d,%d,"
-        LOG_TIME_FORMAT ",%u,%u,%d,%d,%d,%d,%u,%u,"
-        "%u,%u,%d,%u," LOG_TIME_FORMAT ",%u,%u,%u,%u,%u,"
-        "%u,%d,%u,%u,%u,%u,%u\n",
+        LOG_TIME_FORMAT ",%u,%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,",
         LOG_BOOT_ARGS(clock->boot_id), LOG_TIME_ARGS(clock->monotonic_us),
         LOG_TIME_ARGS(imu.header.timestamp_sample_us), (unsigned)imu.sample_sequence,
         (unsigned)imu.quality_flags,
@@ -241,7 +236,17 @@ static bool log_state(LogSession *session, const ClockInstant *clock)
         log_scaled(position[0], 1000), log_scaled(position[1], 1000), log_scaled(position[2], 1000),
         log_scaled(velocity[0], 1000), log_scaled(velocity[1], 1000), log_scaled(velocity[2], 1000),
         log_scaled(quaternion[0], 1000000), log_scaled(quaternion[1], 1000000),
-        log_scaled(quaternion[2], 1000000), log_scaled(quaternion[3], 1000000),
+        log_scaled(quaternion[2], 1000000), log_scaled(quaternion[3], 1000000));
+    if (prefix <= 0 || (size_t)prefix >= sizeof(row))
+        return false;
+
+    const size_t remaining = sizeof(row) - (size_t)prefix;
+    const int suffix = rt_snprintf(row + prefix, remaining,
+        LOG_TIME_FORMAT ",%u,%u,%u,%u,%u,%u,"
+        LOG_TIME_FORMAT ",%u,%u,%d,%d,%d,%d,"
+        LOG_TIME_FORMAT ",%u,%u,%d,%d,%d,%d,%u,%u,"
+        "%u,%u,%d,%u," LOG_TIME_FORMAT ",%u,%u,%u,%u,%u,"
+        "%u,%d,%u,%u,%u,%u,%u\n",
         LOG_TIME_ARGS(fms.header.timestamp_sample_us), (unsigned)fms.arm_state,
         (unsigned)fms.flight_mode, (unsigned)fms.authority, (unsigned)fms.failsafe_level,
         (unsigned)fms.mission_state, (unsigned)fms.active_mission_id,
@@ -260,30 +265,43 @@ static bool log_state(LogSession *session, const ClockInstant *clock)
         (unsigned)voltage_mv, (int)current_ca, (unsigned)battery_energy, (unsigned)guidance_state,
         (unsigned)guidance_reason, (unsigned)permit_reason, (unsigned)actuator_fault);
 
-    return length > 0 && (size_t)length < sizeof(row) &&
-        log_write(session, &session->state, row, (size_t)length);
+    return suffix > 0 && (size_t)suffix < remaining &&
+        log_write(session, &session->state, row, (size_t)prefix + (size_t)suffix);
+}
+
+static void log_count_dropped_event(void)
+{
+    const rt_base_t level = rt_hw_interrupt_disable();
+    ++runtime_stats.log_event_drops;
+    rt_hw_interrupt_enable(level);
 }
 
 static bool log_events(LogSession *session)
 {
-    RuntimeEvent event;
-    for (unsigned count = 0; count < LOG_EVENTS_PER_CYCLE && runtime_data_take_log_event(&event); ++count)
+    for (unsigned count = 0; count < LOG_EVENTS_PER_CYCLE; ++count)
     {
+        if (!session->event_pending && !runtime_data_take_log_event(&session->pending_event))
+            break;
+        session->event_pending = true;
+        const RuntimeEvent *event = &session->pending_event;
         char row[160];
         const int length = rt_snprintf(row, sizeof(row),
             LOG_BOOT_FORMAT "," LOG_TIME_FORMAT ",%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
-            LOG_BOOT_ARGS(event.boot_id), LOG_TIME_ARGS(event.time_us), (unsigned)event.event_id,
-            (unsigned)event.source_id, (unsigned)event.reason_namespace, (unsigned)event.reason_code,
-            (unsigned)event.severity, (unsigned)event.authority_epoch, (unsigned)event.directive_epoch,
-            (unsigned)event.permit_epoch, (unsigned)event.time_epoch);
-        if (length <= 0 || (size_t)length >= sizeof(row) ||
-            !log_write(session, &session->events, row, (size_t)length))
+            LOG_BOOT_ARGS(event->boot_id), LOG_TIME_ARGS(event->time_us), (unsigned)event->event_id,
+            (unsigned)event->source_id, (unsigned)event->reason_namespace, (unsigned)event->reason_code,
+            (unsigned)event->severity, (unsigned)event->authority_epoch, (unsigned)event->directive_epoch,
+            (unsigned)event->permit_epoch, (unsigned)event->time_epoch);
+        if (length <= 0 || (size_t)length >= sizeof(row))
         {
-            rt_base_t level = rt_hw_interrupt_disable();
-            runtime_stats.log_event_drops++;
-            rt_hw_interrupt_enable(level);
+            log_count_dropped_event();
+        }
+        else if (!log_write(session, &session->events, row, (size_t)length))
+        {
+            /* A short write may leave a partial line. Retry the same event
+             * in the next log session, before consuming another queue entry. */
             return false;
         }
+        session->event_pending = false;
     }
     return true;
 }
@@ -309,7 +327,7 @@ static void task_logger_entry(void *parameter)
             if (!storage_unavailable)
                 LOG_W("SD recording unavailable; retrying");
             storage_unavailable = true;
-            log_close(&session);
+            (void)log_close(&session);
             runtime_delay_while_running(LOG_RETRY_MS);
             continue;
         }
@@ -358,7 +376,7 @@ static void task_logger_entry(void *parameter)
 #endif
         }
         runtime_stats.sd_recording = false;
-        log_close(&session);
+        const Status closed = log_close(&session);
         if (!write_ok)
         {
             runtime_stats.sd_write_errors++;
@@ -366,7 +384,11 @@ static void task_logger_entry(void *parameter)
             storage_unavailable = true;
             runtime_delay_while_running(LOG_RETRY_MS);
         }
+        else if (closed != STATUS_OK)
+            runtime_delay_while_running(LOG_RETRY_MS);
     }
+    if (session.event_pending)
+        log_count_dropped_event();
 }
 
 /* The kernel initializes the stack. SDMMC DMA uses the driver's staging buffer. */

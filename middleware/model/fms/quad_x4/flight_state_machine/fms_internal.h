@@ -107,7 +107,7 @@ typedef struct {
   ProductMissionPayload active;
 } FmsMission;
 
-#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+#if defined(FLIGHT_HOST_TEST)
 typedef struct {
   float position_ned_m[3];
   float yaw_rad;
@@ -126,7 +126,7 @@ typedef struct {
 
 typedef struct {
   uint8_t active;              /* permit currently published/valid */
-  uint8_t revoked_pending;     /* publish REVOKED once, then invalid */
+  uint8_t revoked_pending;     /* retain until the guard confirms this epoch */
   uint8_t scope;               /* PERMIT_SCOPE_* */
   uint8_t reference_ready;     /* READY or ACTIVE guidance accepted */
   uint16_t output_policy_id;
@@ -269,10 +269,8 @@ typedef struct {
   FmsFlight flight;
   FmsAuthority authority;
   FmsMission mission;
-#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+#if defined(FLIGHT_HOST_TEST)
   FmsRouteSegment route;
-  uint64_t host_contact_since_us;
-  uint64_t host_contact_sample_us;
 #endif
   FmsPermit permit;
   FmsLand land;
@@ -315,7 +313,7 @@ void fms_ack(FmsEngine *e, FmsOutputView *out, const OperationRequest *req,
 uint8_t fms_capable_for_mode(const FmsEngine *e, const FmsInputs *in, uint8_t mode, uint8_t entering);
 uint32_t fms_mode_required_nav(uint8_t mode);
 uint8_t fms_mode_is_pilot(uint8_t mode);
-#if defined(FLIGHT_HOST_SIL) || defined(FLIGHT_HOST_TEST)
+#if defined(FLIGHT_HOST_TEST)
 void fms_route_segment_tick(FmsEngine *e, const FmsInputs *in);
 #endif
 
@@ -325,7 +323,6 @@ Status fms_engine_init_configured(FmsEngine *e, const ProductFmsConfig *config,
                                   uint8_t preserve_geofence);
 Status fms_engine_update(FmsEngine *e, const FmsInputView *in, FmsOutputView *out);
 void fms_engine_stop(FmsEngine *e);
-Status fms_engine_set_geofence(FmsEngine *e, const ProductGeofenceSnapshot *fence);
 
 /* ---- mission (mission_lifecycle.c) ---- */
 void fms_mission_init(FmsEngine *e);
@@ -351,10 +348,12 @@ uint8_t fms_mode_transition(FmsEngine *e, uint8_t mode, const FmsInputs *in,
 void fms_failsafe_update(FmsEngine *e, const FmsInputs *in);
 
 /* ---- permit (actuation_permit.c) ---- */
+uint8_t fms_first_reference_within_window(const FmsEngine *e, uint64_t now_us);
 void fms_permit_init(FmsEngine *e);
 void fms_permit_tick(FmsEngine *e, const FmsInputs *in);
 void fms_permit_revoke(FmsEngine *e, uint16_t reason);
 void fms_permit_fill(FmsEngine *e, ActuationPermit *out);
+void fms_permit_confirm_revocation(FmsEngine *e, const ActuationPermit *accepted);
 
 /* ---- support submodules (fms_safety.c) ---- */
 void fms_land_init(FmsEngine *e);

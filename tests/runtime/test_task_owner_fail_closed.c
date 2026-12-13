@@ -15,7 +15,9 @@ static unsigned guard_stop_calls;
 static unsigned inhibit_calls;
 static unsigned runtime_stop_calls;
 static unsigned event_calls;
+static unsigned event_reason;
 static unsigned watchdog_calls;
+static bool watchdog_ok;
 static unsigned frame_boundary_calls;
 static unsigned apply_calls;
 static uint32_t applied_permit;
@@ -41,10 +43,11 @@ uint64_t runtime_data_get_heartbeat(RuntimeOwner owner)
 }
 int runtime_data_lock(rt_int32_t wait) { (void)wait; return 1; }
 void runtime_data_unlock(void) {}
-void runtime_data_record_event(unsigned source, unsigned ns, unsigned reason,
-                               unsigned severity, uint64_t now)
+void runtime_record_shutdown_fault(unsigned reason, uint64_t now)
 {
-    (void)source; (void)ns; (void)reason; (void)severity; (void)now;
+    assert(guard_stop_calls == 1u && inhibit_calls == 1u && runtime_stop_calls == 0u);
+    assert(now == fake_now_us);
+    event_reason = reason;
     ++event_calls;
 }
 bool runtime_bench_inhibit_active(void) { return false; }
@@ -83,7 +86,11 @@ Status actuator_get_commit_receipt(ActuatorCommitReceipt *receipt)
 {
     (void)receipt; ++receipt_calls; return STATUS_OK;
 }
-void watchdog_keepalive(void) { ++watchdog_calls; }
+bool watchdog_keepalive(void)
+{
+    ++watchdog_calls;
+    return watchdog_ok;
+}
 
 rt_tick_t rt_tick_get(void) { return 0u; }
 rt_tick_t rt_tick_from_millisecond(rt_int32_t milliseconds)
@@ -117,7 +124,10 @@ static void reset_state(void)
     inhibit_calls = 0u;
     runtime_stop_calls = 0u;
     event_calls = 0u;
+    event_reason = 0u;
     watchdog_calls = 0u;
+    watchdog_ok = true;
+    fake_now_us = 1000000u;
     frame_boundary_calls = 0u;
     apply_calls = 0u;
     applied_permit = 0u;
@@ -138,7 +148,7 @@ static void test_actuator_owner_fails_closed_on_unexpected_exit(void)
     assert(guard_stop_calls == 1u);
     assert(inhibit_calls == 1u);
     assert(runtime_stop_calls == 1u);
-    assert(event_calls == 1u);
+    assert(event_calls == 1u && event_reason == RUNTIME_SUPERVISOR_TASK_EXIT);
     assert(runtime_stats.deadline_misses == 1u);
     assert(runtime_stats.last_error == STATUS_DEADLINE_MISSED);
     assert(frame_boundary_calls == 0u && apply_calls == 0u);
@@ -160,6 +170,22 @@ static void test_supervisor_is_fallback_if_actuator_owner_exits(void)
     assert(runtime_stats.deadline_misses == 1u);
     assert(runtime_stats.last_error == STATUS_DEADLINE_MISSED);
     assert(watchdog_calls == 0u);
+}
+
+static void test_actuator_owner_stops_before_consuming_work_without_clock(void)
+{
+    reset_state();
+    fake_now_us = 0u;
+    runtime_data.have_demand = 1u;
+    heartbeats[RUNTIME_OWNER_ACTUATOR] = 999000u;
+
+    task_actuator.entry(NULL);
+
+    assert(guard_stop_calls == 1u && inhibit_calls == 1u && runtime_stop_calls == 1u);
+    assert(event_calls == 1u && event_reason == RUNTIME_SUPERVISOR_CLOCK_FAILED);
+    assert(runtime_stats.last_error == STATUS_NOT_READY && runtime_stats.deadline_misses == 0u);
+    assert(runtime_data.have_demand && heartbeats[RUNTIME_OWNER_ACTUATOR] == 999000u);
+    assert(frame_boundary_calls == 0u && apply_calls == 0u && poll_calls == 0u);
 }
 
 static void test_normal_operation_does_not_trip_unexpected_exit_path(void)
@@ -200,11 +226,41 @@ static void test_actuator_reads_current_permit_and_ground_stop(void)
     }
 }
 
+static void test_supervisor_stops_on_stale_owner_or_watchdog_failure(void)
+{
+    for (unsigned scenario = 0; scenario < 3u; ++scenario) {
+        reset_state();
+        for (unsigned i = 0; i < RUNTIME_OWNER_COUNT; ++i)
+            heartbeats[i] = fake_now_us;
+        unsigned expected_reason;
+        if (scenario == 0u) {
+            heartbeats[RUNTIME_OWNER_MPC] -= 500001u;
+            runtime_stats.deadline_misses = 5u; /* Prior incidents do not suppress evidence. */
+            expected_reason = RUNTIME_SUPERVISOR_HEARTBEAT_BASE + RUNTIME_OWNER_MPC;
+        } else if (scenario == 1u) {
+            fake_now_us = 0u;
+            expected_reason = RUNTIME_SUPERVISOR_CLOCK_FAILED;
+        } else {
+            watchdog_ok = false;
+            expected_reason = RUNTIME_SUPERVISOR_WATCHDOG_FAILED;
+        }
+        task_supervisor.entry(NULL);
+        assert(guard_stop_calls == 1u && inhibit_calls == 1u && runtime_stop_calls == 1u);
+        assert(event_calls == 1u);
+        assert(event_reason == expected_reason);
+        assert(watchdog_calls == (scenario == 2u ? 1u : 0u));
+        task_supervisor.entry(NULL);
+        assert(event_calls == 1u && watchdog_calls == (scenario == 2u ? 1u : 0u));
+    }
+}
+
 int main(void)
 {
     test_actuator_owner_fails_closed_on_unexpected_exit();
     test_supervisor_is_fallback_if_actuator_owner_exits();
+    test_actuator_owner_stops_before_consuming_work_without_clock();
     test_normal_operation_does_not_trip_unexpected_exit_path();
+    test_supervisor_stops_on_stale_owner_or_watchdog_failure();
     test_actuator_reads_current_permit_and_ground_stop();
     puts("task owner fail-closed tests: PASS");
     return 0;

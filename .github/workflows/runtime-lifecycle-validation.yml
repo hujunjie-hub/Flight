@@ -20,9 +20,30 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+      - name: Verify firmware source dependencies
+        run: python3 tests/build/test_source_layers.py
       - name: Exercise concurrent lifecycle, startup rollback, deferred cleanup and retry
         run: sh tests/runtime/run_task_manager_tests.sh
       - name: Exercise NMPC, ADRC and FMS feedback
         run: sh tests/control/run_host_tests.sh
       - name: Exercise sensors, observation replay and MAVLink HIL ingress
         run: EXTRA_CFLAGS=-O2 sh tests/sensors/run_host_tests.sh
+
+  flight-host-sanitizers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+          - tests/runtime/run_task_manager_tests.sh
+          - tests/control/run_host_tests.sh
+          - tests/sensors/run_host_tests.sh
+          - tests/actuation/run_host_tests.sh
+    env:
+      EXTRA_CFLAGS: "-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -fno-pie -no-pie"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Run instrumented host regression
+        run: sh "${{ matrix.suite }}"

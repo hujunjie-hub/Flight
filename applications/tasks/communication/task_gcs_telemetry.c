@@ -22,7 +22,7 @@
 
 /* Enforce the released ABI unless a simulation build explicitly opts out. */
 #ifdef FLIGHT_SKIP_ABI_LOCK
-#if !defined(FLIGHT_HOST_SIL) && !defined(FLIGHT_SIM_LINK)
+#if !defined(FLIGHT_SIM_LINK)
 #error "FLIGHT_SKIP_ABI_LOCK is only supported in simulation builds"
 #endif
 #define FLIGHT_TELEMETRY_ABI_LOCK 0
@@ -37,6 +37,15 @@ CONTRACT_STATIC_ASSERT(ABI_LOCK_PRODUCT_CONTRACT_REVISION == PRODUCT_CONTRACT_RE
                        "telemetry ABI Product revision");
 #endif
 
+static unsigned diagnostic_slot, next_prearm_check;
+static uint32_t previously_blocked;
+
+void comm_gcs_reset_telemetry(void)
+{
+  diagnostic_slot = 0u;
+  next_prearm_check = 0u;
+  previously_blocked = 0u;
+}
 
 static void fill_telemetry_header(uint8_t *p,uint64_t now,uint64_t boot) {
   memset(p,0,128); wire_u64(p,now); wire_u64(p+8,boot); wire_u32(p+16,PRODUCT_PROFILE_ID);
@@ -44,7 +53,7 @@ static void fill_telemetry_header(uint8_t *p,uint64_t now,uint64_t boot) {
 /* One extra diagnostic per status period bounds UART load and queue burst.
  * Unknown hardware metrics keep their validity bits clear. */
 static void publish_rotating_diagnostic(uint64_t now, uint64_t boot, const RuntimeStats *stats) {
-  static unsigned slot;
+  const unsigned slot = diagnostic_slot;
   uint8_t p[128];
   fill_telemetry_header(p, now, boot);
   if(slot<4) {
@@ -95,7 +104,7 @@ static void publish_rotating_diagnostic(uint64_t now, uint64_t boot, const Runti
       /* Only the fields the RC owner actually measured are marked valid in
        * validity_mask (link quality, RSSI and packet loss from CRSF link
        * statistics). The native RC link snapshot only exists on hardware
-       * builds; SIL/host builds keep the UNKNOWN state instead of inventing
+       * builds; host test builds keep the UNKNOWN state instead of inventing
        * link evidence. */
       uint32_t validity = 0u;
 #ifdef FLIGHT_NATIVE_RC_INPUT
@@ -163,7 +172,7 @@ static void publish_rotating_diagnostic(uint64_t now, uint64_t boot, const Runti
     wire_u32(p+FCU_STORAGE_STATUS_CRITICAL_EVENT_DROPS,stats->critical_event_drops);
     wire_u32(p+FCU_STORAGE_STATUS_LOG_DROPS,stats->log_event_drops);
     wire_u32(p+FCU_STORAGE_STATUS_REASON_CODE,19);
-#ifdef FLIGHT_NOR_LOG_ENABLE
+#if defined(FLIGHT_NOR_LOG_ENABLE) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
     {
       /* Latest verified/queued local tuning revision, not an edit-state code. */
       uint32_t revision = 0u;
@@ -179,7 +188,7 @@ static void publish_rotating_diagnostic(uint64_t now, uint64_t boot, const Runti
              (uint16_t)(stats->nor_recording ? (stats->nor_io_errors != 0u ? 2u : 1u) : 3u));
     /* Bits 0/1 = SD/NOR state provided. Bit 2 = SD free space provided; the
      * logger measures it on the mounted card, absent cards stay unprovided.
-     * The host SIL has no SD filesystem, so bit 2 stays clear there. */
+     * The host tests have no SD filesystem, so bit 2 stays clear there. */
     uint32_t storage_validity = 3u;
 #ifndef FLIGHT_HOST_SIL
     {
@@ -209,7 +218,7 @@ static void publish_rotating_diagnostic(uint64_t now, uint64_t boot, const Runti
     telemetry_link_send(FCU_BUILD_INFO_ID,FCU_BUILD_INFO_CRC,p,FCU_BUILD_INFO_LEN);
 #endif
   }
-  slot=(slot+1)%(10u+FLIGHT_TELEMETRY_ABI_LOCK);
+  diagnostic_slot=(slot+1)%(10u+FLIGHT_TELEMETRY_ABI_LOCK);
 }
 void comm_gcs_publish_event_telemetry(void) {
   RuntimeEvent e; uint8_t p[128];
@@ -292,13 +301,11 @@ void comm_gcs_publish_flight_status(uint64_t now) {
 
     if (runtime_data_header_is_current(&telemetry_prearm.header, now) &&
         (telemetry_prearm.state == PREARM_READY || telemetry_prearm.state == PREARM_REJECT)) {
-      static unsigned next_check;
-      static uint32_t previously_blocked;
       const uint32_t blocked = telemetry_prearm.failed_checks_mask;
       for (unsigned i = 0; i < PREARM_ID_COUNT; ++i) {
-        const unsigned check = next_check;
+        const unsigned check = next_prearm_check;
         const uint32_t bit = UINT32_C(1) << check;
-        next_check = (next_check + 1u) % PREARM_ID_COUNT;
+        next_prearm_check = (next_prearm_check + 1u) % PREARM_ID_COUNT;
         if (!((blocked | previously_blocked) & bit))
           continue;
         fill_telemetry_header(p, now, clock.boot_id);
@@ -419,17 +426,20 @@ void comm_gcs_publish_standard_navigation(uint64_t now)
   telemetry_link_send(MAVLINK_ALTITUDE_ID, MAVLINK_ALTITUDE_CRC, altitude, sizeof(altitude));
   if (!fresh)
     return;
-  wire_u32(p, (uint32_t)(nav.header.timestamp_sample_us / 1000u));
-  if (nav.core.valid_mask & NAV_VALID_ATTITUDE) {
+  if (mavlink_attitude(p, &nav)) {
+    telemetry_link_send(FLIGHT_MAV_ATTITUDE, FLIGHT_MAV_ATTITUDE_CRC, p, FLIGHT_MAV_ATTITUDE_LEN);
     for (unsigned i = 0; i < 4; ++i) wire_float(p + 4 + i * 4, nav.core.q_nb_wxyz[i]);
-    for (unsigned i = 0; i < 3; ++i)
-      wire_float(p + 20 + i * 4, nav.core.valid_mask & NAV_VALID_BODY_RATE ?
-                 nav.core.body_rate_frd_radps[i] : NAN);
+    for (unsigned i = 0; i < 3; ++i) {
+      const float rate = nav.core.body_rate_frd_radps[i];
+      wire_float(p + 20 + i * 4, (nav.core.valid_mask & NAV_VALID_BODY_RATE) &&
+                 isfinite(rate) ? rate : NAN);
+    }
     telemetry_link_send(31, 246, p, sizeof(p)); /* ATTITUDE_QUATERNION */
   }
   const uint32_t local_mask = NAV_VALID_HORIZONTAL_POSITION | NAV_VALID_VERTICAL_POSITION |
       NAV_VALID_HORIZONTAL_VELOCITY | NAV_VALID_VERTICAL_VELOCITY;
   if ((nav.core.valid_mask & local_mask) == local_mask) {
+    wire_u32(p, (uint32_t)(nav.header.timestamp_sample_us / 1000u));
     for (unsigned i = 0; i < 3; ++i) {
       wire_float(p + 4 + i * 4, nav.core.position_ned_m[i]);
       wire_float(p + 16 + i * 4, nav.core.velocity_ned_mps[i]);
@@ -438,22 +448,49 @@ void comm_gcs_publish_standard_navigation(uint64_t now)
   }
 }
 
-bool comm_gcs_publish_geographic(uint64_t now, bool home_message)
+bool comm_gcs_publish_magnetometer(void)
+{
+  enum {
+    HIGHRES_IMU_ID = 105, HIGHRES_IMU_CRC = 93, HIGHRES_IMU_MIN_LEN = 62,
+    HIGHRES_IMU_MAG_MASK = (1u << 6) | (1u << 7) | (1u << 8)
+  };
+  if (!runtime_running() || !runtime_data_lock(1))
+    return false;
+  const MagSample mag = runtime_data.latest_mag;
+  runtime_data_unlock();
+
+  const uint32_t required = MAG_Q_FIELD_VALID | MAG_Q_CALIBRATED;
+  if (!runtime_data_header_is_current(&mag.header, runtime_now_us()) ||
+      (mag.quality_flags & (required | MAG_Q_DISTURBANCE_SUSPECTED)) != required)
+    return false;
+
+  uint8_t payload[HIGHRES_IMU_MIN_LEN] = {0};
+  wire_u64(payload, mag.header.timestamp_sample_us);
+  for (unsigned axis = 0; axis < 3; ++axis) {
+    if (!isfinite(mag.field_frd_ut[axis]))
+      return false;
+    wire_float(payload + 32 + axis * 4, mag.field_frd_ut[axis] * 0.01f);
+  }
+  /* Only body-frame magnetic axes are present (gauss). */
+  wire_u16(payload + 60, HIGHRES_IMU_MAG_MASK);
+  telemetry_link_send(HIGHRES_IMU_ID, HIGHRES_IMU_CRC, payload, sizeof(payload));
+  return true;
+}
+
+bool comm_gcs_publish_geographic(bool home_message)
 {
   NavigationSnapshot nav;
   NavigationOriginSnapshot origin;
   ProductHomeTargetSnapshot home;
-  ContractHeader directive_header;
   if (!runtime_running() || !runtime_data_lock(1))
     return false;
   nav = runtime_data.nav;
   origin = runtime_data.gcs_origin;
   home = runtime_data.control_plan.directive.payload.home;
-  directive_header = runtime_data.control_plan.directive.header;
   runtime_data_unlock();
+  const uint64_t now = runtime_now_us();
   if (!runtime_data_header_is_current(&nav.header, now) ||
-      !runtime_data_header_is_current(&origin.header, now) ||
-      !runtime_data_header_is_current(&directive_header, now))
+      !runtime_data_header_is_current(&origin.header, now))
     return false;
 
   double geoid = (origin.valid_mask & 4u) ? origin.geoid_separation_m : NAN;
@@ -559,22 +596,26 @@ static void write_standard_sensor_status(uint8_t *payload, int prearm_ready, int
   wire_u32(payload + 8, healthy);
 }
 
-void comm_gcs_publish_standard_status(uint64_t now)
+void comm_gcs_publish_standard_status(uint64_t now, bool periodic)
 {
   FmsStateSnapshot fms = {0};
-  uint8_t heartbeat[9] = {0,0,0,0,2,0,1,3,3}; /* CUSTOM_MODE_ENABLED */
   uint8_t status[31] = {0};
   const bool have_fms = runtime_get_fms(&fms, &telemetry_prearm) == STATUS_OK &&
                         runtime_data_header_is_current(&fms.header, now);
-  if (have_fms) {
-    wire_u32(heartbeat, fms.flight_mode);
-    if (fms.arm_state == ARM_STATE_ARMED) {
-      heartbeat[6] |= 128; /* SAFETY_ARMED */
-      heartbeat[7] = 4; /* ACTIVE */
+  if (periodic) {
+    uint8_t heartbeat[9] = {0,0,0,0,2,0,1,3,3}; /* CUSTOM_MODE_ENABLED */
+    if (have_fms) {
+      wire_u32(heartbeat, fms.flight_mode);
+      if (fms.arm_state == ARM_STATE_ARMED || fms.arm_state == ARM_STATE_DISARMING) {
+        heartbeat[6] |= 128; /* SAFETY_ARMED */
+        heartbeat[7] = 4; /* ACTIVE */
+      }
+      if (fms.failsafe_level >= FAILSAFE_ACTION_REQUIRED) heartbeat[7] = 5; /* CRITICAL */
     }
-    if (fms.failsafe_level >= FAILSAFE_ACTION_REQUIRED) heartbeat[7] = 5; /* CRITICAL */
+    telemetry_link_send(0, 50, heartbeat, sizeof(heartbeat));
+    if (have_fms)
+      (void)comm_gcs_publish_current_mode(fms.flight_mode);
   }
-  telemetry_link_send(0, 50, heartbeat, sizeof(heartbeat));
   const bool ready = have_fms && runtime_data_header_is_current(&telemetry_prearm.header, now) &&
                      telemetry_prearm.state == PREARM_READY;
   write_standard_sensor_status(status, ready, comm_rc_status(now));
@@ -589,6 +630,8 @@ void comm_gcs_publish_standard_status(uint64_t now)
   status[30] = UINT8_MAX; /* battery remaining unknown (-1) */
   telemetry_link_send(1, 124, status, sizeof(status));
 #if defined(FLIGHT_INA228) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)
+  if (!periodic)
+    return;
   uint8_t battery[41] = {0};
   memset(battery, 0xff, 8u); /* Consumed charge and energy are unknown. */
   wire_u16(battery + 8, INT16_MAX);

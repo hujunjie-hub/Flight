@@ -158,7 +158,7 @@ int runtime_shutdown_pending(void)
     return shutdown_pending != 0u;
 }
 
-Status runtime_shutdown(void)
+Status runtime_rollback_start(void)
 {
     ++shutdown_calls;
     shutdown_pending = 1u;
@@ -169,6 +169,11 @@ Status runtime_shutdown(void)
         shutdown_pending = 0u;
     }
     return shutdown_result;
+}
+
+Status runtime_service(void)
+{
+    return shutdown_pending ? runtime_rollback_start() : STATUS_OK;
 }
 
 rt_err_t rt_sem_init(struct rt_semaphore *sem, const char *name,
@@ -415,13 +420,12 @@ static void test_owner_cannot_join_itself(void)
     /* A task may request fail-closed shutdown, but the Runtime must retain all
      * owners when Task Manager rejects self-join. The main-thread service then
      * retries the same shutdown transaction from a non-owner context. */
-    assert(runtime_shutdown() == STATUS_NOT_PERMITTED);
+    assert(runtime_rollback_start() == STATUS_NOT_PERMITTED);
     assert(runtime_shutdown_pending());
     assert(cleanup_calls == 0u && cleanup_sem_detaches == 0u);
     self_thread = RT_NULL;
 
-    /* Exercise the production service wrapper: it retries only the pending
-     * STOPPING transaction and delegates final ownership cleanup to Runtime. */
+    /* Simulate the Runtime coordinator retry after the task exits. */
     assert(runtime_service() == STATUS_OK);
     assert(!runtime_shutdown_pending());
     assert(task_manager_can_start());

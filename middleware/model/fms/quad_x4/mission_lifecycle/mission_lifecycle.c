@@ -70,11 +70,12 @@ static Status fms_mission_validate_payload(FmsEngine *e, const FmsInputs *in,
   float max_speed = e->policy->default_max_speed_mps;
   float min_h = e->policy->default_min_height_above_home_m;
   float max_h = e->policy->default_max_height_above_home_m;
+  const uint16_t waypoint_count = m->waypoint_count;
 
   if (hash == 0u || m->mission_id == 0u) {
     return STATUS_INVALID_ARGUMENT;
   }
-  if (m->waypoint_count == 0u || m->waypoint_count > FMS_MAX_WAYPOINTS) {
+  if (waypoint_count == 0u || waypoint_count > FMS_MAX_WAYPOINTS) {
     return STATUS_OUT_OF_RANGE;
   }
   if ((m->flags & ~PRODUCT_MISSION_REQUIRES_OBSTACLE_AVOIDANCE) != 0u) {
@@ -83,7 +84,7 @@ static Status fms_mission_validate_payload(FmsEngine *e, const FmsInputs *in,
 #if !defined(FLIGHT_M5_HOST_PLANNER)
   if (m->flags & PRODUCT_MISSION_REQUIRES_OBSTACLE_AVOIDANCE) return STATUS_UNSUPPORTED;
 #endif
-  for (i = 0u; i < m->waypoint_count; ++i) {
+  for (i = 0u; i < waypoint_count; ++i) {
     const ProductMissionWaypoint *wp = &m->waypoints[i];
     if (wp->waypoint_id == 0u || wp->flags != 0u) {
       return STATUS_INVALID_ARGUMENT;
@@ -93,7 +94,8 @@ static Status fms_mission_validate_payload(FmsEngine *e, const FmsInputs *in,
         return STATUS_INVALID_ARGUMENT;
       }
     }
-    if (!fms_finite3(wp->position_ned_m) || !fms_finite(wp->acceptance_radius_m) ||
+    const float position[3] = {wp->position_ned_m[0], wp->position_ned_m[1], wp->position_ned_m[2]};
+    if (!fms_finite3(position) || !fms_finite(wp->acceptance_radius_m) ||
         !fms_finite(wp->speed_limit_mps) || !fms_finite(wp->yaw_rad)) {
       return STATUS_NUMERIC_ERROR;
     }
@@ -103,17 +105,15 @@ static Status fms_mission_validate_payload(FmsEngine *e, const FmsInputs *in,
     }
     if (in->nav_ok != 0u) {
       float home_d = e->home.valid ? e->home.snap.position_ned_m[2] : in->nav->core.position_ned_m[2];
-      float h = home_d - wp->position_ned_m[2];
+      float h = home_d - position[2];
       if (h < min_h || h > max_h) {
         return STATUS_OUT_OF_RANGE;
       }
     }
-    if (e->config.payload.geofence_required != 0u) {
-      float p[3];
-      p[0] = wp->position_ned_m[0];
-      p[1] = wp->position_ned_m[1];
-      p[2] = wp->position_ned_m[2];
-      if (e->geofence.fence_count == 0u || !fms_geofence_contains(&e->geofence, p, e->home.valid ? e->home.snap.position_ned_m[2] : 0.0f)) {
+    if (e->config.payload.geofence_required != 0u || e->geofence.fence_count != 0u) {
+      if (e->geofence.fence_count == 0u ||
+          !fms_geofence_contains(&e->geofence, position,
+                                 e->home.valid ? e->home.snap.position_ned_m[2] : 0.0f)) {
         return STATUS_PROFILE_MISMATCH;
       }
     }

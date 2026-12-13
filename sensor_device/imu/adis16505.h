@@ -33,6 +33,7 @@ sensor_status_t adis16505_decode_payload(const Adis16505Encoding *encoding,
 #define IMU_OFLAG_DEFER_CAPTURE 0x1000u
 
 #define IMU_CTRL_GET_STATS (RT_DEVICE_CTRL_BASE(Sensor) + 0x10)
+#define IMU_CTRL_STOP_CAPTURE (RT_DEVICE_CTRL_BASE(Sensor) + 0x11)
 
 #define IMU_FLAG_VALID           0x01u
 #define IMU_FLAG_TRANSPORT_ERROR 0x02u

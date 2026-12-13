@@ -300,50 +300,59 @@ int parameter_store_restore_calibration(const uint32_t uid[3], const uint8_t *by
     return 1;
 }
 
-enum { TUNING_HEADER = 24u, TUNING_SCHEMA = 1u };
+/* Frozen wire order. V1 stored mass as its first word. V2 stores tuning
+ * only, with the safety configuration as a separately defaultable suffix. */
+static const char tuning_names[][16] = {
+    "VEH_MASS", "CTL_ACT_DLY", "CTL_FB_KD_X", "CTL_FB_KD_Y",
+    "CTL_FB_KD_Z", "CTL_FB_KP_X", "CTL_FB_KP_Y", "CTL_FB_KP_Z",
+    "CTL_HOVER_THR", "CTL_MPC_Q0", "CTL_MPC_Q1", "CTL_MPC_Q2",
+    "CTL_MPC_Q3", "CTL_MPC_Q4", "CTL_MPC_Q5", "CTL_MPC_QF0",
+    "CTL_MPC_QF1", "CTL_MPC_QF2", "CTL_MPC_QF3", "CTL_MPC_QF4",
+    "CTL_MPC_QF5", "CTL_MPC_R0", "CTL_MPC_R1", "CTL_MPC_R2",
+    "CTL_MPC_S0", "CTL_MPC_S1", "CTL_MPC_S2", "CTL_SEED_POS",
+    "CTL_SEED_VEL", "CTL_RATE_DCUT", "CTL_RATE_ILIM_X", "CTL_RATE_ILIM_Y",
+    "CTL_RATE_ILIM_Z", "CTL_RATE_KAW_X", "CTL_RATE_KAW_Y", "CTL_RATE_KAW_Z",
+    "CTL_RATE_KD_X", "CTL_RATE_KD_Y", "CTL_RATE_KD_Z", "CTL_RATE_KI_X",
+    "CTL_RATE_KI_Y", "CTL_RATE_KI_Z", "CTL_RATE_KP_X", "CTL_RATE_KP_Y",
+    "CTL_RATE_KP_Z", "CTL_SO3_X", "CTL_SO3_Y", "CTL_SO3_Z",
+    "SAF_RC_LOST_MS", "SAF_RC_BACK_MS", "SAF_NAV_ENT_MS", "SAF_ATT_STD_RAD",
+    "SAF_POS_STD_M", "SAF_GEOFENCE",
+};
+enum {
+    TUNING_HEADER = 24u,
+    TUNING_V1_FIELDS = 54u,
+    TUNING_V2_FIRST = 1u,
+    TUNING_V2_REQUIRED = 47u,
+    TUNING_V2_FIELDS = sizeof(tuning_names) / sizeof(tuning_names[0]) - TUNING_V2_FIRST
+};
 
-/* Retain the version 1 layout for records written before mass became a
- * read-only product parameter. */
-static bool tuning_record_field(unsigned index)
-{
-    return parameter_store_is_tuning(index) || strcmp(ground_parameters[index].name, "VEH_MASS") == 0;
-}
-
-/* Bind the ordered values to the catalog field names and compiled controller
- * configuration. Catalog reordering and profile changes cannot remap gains. */
-static size_t tuning_layout(uint32_t *schema)
+static uint32_t tuning_schema(unsigned first, unsigned count)
 {
     uint32_t hash = 2166136261u;
-    size_t length = TUNING_HEADER;
-    for (unsigned i = 0; i < GROUND_PARAMETER_COUNT; ++i) {
-        if (!tuning_record_field(i))
-            continue;
-        for (unsigned j = 0; j < sizeof(ground_parameters[i].name); ++j)
-            hash = (hash ^ (uint8_t)ground_parameters[i].name[j]) * 16777619u;
-        length += sizeof(float);
-    }
-    *schema = hash;
-    return length;
+    for (unsigned i = first; i < first + count; ++i)
+        for (unsigned j = 0; j < sizeof(tuning_names[i]); ++j)
+            hash = (hash ^ (uint8_t)tuning_names[i][j]) * 16777619u;
+    return hash;
 }
 
 size_t parameter_store_encode_tuning(const uint32_t uid[3], uint32_t config_hash,
                                     uint8_t *bytes, size_t capacity)
 {
-    uint32_t schema;
-    const size_t length = tuning_layout(&schema);
+    const size_t length = TUNING_HEADER + TUNING_V2_FIELDS * sizeof(float);
     if (!catalog_initialized || !uid || !config_hash || !bytes || capacity < length)
         return 0u;
-    write_calibration_word(bytes, TUNING_SCHEMA);
-    write_calibration_word(bytes + 4u, schema);
+    write_calibration_word(bytes, 2u);
+    write_calibration_word(bytes + 4u, tuning_schema(TUNING_V2_FIRST, TUNING_V2_FIELDS));
     write_calibration_word(bytes + 8u, config_hash);
     for (unsigned i = 0; i < 3u; ++i)
         write_calibration_word(bytes + 12u + 4u * i, uid[i]);
     size_t offset = TUNING_HEADER;
-    for (unsigned i = 0; i < GROUND_PARAMETER_COUNT; ++i) {
-        if (!tuning_record_field(i))
-            continue;
+    for (unsigned i = 0; i < TUNING_V2_FIELDS; ++i) {
+        const int index = parameter_store_find(tuning_names[TUNING_V2_FIRST + i]);
+        if (index < 0 || !parameter_store_is_tuning((unsigned)index))
+            return 0u;
         uint32_t word;
-        memcpy(&word, &values[i], sizeof(word));
+        memcpy(&word, &values[index], sizeof(word));
         write_calibration_word(bytes + offset, word);
         offset += sizeof(word);
     }
@@ -354,11 +363,16 @@ int parameter_store_restore_tuning(const uint32_t uid[3], uint32_t config_hash,
                                    const uint8_t *bytes, size_t length,
                                    Status (*apply)(const ProductControllerConfigPayload *))
 {
-    uint32_t schema;
-    const size_t expected = tuning_layout(&schema);
-    if (!catalog_initialized || !uid || !config_hash || !bytes || !apply || length != expected ||
-        calibration_word(bytes) != TUNING_SCHEMA || calibration_word(bytes + 4u) != schema ||
+    if (!catalog_initialized || !uid || !config_hash || !bytes || !apply ||
+        length < TUNING_HEADER || (length - TUNING_HEADER) % sizeof(float) != 0u ||
         calibration_word(bytes + 8u) != config_hash)
+        return 0;
+    const uint32_t version = calibration_word(bytes);
+    const size_t count = (length - TUNING_HEADER) / sizeof(float);
+    const bool legacy = version == 1u && count == TUNING_V1_FIELDS;
+    if (!legacy && (version != 2u || (count != TUNING_V2_FIELDS && count != TUNING_V2_REQUIRED)))
+        return 0;
+    if (calibration_word(bytes + 4u) != tuning_schema(legacy ? 0u : TUNING_V2_FIRST, (unsigned)count))
         return 0;
     for (unsigned i = 0; i < 3u; ++i)
         if (calibration_word(bytes + 12u + i * 4u) != uid[i])
@@ -366,18 +380,21 @@ int parameter_store_restore_tuning(const uint32_t uid[3], uint32_t config_hash,
 
     float candidate[GROUND_PARAMETER_COUNT];
     memcpy(candidate, values, sizeof(candidate));
-    size_t offset = TUNING_HEADER;
-    for (unsigned i = 0; i < GROUND_PARAMETER_COUNT; ++i) {
-        if (!tuning_record_field(i))
-            continue;
-        const uint32_t word = calibration_word(bytes + offset);
-        offset += sizeof(word);
-        if (!parameter_store_is_tuning(i))
-            continue; /* Keep the product mass with which M5 starts. */
-        memcpy(&candidate[i], &word, sizeof(word));
-        if (!isfinite(candidate[i]) || candidate[i] < ground_parameters[i].minimum ||
-            candidate[i] > ground_parameters[i].maximum)
+    const size_t stored_fields = count - (legacy ? 1u : 0u);
+    const size_t base = TUNING_HEADER + (legacy ? sizeof(float) : 0u);
+    for (unsigned i = 0; i < TUNING_V2_FIELDS; ++i) {
+        const int index = parameter_store_find(tuning_names[TUNING_V2_FIRST + i]);
+        if (index < 0 || !parameter_store_is_tuning((unsigned)index))
             return 0;
+        float value = ground_parameters[index].value;
+        if (i < stored_fields) {
+            const uint32_t word = calibration_word(bytes + base + i * sizeof(float));
+            memcpy(&value, &word, sizeof(word));
+        }
+        if (!isfinite(value) || value < ground_parameters[index].minimum ||
+            value > ground_parameters[index].maximum)
+            return 0;
+        candidate[index] = value;
     }
     ProductControllerConfigPayload payload = {0};
     ground_payload_from_values(&payload, candidate);

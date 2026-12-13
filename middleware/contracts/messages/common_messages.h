@@ -371,7 +371,8 @@ typedef struct {
  * allowed rate, one 2.5 ms frame boundary, and the driver apply latency. */
 #define ACTUATOR_GROUND_STOP_MAX_APPLY_US           105500u
 #define ACTUATOR_GROUND_STOP_FRAME_US               2500u
-#define ACTUATOR_GROUND_STOP_APPLY_LATENCY_US       3000u
+#define ACTUATOR_FRAME_CONFIRM_US                  3000u
+#define ACTUATOR_GROUND_STOP_APPLY_LATENCY_US       ACTUATOR_FRAME_CONFIRM_US
 /* Set in a receipt's limit_flags when the ramp missed the apply-time budget. */
 #define ACTUATOR_GROUND_STOP_OVERRUN_FLAG           0x80000000u
 

@@ -199,8 +199,8 @@ static int flight_storage(int argc, char **argv)
     (void)argc;
     (void)argv;
     runtime_get_stats(&stats);
-    rt_kprintf("SD recording=%u event_drops=%u write_errors=%u\n",
-               stats.sd_recording, stats.log_event_drops, stats.sd_write_errors);
+    rt_kprintf("SD recording=%u event_drops=%u write_errors=%u unmount_errors=%u\n",
+               stats.sd_recording, stats.log_event_drops, stats.sd_write_errors, stats.sd_unmount_errors);
     rt_kprintf("NOR recording=%u critical_drops=%u io_errors=%u\n",
                stats.nor_recording, stats.critical_event_drops, stats.nor_io_errors);
 #if defined(FLIGHT_NOR_LOG_ENABLE) && !defined(FLIGHT_SIM_LINK) && !defined(FLIGHT_HOST_TEST)

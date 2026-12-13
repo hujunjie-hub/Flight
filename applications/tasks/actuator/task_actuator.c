@@ -22,18 +22,30 @@ static void task_actuator_record_error(Status status)
     }
 }
 
+static void task_actuator_fail_closed(Status cause, unsigned reason, uint64_t now)
+{
+    const Status guard_status = actuator_stop();
+    const Status inhibit_status = actuator_device_inhibit_checked();
+
+    if (cause == STATUS_DEADLINE_MISSED)
+        runtime_stats.deadline_misses++;
+    runtime_stats.last_error = guard_status != STATUS_OK ? guard_status :
+        (inhibit_status != STATUS_OK ? inhibit_status : cause);
+    runtime_record_shutdown_fault(reason, now);
+    runtime_request_stop();
+}
+
 static void task_actuator_step(void)
 {
+    const uint64_t now_us = runtime_now_us();
     if (task_manager_unexpected_exit())
     {
-        const Status guard_status = actuator_stop();
-        const Status inhibit_status = actuator_device_inhibit_checked();
-
-        runtime_stats.deadline_misses++;
-        runtime_stats.last_error = guard_status != STATUS_OK ? guard_status :
-            (inhibit_status != STATUS_OK ? inhibit_status : STATUS_DEADLINE_MISSED);
-        runtime_request_stop();
-        runtime_data_record_event(SOURCE_PLATFORM, 0u, 6u, 3u, runtime_now_us());
+        task_actuator_fail_closed(STATUS_DEADLINE_MISSED, RUNTIME_SUPERVISOR_TASK_EXIT, now_us);
+        return;
+    }
+    if (now_us == 0u)
+    {
+        task_actuator_fail_closed(STATUS_NOT_READY, RUNTIME_SUPERVISOR_CLOCK_FAILED, now_us);
         return;
     }
 
@@ -47,17 +59,15 @@ static void task_actuator_step(void)
     ActuatorCommitReceipt receipt = {0};
     int have_demand = 0;
     int have_ground_stop = 0;
-    const uint64_t now_us = runtime_now_us();
-
-    runtime_data_mark_heartbeat(RUNTIME_OWNER_ACTUATOR, runtime_now_us());
+    runtime_data_mark_heartbeat(RUNTIME_OWNER_ACTUATOR, now_us);
     if (runtime_data_lock(0))
     {
-        if (runtime_data.bundle_ready)
+        const GroundStopCertificate *candidate = &runtime_data.ground_stop_certificate;
+        if (runtime_data.bundle_ready && candidate->header.message_type == MSG_GROUND_STOP_CERTIFICATE &&
+            candidate->certificate_expires_at_us > now_us)
         {
-            ground_stop = runtime_data.ground_stop_certificate;
-            have_ground_stop =
-                ground_stop.header.message_type == MSG_GROUND_STOP_CERTIFICATE &&
-                ground_stop.certificate_expires_at_us > now_us;
+            ground_stop = *candidate;
+            have_ground_stop = 1;
         }
         if (runtime_data.have_demand)
         {
@@ -120,6 +130,13 @@ static void task_actuator_step(void)
         ++flight_bench_actuator_publish_timeouts;
 #endif
 }
+
+#ifdef FLIGHT_M5_SOFTWARE_TEST
+void flight_sil_actuator_step(void)
+{
+    task_actuator_step();
+}
+#endif
 
 /* The bench closed-loop image runs the real guard receipt state machine at the
  * frame cadence; its measured high-water mark passed the 70% headroom rule, so

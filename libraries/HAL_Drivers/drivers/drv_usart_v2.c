@@ -14,6 +14,7 @@
 #ifdef RT_USING_SERIAL_V2
 
 #ifdef BSP_USING_FLIGHT_DRIVERS
+#include "board_device.h"
 #include "drv_usart_dma.h"
 
 #ifdef BSP_UART2_TX_USING_DMA
@@ -311,6 +312,20 @@ static rt_err_t stm32_control(struct rt_serial_device *serial, int cmd, void *ar
         }
         break;
     }
+#ifdef BSP_USING_FLIGHT_DRIVERS
+    case FLIGHT_UART_CTRL_ABORT_TX:
+    {
+        if (HAL_UART_AbortTransmit(&uart->handle) != HAL_OK)
+            return -RT_EIO;
+#ifdef RT_SERIAL_USING_DMA
+        if (uart->handle.hdmatx &&
+            (((DMA_Stream_TypeDef *)uart->handle.hdmatx->Instance)->CR & DMA_SxCR_EN))
+            return -RT_EBUSY;
+#endif
+        __HAL_UART_CLEAR_FLAG(&uart->handle, UART_CLEAR_TCF);
+        return RT_EOK;
+    }
+#endif
     case UART_CTRL_SET_ERROR_CALLBACK:
     {
         uart->error_indicate = (rt_err_t (*)(rt_device_t dev, rt_uint32_t error_code))arg;
